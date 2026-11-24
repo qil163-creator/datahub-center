@@ -90,7 +90,12 @@ vi.mock('#/adapter/vxe-table', () => ({
           .map((action) =>
             h(
               'button',
-              { disabled: action.disabled, onClick: action.onClick },
+              {
+                disabled: action.disabled,
+                title:
+                  typeof action.tooltip === 'string' ? action.tooltip : undefined,
+                onClick: action.onClick,
+              },
               action.label,
             ),
           ),
@@ -157,7 +162,11 @@ vi.mock('#/adapter/vxe-table', () => ({
                 'div',
                 { 'data-rows': '' },
                 state.data.map((row) =>
-                  h('div', [row.name, slots.status?.({ row })]),
+                  h('div', [
+                    row.name,
+                    slots.status?.({ row }),
+                    slots.actions?.({ row }),
+                  ]),
                 ),
               ),
               h(
@@ -327,6 +336,22 @@ describe('数据元目录查询', () => {
     click('[data-next-page]');
     await settle();
     expect(host.querySelector('[data-selection]')).not.toBeNull();
+  });
+  it.each([
+    ['已发布且停用', { status: 1, lifecycleStatus: 'PUBLISHED' }, '已发布的数据元需先废止才能删除'],
+    ['草稿且启用', { status: 0, lifecycleStatus: 'DRAFT' }, '启用中的数据元需先停用才能删除'],
+    ['草稿且停用', { status: 1, lifecycleStatus: 'DRAFT' }, undefined],
+  ])('删除按钮：%s', async (_, patch, reason) => {
+    const page = response('current');
+    Object.assign(page.list[0]!, patch);
+    vi.mocked(getStandardElementPage).mockResolvedValue(page);
+    mount();
+    await settle();
+    const remove = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === '删除',
+    )!;
+    expect(remove.disabled).toBe(reason !== undefined);
+    expect(remove.getAttribute('title') ?? undefined).toBe(reason);
   });
   it('真实分页后选择大 ID 类目会回到第一页，查询保留类目', async () => {
     mount();

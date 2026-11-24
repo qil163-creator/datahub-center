@@ -210,6 +210,13 @@ describe('数据库诊断契约校验', () => {
     skipped.groups[0]!.items[0]!.status = 'SKIPPED';
     expect(parseDiagnosis(skipped).overallStatus).toBe('SKIPPED');
   });
+  it('摘要携带产品编码，未配置自定义图标时可匹配内置产品图标', () => {
+    expect(diagnosisSummary({ typeCode: 'DORIS' }).typeCode).toBe('DORIS');
+    expect(diagnosisSummary({ productId: 'MYSQL' }).typeCode).toBe('MYSQL');
+    expect(
+      diagnosisSummary({ typeCode: 'DORIS', productId: 'MYSQL' }).typeCode,
+    ).toBe('DORIS');
+  });
   it('展示摘要和结果不携带连接凭据、原始 SQL 或后端错误堆栈', () => {
     const summary = diagnosisSummary({
       id: '9007199254740993',
@@ -223,6 +230,7 @@ describe('数据库诊断契约校验', () => {
     expect(summary).toEqual({
       name: '测试连接',
       typeName: undefined,
+      typeCode: undefined,
       iconPath: undefined,
       host: 'db.test',
       port: undefined,

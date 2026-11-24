@@ -96,12 +96,18 @@ function startPlayback(current: number) {
   revealTimer = setTimeout(revealNext, 300);
 }
 
-function reset() {
+/** 作废进行中的请求和播放计时，旧结果不能再写入弹窗；已展示内容保持不变。 */
+function cancelPending() {
   revision += 1;
-  stopPlayback();
+  if (revealTimer !== undefined) clearTimeout(revealTimer);
+  revealTimer = undefined;
   controller?.abort();
   controller = undefined;
   execute = undefined;
+}
+
+function clearDisplay() {
+  stopPlayback();
   summary.value = undefined;
   result.value = undefined;
   revealedCount.value = 0;
@@ -109,6 +115,11 @@ function reset() {
   failure.value = '';
   modalApi.setData({});
   modalApi.setState({ confirmLoading: false, confirmDisabled: false });
+}
+
+function reset() {
+  cancelPending();
+  clearDisplay();
 }
 
 async function diagnose() {
@@ -159,16 +170,21 @@ const [Modal, modalApi] = useVbenModal<DiagnosisModalData>({
   cancelText: '关闭',
   onConfirm: diagnose,
   onOpenChange(isOpen) {
-    const data = isOpen ? modalApi.getData() : undefined;
-    reset();
     open.value = isOpen;
     if (!isOpen) {
+      // 关闭动画期间保留摘要与结果，避免图标和内容回退成默认状态；动画结束后再清空。
+      cancelPending();
       emit('closed');
       return;
     }
+    const data = modalApi.getData();
+    reset();
     summary.value = data?.summary;
     execute = data?.execute;
     void diagnose();
+  },
+  onClosed() {
+    if (!open.value) clearDisplay();
   },
 });
 
@@ -289,6 +305,7 @@ function groupIcon(code: string) {
         <div class="diagnosis-summary__logo">
           <TypeIconCell
             :icon-path="summary?.iconPath"
+            :type-code="summary?.typeCode"
             :type-name="summary?.typeName"
           />
         </div>

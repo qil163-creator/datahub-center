@@ -3,6 +3,8 @@ import type { FoundationDatabaseApi } from '#/api/dataforge/database';
 export interface DiagnosisSummary {
   name?: string;
   typeName?: string;
+  /** 数据源产品编码，用于在未配置自定义图标时匹配内置产品图标。 */
+  typeCode?: string;
   iconPath?: string;
   host?: string;
   port?: string;
@@ -43,6 +45,7 @@ export function diagnosisSummary(
   return {
     name: database.name,
     typeName: database.databaseTypeName || database.typeCode,
+    typeCode: database.typeCode || database.productId,
     iconPath: database.iconPath,
     host: database.databaseIp,
     port: database.databasePort,

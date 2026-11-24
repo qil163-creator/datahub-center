@@ -21,7 +21,11 @@ const harness = vi.hoisted(() => ({
   data: {} as DiagnosisModalData,
   options: undefined as
     | undefined
-    | { onConfirm: () => Promise<void>; onOpenChange: (open: boolean) => void },
+    | {
+        onClosed: () => void;
+        onConfirm: () => Promise<void>;
+        onOpenChange: (open: boolean) => void;
+      },
   execute: vi.fn(),
   completed: vi.fn(),
   closed: vi.fn(),
@@ -473,6 +477,42 @@ describe('分组连接诊断弹窗', () => {
     current.resolve(response(88));
     await flush();
     expect(harness.completed).toHaveBeenCalledExactlyOnceWith(response(88));
+  });
+
+  it('关闭动画期间保留摘要与结果并停止等待，动画结束后才清空', async () => {
+    vi.useFakeTimers();
+    vi.mocked(window.matchMedia).mockReturnValue({
+      matches: false,
+    } as MediaQueryList);
+    harness.execute.mockResolvedValueOnce(response());
+    await open();
+    await vi.advanceTimersByTimeAsync(300);
+    const signal = harness.execute.mock.calls[0]![1] as AbortSignal;
+    harness.options!.onOpenChange(false);
+    await flush();
+    expect(signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(harness.closed).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain('业务数据库');
+    expect(host.querySelector('table')).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(harness.completed).not.toHaveBeenCalled();
+    harness.options!.onClosed();
+    await flush();
+    expect(host.textContent).not.toContain('业务数据库');
+    expect(host.querySelector('table')).toBeNull();
+    expect(harness.data).toEqual({});
+  });
+
+  it('关闭动画结束前重新打开时，迟到的关闭回调不清除新弹窗', async () => {
+    harness.execute.mockResolvedValue(response());
+    await open();
+    harness.options!.onOpenChange(false);
+    await open();
+    harness.options!.onClosed();
+    await flush();
+    expect(host.textContent).toContain('业务数据库');
+    expect(host.querySelector('table')).not.toBeNull();
   });
 
   it('会话或权限切换立即清除摘要与结果，回到原会话也不接收旧响应', async () => {

@@ -216,8 +216,7 @@ const [Grid, gridApi] = useVbenVxeGrid<Element>({
     showOverflow: false,
     rowConfig: { keyField: 'id', isHover: true },
     checkboxConfig: {
-      checkMethod: ({ row }: { row: Element }) =>
-        row.status !== 0 && row.lifecycleStatus !== 'PUBLISHED',
+      checkMethod: ({ row }: { row: Element }) => !deleteBlockedReason(row),
     },
     sortConfig: {
       remote: true,
@@ -402,7 +401,16 @@ async function lifecycle(row: Element, action: 'deprecate' | 'publish') {
     void load();
   }
 }
+/** 删除前置条件：已发布须先废止（后端同样拦截）；启用中须先停用。 */
+function deleteBlockedReason(row: Element) {
+  if (row.lifecycleStatus === 'PUBLISHED') {
+    return '已发布的数据元需先废止才能删除';
+  }
+  if (row.status === 0) return '启用中的数据元需先停用才能删除';
+  return undefined;
+}
 function rowActions(row: Element): ActionItem[] {
+  const blocked = deleteBlockedReason(row);
   return [
     {
       label: '详情',
@@ -433,6 +441,10 @@ function rowActions(row: Element): ActionItem[] {
       icon: ACTION_ICON.EDIT,
       auth: ['governance:standard-element:update'],
       disabled: row.lifecycleStatus === 'DEPRECATED',
+      tooltip:
+        row.lifecycleStatus === 'DEPRECATED'
+          ? '已废止的数据元为只读'
+          : undefined,
       onClick: () => formApi.setData(row).open(),
     },
     {
@@ -441,7 +453,8 @@ function rowActions(row: Element): ActionItem[] {
       danger: true,
       icon: ACTION_ICON.DELETE,
       auth: ['governance:standard-element:delete'],
-      disabled: row.status === 0 || row.lifecycleStatus === 'PUBLISHED',
+      disabled: !!blocked,
+      tooltip: blocked,
       onClick: () => remove(row),
     },
   ];

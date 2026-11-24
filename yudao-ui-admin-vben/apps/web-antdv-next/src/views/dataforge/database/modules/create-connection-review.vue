@@ -67,6 +67,7 @@ const scope = computed(() =>
 const summary = computed(() =>
   diagnosisSummary({
     ...props.connection,
+    typeCode: props.selectedType?.typeCode || props.connection.typeCode,
     databaseTypeName:
       props.selectedType?.typeName ?? props.connection.databaseTypeName,
     iconPath: props.selectedType?.iconPath ?? props.connection.iconPath,
@@ -189,6 +190,7 @@ onBeforeUnmount(() => {
     <section class="review-summary" aria-label="连接摘要">
       <TypeIconCell
         :icon-path="summary.iconPath"
+        :type-code="summary.typeCode"
         :type-name="summary.typeName"
       />
       <dl v-for="item in metadata" :key="item.label">

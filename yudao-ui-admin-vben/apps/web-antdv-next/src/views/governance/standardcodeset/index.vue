@@ -14,7 +14,7 @@ import {
 import { useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
-import { Page, useVbenModal } from '@vben/common-ui';
+import { confirm, Page, useVbenModal } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 import { formatDate } from '@vben/utils';
@@ -24,7 +24,6 @@ import {
   Button,
   Input,
   message,
-  Modal,
   Switch,
   Tag,
   Tree,
@@ -78,6 +77,7 @@ const categoryLoading = ref(false);
 const sortField = ref<'createTime' | 'id'>('createTime');
 const sortOrder = ref<'asc' | 'desc'>('desc');
 const selectedRows = ref<Api.Id[]>([]);
+const changing = ref<Api.Id>();
 const active = ref(true);
 const request = useObjectRequest(
   () => scope.value,
@@ -93,7 +93,12 @@ const categoryRequest = useObjectRequest(
     categories.value = [];
   },
 );
-const actionRequest = useObjectRequest(() => scope.value);
+const actionRequest = useObjectRequest(
+  () => scope.value,
+  () => {
+    changing.value = undefined;
+  },
+);
 const tree = computed(() =>
   standardCategoryTree(categories.value, categorySearch.value),
 );
@@ -319,47 +324,45 @@ function openDetail(row: Api.StandardCodeSet) {
     params: { id: String(row.id) },
   });
 }
-function remove(row?: Api.StandardCodeSet) {
+async function remove(row?: Api.StandardCodeSet) {
   const ids = row ? [row.id] : [...selectedRows.value];
+  if (ids.length === 0) return;
   const current = actionRequest.begin();
-  Modal.confirm({
-    title: row
-      ? `确定删除代码表“${row.name}”吗？`
-      : `确定删除选中的 ${ids.length} 个代码表吗？`,
-    okText: '确定',
-    cancelText: '取消',
-    async onOk() {
-      if (!current() || !can('delete')) return;
-      await (row
-        ? deleteStandardCodeSet(row.id)
-        : deleteStandardCodeSetList(ids));
-      if (current()) {
-        message.success('删除成功');
-        await load();
-      }
-    },
-  });
+  await confirm(
+    row
+      ? `是否确认删除“${row.name}”代码表？`
+      : `是否确认删除选中的 ${ids.length} 项代码表？`,
+  );
+  if (!current() || !can('delete')) return;
+  await (row ? deleteStandardCodeSet(row.id) : deleteStandardCodeSetList(ids));
+  if (current()) {
+    message.success('删除成功');
+    void load();
+  }
 }
-function toggle(row: Api.StandardCodeSet) {
+async function toggle(row: Api.StandardCodeSet) {
   const current = actionRequest.begin();
   const status = row.status === 0 ? 1 : 0;
-  Modal.confirm({
-    title: `确定${status === 0 ? '启用' : '停用'}代码表“${row.name}”吗？`,
-    okText: '确定',
-    cancelText: '取消',
-    async onOk() {
-      if (!current() || !can('update')) return;
-      const latest = await getStandardCodeSet(row.id);
-      if (!current()) return;
-      if (latest.revision === undefined)
-        throw new Error('代码表版本缺失，请刷新后重试');
-      await updateStandardCodeSetStatus(latest.id, status, latest.revision);
-      if (current()) {
-        message.success('状态已更新');
-        await load();
-      }
-    },
-  });
+  await confirm(
+    `确认要${status === 0 ? '启用' : '停用'}“${row.name}”代码表吗？`,
+  );
+  if (!current() || !can('update')) return;
+  changing.value = row.id;
+  try {
+    const latest = await getStandardCodeSet(row.id);
+    if (!current()) return;
+    if (latest.revision === undefined) {
+      message.error('代码表版本缺失，请刷新后重试');
+      return;
+    }
+    await updateStandardCodeSetStatus(latest.id, status, latest.revision);
+    if (current()) {
+      message.success('状态已更新');
+      void load();
+    }
+  } finally {
+    if (current()) changing.value = undefined;
+  }
 }
 watch(
   scope,
@@ -379,6 +382,7 @@ onDeactivated(() => {
   request.begin();
   categoryRequest.begin();
   actionRequest.begin();
+  changing.value = undefined;
 });
 onActivated(() => {
   if (!active.value) {
@@ -503,8 +507,8 @@ const { allExpanded, toggleExpand } = useTreeExpansion(
           <Switch
             :checked="row.status === 0"
             :disabled="!can('update')"
-            size="small"
-            @click="toggle(row)"
+            :loading="changing === row.id"
+            @change="toggle(row)"
           />
         </template>
         <template #actions="{ row }">
