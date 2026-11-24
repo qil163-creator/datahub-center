@@ -94,7 +94,6 @@ const treeFilter = ref<ModelMaterializedApi.CatNode>();
 const query = reactive({
   name: '',
   tableType: undefined as string | undefined,
-  publishStatus: undefined as string | undefined,
 });
 const sortField = ref<'id' | 'publishTime'>('id');
 const sortOrder = ref<'asc' | 'desc'>('desc');
@@ -139,7 +138,7 @@ function measureTable() {
     left += widths.get(column.key) || column.width;
   }
   let right = 0;
-  for (const column of [...shownColumns.value].reverse()) {
+  for (const column of shownColumns.value.toReversed()) {
     if (column.fixed !== 'right') continue;
     offsets[column.key] = right;
     right += widths.get(column.key) || column.width;
@@ -195,7 +194,6 @@ async function load(reset = false) {
       pageSize: pageSize.value,
       name: query.name.trim() || undefined,
       tableType: query.tableType || node?.tableType,
-      publishStatus: query.publishStatus,
       layerId: node?.layerId,
       layerIds: node?.layerIds,
       dataDomainId: node?.dataDomainId,
@@ -250,7 +248,6 @@ function reset() {
   Object.assign(query, {
     name: '',
     tableType: undefined,
-    publishStatus: undefined,
   });
   void load(true);
 }
@@ -386,16 +383,6 @@ const [SearchForm, searchFormApi] = useVbenForm({
         allowClear: true,
         options: tableOptions,
         placeholder: '请选择表类型',
-      },
-    },
-    {
-      fieldName: 'publishStatus',
-      label: '状态',
-      component: 'Select',
-      componentProps: {
-        allowClear: true,
-        options: [...MATERIALIZED_STATUS_OPTIONS],
-        placeholder: '请选择状态',
       },
     },
   ],

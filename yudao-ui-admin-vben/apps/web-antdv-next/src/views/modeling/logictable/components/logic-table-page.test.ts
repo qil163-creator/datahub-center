@@ -61,10 +61,8 @@ vi.mock('#/api/modeling/logictable', () => ({
   deleteLogicTables: vi.fn(),
   getLogicTableCatTree: vi.fn(),
   getLogicTablePage: vi.fn(),
-  getLogicTableSourceSystems: vi.fn(),
   updateLogicTableEnabled: vi.fn(),
 }));
-vi.mock('#/api/system/user', () => ({ getSimpleUserList: vi.fn().mockResolvedValue([]) }));
 vi.mock('./cat-tree.vue', () => ({
   default: defineComponent({
     emits: ['select'],
@@ -98,7 +96,6 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { disconnect() {} observe() {} });
   vi.mocked(api.getLogicTablePage).mockResolvedValue({ list: [{ id: '123', name: '测试模型', tableNameNotation: 'test', enabled: 0 }], total: 1 });
   vi.mocked(api.getLogicTableCatTree).mockResolvedValue([]);
-  vi.mocked(api.getLogicTableSourceSystems).mockResolvedValue([]);
   vi.mocked(api.checkLogicTableDelete).mockResolvedValue({ canDeleteIds: ['123'], canDeleteCount: 1, cannotDeleteCount: 0 });
   vi.mocked(api.deleteLogicTables).mockResolvedValue(true);
 });

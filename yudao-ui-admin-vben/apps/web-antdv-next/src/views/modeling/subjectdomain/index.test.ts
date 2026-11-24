@@ -10,7 +10,6 @@ type SubjectDomainTestInstance = {
   setupState: {
     chooseDomain: (id: string) => void;
     name: string;
-    parentId?: string;
   };
 };
 
@@ -172,8 +171,7 @@ describe('数据板块详情的主题域分页', () => {
     });
     const latest = () => harness.setGridOptions.mock.calls
       .map(([options]) => options as GridState)
-      .filter((options) => options.data && options.pagerConfig)
-      .at(-1)!;
+      .findLast((options) => options.data && options.pagerConfig)!;
     expect(latest().pagerConfig).toMatchObject({ total: 21, currentPage: 1, pageSize: 20 });
     expect(latest().data?.map((row) => row.id)).toContain('child-1');
     expect(latest().data?.map((row) => row.id)).not.toContain('child-21');
@@ -212,12 +210,10 @@ describe('subject domain reference navigation', () => {
     const instance = app!._instance as unknown as SubjectDomainTestInstance;
     const state = instance.setupState;
     state.name = '旧板块名称';
-    state.parentId = '9007199254740993';
     state.chooseDomain('9007199254740995');
     expect(state.name).toBe('');
-    expect(state.parentId).toBeUndefined();
-    expect(harness.setSearchValues).toHaveBeenLastCalledWith({ name: '', parentId: undefined });
-    expect(harness.setSearchSubmission).toHaveBeenLastCalledWith({ name: '', parentId: undefined });
+    expect(harness.setSearchValues).toHaveBeenLastCalledWith({ name: '' });
+    expect(harness.setSearchSubmission).toHaveBeenLastCalledWith({ name: '' });
   });
 
   it.each(['12', '9007199254740993123'])(

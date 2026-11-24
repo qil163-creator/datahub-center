@@ -65,7 +65,6 @@ const selectedDomain = ref<string | undefined>(
 );
 const treeKeyword = ref('');
 const name = ref('');
-const parentId = ref<string>();
 const isExpanded = ref(false);
 const pageNo = ref(1);
 const pageSize = ref(props.embedded ? 20 : 10);
@@ -85,12 +84,6 @@ const visibleDomains = computed(() =>
   enabledDomains.value.filter((item) =>
     item.name?.toLowerCase().includes(treeKeyword.value.trim().toLowerCase()),
   ),
-);
-const parents = computed(() =>
-  allSubjects.value.map((item) => ({
-    label: item.name ?? String(item.id),
-    value: String(item.id),
-  })),
 );
 const mutationPending = ref(false);
 const mutations = useObjectRequest(
@@ -148,22 +141,9 @@ const [Grid, gridApi] = useVbenVxeGrid<ModelingSubjectDomainApi.SubjectDomain>({
                 placeholder: '请输入名称或英文名',
               },
             },
-            {
-              fieldName: 'parentId',
-              label: '上级主题域',
-              component: 'Select',
-              componentProps: () => ({
-                allowClear: true,
-                showSearch: true,
-                optionFilterProp: 'label',
-                options: parents.value,
-                placeholder: '请选择上级主题域',
-              }),
-            },
           ],
           handleSubmit: async (values) => {
             name.value = values.name ?? '';
-            parentId.value = values.parentId;
             await load(true);
           },
           handleReset: async () => {
@@ -360,7 +340,6 @@ async function load(reset = false) {
       getSubjectDomainList({
         dataDomainId: selectedDomain.value,
         name: name.value.trim() || undefined,
-        parentId: parentId.value,
       }),
       getSubjectDomainList({ dataDomainId: selectedDomain.value }),
     ]);
@@ -380,15 +359,13 @@ async function load(reset = false) {
 }
 function resetSearch() {
   name.value = '';
-  parentId.value = undefined;
   void load(true);
 }
 function chooseDomain(id?: number | string) {
   selectedDomain.value = id === undefined ? undefined : String(id);
   name.value = '';
-  parentId.value = undefined;
-  void gridApi.formApi?.setValues({ name: '', parentId: undefined });
-  gridApi.formApi?.setLatestSubmissionValues({ name: '', parentId: undefined });
+  void gridApi.formApi?.setValues({ name: '' });
+  gridApi.formApi?.setLatestSubmissionValues({ name: '' });
 }
 function expand() {
   isExpanded.value = !isExpanded.value;

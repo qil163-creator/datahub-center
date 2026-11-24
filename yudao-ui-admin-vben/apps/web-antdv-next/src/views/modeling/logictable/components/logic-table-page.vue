@@ -3,7 +3,6 @@ import type { CustomizableColumn } from '../../components/use-table-customizatio
 import type { LogicColumn, LogicTableKind } from '../config';
 
 import type { ModelingLogicTableApi } from '#/api/modeling/logictable';
-import type { SystemUserApi } from '#/api/system/user';
 import type { ActionItem } from '#/components/table-action';
 
 import {
@@ -41,10 +40,8 @@ import {
   deleteLogicTables,
   getLogicTableCatTree,
   getLogicTablePage,
-  getLogicTableSourceSystems,
   updateLogicTableEnabled,
 } from '#/api/modeling/logictable';
-import { getSimpleUserList } from '#/api/system/user';
 import ListPagination from '#/components/list-pagination/index.vue';
 import { TextEllipsisCell } from '#/components/text-ellipsis-cell';
 
@@ -86,9 +83,7 @@ const can = (code: string) => hasAccessByCodes([code]);
 // ---------- 查询条件 ----------
 const query = reactive({
   name: '',
-  sourceSystemId: undefined as number | string | undefined,
   enabled: undefined as number | undefined,
-  contactUserId: undefined as number | string | undefined,
   dataTimeliness: undefined as string | undefined,
   businessType: undefined as string | undefined,
 });
@@ -112,20 +107,6 @@ const {
 );
 
 // ---------- 选项 ----------
-const sourceSystems = ref<ModelingLogicTableApi.SourceSystem[]>([]);
-const users = ref<SystemUserApi.User[]>([]);
-const userOptions = computed(() =>
-  users.value.map((user) => ({
-    label: user.nickname || user.username,
-    value: String(user.id),
-  })),
-);
-const sourceOptions = computed(() =>
-  sourceSystems.value.map((item) => ({
-    label: item.name,
-    value: String(item.id),
-  })),
-);
 const timelinessOptions = computed(() =>
   getDictOptions(DICT_TYPE.MODELING_LOGIC_DATA_TIMELINESS, 'string'),
 );
@@ -205,9 +186,8 @@ async function load(reset = false) {
       pageSize: pageSize.value,
       tableType: page.value.tableType,
       name: query.name.trim() || undefined,
-      sourceSystemId: query.sourceSystemId ?? treeFilter.value.sourceSystemId,
+      sourceSystemId: treeFilter.value.sourceSystemId,
       enabled: query.enabled,
-      contactUserId: query.contactUserId,
       dataTimeliness: query.dataTimeliness,
       businessType: query.businessType,
       dataDomainId: treeFilter.value.dataDomainId,
@@ -236,9 +216,7 @@ async function load(reset = false) {
 function resetSearch() {
   Object.assign(query, {
     name: '',
-    sourceSystemId: undefined,
     enabled: undefined,
-    contactUserId: undefined,
     dataTimeliness: undefined,
     businessType: undefined,
   });
@@ -333,9 +311,9 @@ const columnWidths = computed(() => {
     const min = col.minWidth ?? 80;
     return flexMin > 0 ? Math.floor(min + (extra * min) / flexMin) : min;
   });
-  if (!flex.length && extra > 0) {
+  if (flex.length === 0 && extra > 0) {
     const expandable = Math.max(0, columns.findIndex((column) => !column.fixed));
-    if (widths.length) widths[expandable] = (widths[expandable] ?? 0) + extra;
+    if (widths.length > 0) widths[expandable] = (widths[expandable] ?? 0) + extra;
   }
   return widths;
 });
@@ -606,24 +584,11 @@ async function runDelete(ids: Array<number | string>, successText: string) {
 }
 
 // ---------- 生命周期 ----------
-async function loadOptions() {
-  const [sources, userList] = await Promise.all([
-    page.value.kind === 'source'
-      ? getLogicTableSourceSystems().catch(() => [])
-      : Promise.resolve([]),
-    page.value.search.some((item) => item.key === 'owner')
-      ? getSimpleUserList().catch(() => [])
-      : Promise.resolve([]),
-  ]);
-  sourceSystems.value = sources;
-  users.value = userList;
-}
 watch(
   () => `${access.accessToken}/${props.kind}`,
   () => {
     selectedIds.value = new Set();
     treeFilter.value = {};
-    void loadOptions();
     void loadTree();
     void load(true);
   },
@@ -640,8 +605,6 @@ onDeactivated(() => {
 });
 
 function searchOptions(key: string) {
-  if (key === 'sourceSystem') return sourceOptions.value;
-  if (key === 'owner') return userOptions.value;
   if (key === 'dataTimeliness') return timelinessOptions.value;
   if (key === 'businessType') return businessTypeOptions.value;
   return page.value.enabledOptions;
@@ -656,13 +619,7 @@ const [SearchForm, searchFormApi] = useVbenForm({
   commonConfig: { componentProps: { class: 'w-full' } },
   submitButtonOptions: { content: '搜索' },
   schema: page.value.search.map((item) => ({
-    fieldName:
-      (
-        { sourceSystem: 'sourceSystemId', owner: 'contactUserId' } as Record<
-          string,
-          string
-        >
-      )[item.key] ?? item.key,
+    fieldName: item.key,
     label: item.label,
     component: item.key === 'name' ? ('Input' as const) : ('Select' as const),
     componentProps: () => ({

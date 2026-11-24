@@ -112,24 +112,12 @@ const [Grid, gridApi] = useVbenVxeGrid({
     schema: [
       {
         fieldName: 'keyword',
-        label: '名称或编码',
+        label: '模型名称',
         component: 'Input',
         componentProps: {
           allowClear: true,
           maxlength: 100,
-          placeholder: '搜索概念模型',
-        },
-      },
-      {
-        fieldName: 'status',
-        label: '状态',
-        component: 'Select',
-        componentProps: {
-          allowClear: true,
-          options: [
-            { label: '草稿', value: 'DRAFT' },
-            { label: '已启用', value: 'ACTIVE' },
-          ],
+          placeholder: '请输入模型名称',
         },
       },
     ],

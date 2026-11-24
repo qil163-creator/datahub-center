@@ -43,14 +43,8 @@ const user = useUserStore();
 const scope = computed(() =>
   JSON.stringify([user.userInfo?.userId, user.userRoles, access.accessCodes]),
 );
-const {
-  userOptions,
-  userName,
-  userPhone,
-  loading: optionsLoading,
-} = usePlanningOptions();
+const { userName, userPhone } = usePlanningOptions();
 const name = ref('');
-const leaderUserId = ref<string>();
 const pageNo = ref(1);
 const pageSize = ref(10);
 const sortField = ref<'createTime' | 'id'>('createTime');
@@ -105,23 +99,9 @@ const [Grid, gridApi] = useVbenVxeGrid<ModelingDataDomainApi.DataDomain>({
         component: 'Input',
         componentProps: { allowClear: true, placeholder: '请输入名称或英文名' },
       },
-      {
-        fieldName: 'leaderUserId',
-        label: '板块架构师',
-        component: 'Select',
-        componentProps: () => ({
-          allowClear: true,
-          showSearch: true,
-          optionFilterProp: 'label',
-          options: userOptions.value,
-          loading: optionsLoading.value,
-          placeholder: '请选择板块架构师',
-        }),
-      },
     ],
     handleSubmit: async (values) => {
       name.value = values.name ?? '';
-      leaderUserId.value = values.leaderUserId;
       await load(true);
     },
     handleReset: async () => {
@@ -257,7 +237,6 @@ async function load(reset = false) {
       pageNo: pageNo.value,
       pageSize: pageSize.value,
       name: name.value.trim() || undefined,
-      leaderUserId: leaderUserId.value,
       sortField: sortField.value,
       sortOrder: sortOrder.value,
     });
@@ -277,7 +256,6 @@ async function load(reset = false) {
 }
 function resetSearch() {
   name.value = '';
-  leaderUserId.value = undefined;
   void load(true);
 }
 async function changeStatus(row: ModelingDataDomainApi.DataDomain) {

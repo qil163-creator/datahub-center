@@ -46,9 +46,7 @@ export type SearchKey =
   | 'businessType'
   | 'dataTimeliness'
   | 'enabled'
-  | 'name'
-  | 'owner'
-  | 'sourceSystem';
+  | 'name';
 
 export interface SearchItem {
   key: SearchKey;
@@ -160,7 +158,6 @@ export const LOGIC_TABLE_PAGES: Record<LogicTableKind, LogicTablePageConfig> = {
     ],
     search: [
       { key: 'name', label: '表名称', placeholder: '请输入表名或ODS表名' },
-      { key: 'sourceSystem', label: '来源系统', placeholder: '请选择来源系统' },
       { key: 'enabled', label: '状态', placeholder: '请选择状态' },
     ],
     columns: [
@@ -208,7 +205,6 @@ export const LOGIC_TABLE_PAGES: Record<LogicTableKind, LogicTablePageConfig> = {
     enabledOptions: ENABLE_OPTIONS,
     search: [
       { key: 'name', label: '表名称', placeholder: '请输入表名称' },
-      { key: 'owner', label: '责任人', placeholder: '请选择责任人' },
       {
         key: 'dataTimeliness',
         label: '数据时效',
@@ -242,7 +238,6 @@ export const LOGIC_TABLE_PAGES: Record<LogicTableKind, LogicTablePageConfig> = {
     enabledOptions: ENABLE_OPTIONS,
     search: [
       { key: 'name', label: '表名称', placeholder: '请输入表名称' },
-      { key: 'owner', label: '责任人', placeholder: '请选择责任人' },
       { key: 'businessType', label: '业务类型', placeholder: '请选择业务类型' },
       {
         key: 'dataTimeliness',
@@ -337,7 +332,6 @@ export const LOGIC_TABLE_PAGES: Record<LogicTableKind, LogicTablePageConfig> = {
     enabledOptions: ENABLE_OPTIONS,
     search: [
       { key: 'name', label: '表名称', placeholder: '请输入表名称' },
-      { key: 'owner', label: '责任人', placeholder: '请选择责任人' },
       { key: 'enabled', label: '状态', placeholder: '请选择状态' },
     ],
     columns: [
