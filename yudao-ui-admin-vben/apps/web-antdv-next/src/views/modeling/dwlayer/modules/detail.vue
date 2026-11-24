@@ -17,7 +17,6 @@ import { useModelingRequest } from '../../modelcommon/use-modeling-request';
 
 const detail = ref<FoundationDwLayerApi.DwLayer>();
 const selectedId = ref<FoundationDwLayerApi.Id>();
-const parentName = ref('');
 const failed = ref(false);
 const requests = useModelingRequest(
   () => selectedId.value ?? '',
@@ -31,7 +30,14 @@ const requests = useModelingRequest(
 const fields = computed<DetailFieldItem[]>(() => [
   { key: 'layerName', label: '名称', value: detail.value?.layerName },
   { key: 'layerCode', label: '分层编码', value: detail.value?.layerCode },
-  { key: 'parent', label: '所属分类', value: parentName.value },
+  {
+    key: 'category',
+    label: '分层分类',
+    value:
+      getDictOptions(DICT_TYPE.MODELING_DW_LAYER_CATEGORY, 'string').find(
+        (option) => option.value === detail.value?.category,
+      )?.label ?? detail.value?.category,
+  },
   { key: 'owner', label: '负责人', value: detail.value?.ownerName },
   { key: 'tablePrefix', label: '表前缀', value: detail.value?.tablePrefix },
   {
@@ -56,7 +62,7 @@ const fields = computed<DetailFieldItem[]>(() => [
   },
   {
     key: 'builtin',
-    label: '节点来源',
+    label: '来源',
     value: detail.value?.isBuiltin === 1 ? '内置' : '自定义',
   },
   { key: 'sortOrder', label: '排序', value: detail.value?.sortOrder },
@@ -110,16 +116,11 @@ const [Modal, modalApi] = useVbenModal({
     failed.value = false;
     if (!isOpen) {
       selectedId.value = undefined;
-      parentName.value = '';
       modalApi.setState({ loading: false });
       return;
     }
-    const data = modalApi.getData() as {
-      id: FoundationDwLayerApi.Id;
-      parentName?: string;
-    };
+    const data = modalApi.getData() as { id: FoundationDwLayerApi.Id };
     selectedId.value = data.id;
-    parentName.value = data.parentName ?? '';
     await loadDetail();
   },
 });

@@ -98,7 +98,6 @@ const disabled = computed(
 const sourceLayer = computed(() =>
   layers.value.find(
     (layer) =>
-      layer.nodeType === 'LAYER' &&
       (layer.defaultTableType === 'SOURCE' || layer.layerCode === 'ODS') &&
       layer.status !== 1,
   ),
@@ -564,7 +563,11 @@ defineExpose({ open: show });
     <Spin :spinning="loading">
       <div class="qd-source-body">
         <Alert
-          v-if="error && (!/(?:加载|读取|获取).*失败/.test(error) || /保存|冲突|未确认/.test(error))"
+          v-if="
+            error &&
+            (!/(?:加载|读取|获取).*失败/.test(error) ||
+              /保存|冲突|未确认/.test(error))
+          "
           type="error"
           :message="error"
           show-icon

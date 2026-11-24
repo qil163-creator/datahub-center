@@ -48,9 +48,8 @@ public class DwLayerPresentationService {
         for (var row : result) {
             var owner = row.getOwnerUserId() == null ? null : owners.get(row.getOwnerUserId());
             row.setOwnerName(owner == null ? null : owner.getNickname());
-            boolean available = canReadModels && DwLayerDO.NODE_TYPE_LAYER.equals(row.getNodeType());
-            row.setLogicModelCountAvailable(available);
-            row.setLogicModelCount(available ? counts.getOrDefault(row.getId().toString(), 0L) : null);
+            row.setLogicModelCountAvailable(canReadModels);
+            row.setLogicModelCount(canReadModels ? counts.getOrDefault(row.getId().toString(), 0L) : null);
         }
         return result;
     }

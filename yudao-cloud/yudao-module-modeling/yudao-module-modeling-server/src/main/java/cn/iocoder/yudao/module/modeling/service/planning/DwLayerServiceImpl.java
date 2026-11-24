@@ -10,7 +10,9 @@ import cn.iocoder.yudao.module.modeling.dal.dataobject.planning.DwLayerDO;
 import cn.iocoder.yudao.module.modeling.dal.dataobject.model.LogicModelDO;
 import cn.iocoder.yudao.module.modeling.dal.mysql.planning.DwLayerMapper;
 import cn.iocoder.yudao.module.modeling.dal.mysql.model.LogicModelMapper;
+import cn.iocoder.yudao.module.modeling.enums.DictTypeConstants;
 import cn.iocoder.yudao.module.modeling.service.model.ModelTableNameResolver;
+import cn.iocoder.yudao.module.system.api.dict.DictDataApi;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
@@ -49,6 +51,9 @@ public class DwLayerServiceImpl implements DwLayerService {
     @Resource
     private ModelTableNameResolver tableNameResolver;
 
+    @Resource
+    private DictDataApi dictDataApi;
+
     /**
      * 创建数仓分层
      *
@@ -57,17 +62,11 @@ public class DwLayerServiceImpl implements DwLayerService {
      */
     @Override
     public Long createDwLayer(DwLayerSaveReqVO createReqVO) {
-        normalizeNodeFields(createReqVO);
-        // 校验父级ID，0表示一级分类节点的有效性
-        validateParentDwLayer(null, createReqVO.getParentId());
-        // 校验层级，仅允许两级结构
-        validateDwLayerLevel(createReqVO.getParentId());
+        validateDwLayerCategory(createReqVO.getCategory());
         // 校验分层名称的唯一性
-        validateDwLayerLayerNameUnique(null, createReqVO.getParentId(), createReqVO.getLayerName());
-        // 修复历史数据中分类节点误写入的分层编码
-        repairParentCategoryLayerFields(createReqVO.getParentId());
+        validateDwLayerLayerNameUnique(null, createReqVO.getLayerName());
         // 校验分层编码的唯一性
-        validateDwLayerLayerCode(createReqVO.getNodeType(), createReqVO.getLayerCode());
+        validateDwLayerLayerCode(createReqVO.getLayerCode());
         validateDwLayerLayerCodeUnique(null, createReqVO.getLayerCode());
 
         // 插入
@@ -94,19 +93,17 @@ public class DwLayerServiceImpl implements DwLayerService {
         }
         // 合并数据库原值，兼容列表等场景的局部更新
         fillMissingUpdateFields(updateReqVO, existing);
-        normalizeNodeFields(updateReqVO);
-        // 校验父级ID，0表示一级分类节点的有效性
-        validateParentDwLayer(updateReqVO.getId(), updateReqVO.getParentId());
-        // 校验层级，仅允许两级结构
-        validateDwLayerLevel(updateReqVO.getParentId());
+        // 分类未改变时允许沿用已停用的字典项，避免停用字典后无法修改其他字段
+        if (!Objects.equals(existing.getCategory(), updateReqVO.getCategory())) {
+            validateDwLayerCategory(updateReqVO.getCategory());
+        }
         // 校验分层名称的唯一性
-        validateDwLayerLayerNameUnique(updateReqVO.getId(), updateReqVO.getParentId(), updateReqVO.getLayerName());
+        validateDwLayerLayerNameUnique(updateReqVO.getId(), updateReqVO.getLayerName());
         // 校验分层编码的唯一性
-        validateDwLayerLayerCode(updateReqVO.getNodeType(), updateReqVO.getLayerCode());
+        validateDwLayerLayerCode(updateReqVO.getLayerCode());
         validateDwLayerLayerCodeUnique(updateReqVO.getId(), updateReqVO.getLayerCode());
 
-        if (!Objects.equals(existing.getNodeType(), updateReqVO.getNodeType())
-                || !Objects.equals(existing.getLayerCode(), updateReqVO.getLayerCode())
+        if (!Objects.equals(existing.getLayerCode(), updateReqVO.getLayerCode())
                 || !Objects.equals(existing.getTablePrefix(), updateReqVO.getTablePrefix())
                 || !Objects.equals(existing.getDefaultTableType(), updateReqVO.getDefaultTableType())
                 || !Objects.equals(existing.getStatus(), updateReqVO.getStatus())) {
@@ -115,9 +112,6 @@ public class DwLayerServiceImpl implements DwLayerService {
         // 更新
         DwLayerDO updateObj = BeanUtils.toBean(updateReqVO, DwLayerDO.class);
         dwLayerMapper.updateById(updateObj);
-        if (DwLayerDO.NODE_TYPE_CATEGORY.equals(updateReqVO.getNodeType())) {
-            dwLayerMapper.clearLayerOnlyFields(updateReqVO.getId());
-        }
     }
 
     /**
@@ -145,20 +139,11 @@ public class DwLayerServiceImpl implements DwLayerService {
      * @param existing 已有
      */
     private void fillMissingUpdateFields(DwLayerSaveReqVO reqVO, DwLayerDO existing) {
-        if (reqVO.getParentId() == null) {
-            reqVO.setParentId(existing.getParentId());
-        }
-        if (StrUtil.isBlank(reqVO.getAncestors())) {
-            reqVO.setAncestors(existing.getAncestors());
-        }
-        if (reqVO.getLevelNo() == null) {
-            reqVO.setLevelNo(existing.getLevelNo());
-        }
         if (StrUtil.isBlank(reqVO.getLayerName())) {
             reqVO.setLayerName(existing.getLayerName());
         }
-        if (StrUtil.isBlank(reqVO.getNodeType())) {
-            reqVO.setNodeType(existing.getNodeType());
+        if (StrUtil.isBlank(reqVO.getCategory())) {
+            reqVO.setCategory(existing.getCategory());
         }
         if (reqVO.getSortOrder() == null) {
             reqVO.setSortOrder(existing.getSortOrder());
@@ -181,47 +166,25 @@ public class DwLayerServiceImpl implements DwLayerService {
     }
 
     /**
-     * 分类节点不应保存分层编码等字段，避免与二级分层编码冲突
-     */
-    private void normalizeNodeFields(DwLayerSaveReqVO reqVO) {
-        if (!DwLayerDO.NODE_TYPE_CATEGORY.equals(reqVO.getNodeType())) {
-            return;
-        }
-        reqVO.setLayerCode(null);
-        reqVO.setTablePrefix(null);
-        reqVO.setDefaultTableType(null);
-    }
-
-    /**
-     * 修复父级分类分层字段。
+     * 校验数仓分层分类：必须是字典 modeling_dw_layer_category 中启用的键值。
      *
-     * @param parentId 父级编号
+     * @param category 分层分类
      */
-    private void repairParentCategoryLayerFields(Long parentId) {
-        if (parentId == null || DwLayerDO.PARENT_ID_ROOT.equals(parentId)) {
-            return;
-        }
-        DwLayerDO parent = dwLayerMapper.selectById(parentId);
-        if (parent == null || !DwLayerDO.NODE_TYPE_CATEGORY.equals(parent.getNodeType())) {
-            return;
-        }
-        if (StrUtil.isNotBlank(parent.getLayerCode())
-                || StrUtil.isNotBlank(parent.getTablePrefix())
-                || StrUtil.isNotBlank(parent.getDefaultTableType())) {
-            dwLayerMapper.clearLayerOnlyFields(parentId);
+    private void validateDwLayerCategory(String category) {
+        boolean valid = StrUtil.isNotBlank(category) && dictDataApi.getDictDataList(DictTypeConstants.DW_LAYER_CATEGORY)
+                .getCheckedData().stream()
+                .anyMatch(row -> Objects.equals(row.getStatus(), 0) && Objects.equals(row.getValue(), category));
+        if (!valid) {
+            throw exception(DW_LAYER_CATEGORY_INVALID);
         }
     }
 
     /**
      * 校验数仓分层分层编码。
      *
-     * @param nodeType 节点类型
      * @param layerCode 分层编码
      */
-    private void validateDwLayerLayerCode(String nodeType, String layerCode) {
-        if (!DwLayerDO.NODE_TYPE_LAYER.equals(nodeType)) {
-            return;
-        }
+    private void validateDwLayerLayerCode(String layerCode) {
         if (StrUtil.isBlank(layerCode)) {
             throw exception(DW_LAYER_LAYER_CODE_REQUIRED);
         }
@@ -266,10 +229,6 @@ public class DwLayerServiceImpl implements DwLayerService {
         if (DwLayerDO.IS_BUILTIN_YES.equals(dwLayer.getIsBuiltin())) {
             throw exception(DW_LAYER_BUILTIN_CANNOT_DELETE);
         }
-        // 校验是否有子数仓分层
-        if (dwLayerMapper.selectCountByParentId(id) > 0) {
-            throw exception(DW_LAYER_EXITS_CHILDREN);
-        }
         // 删除
         dwLayerMapper.deleteById(id);
     }
@@ -287,72 +246,13 @@ public class DwLayerServiceImpl implements DwLayerService {
     }
 
     /**
-     * 校验数仓分层层级。
-     *
-     * @param parentId 父级编号
-     */
-    private void validateDwLayerLevel(Long parentId) {
-        if (parentId == null || DwLayerDO.PARENT_ID_ROOT.equals(parentId)) {
-            return;
-        }
-        DwLayerDO parentDwLayer = dwLayerMapper.selectById(parentId);
-        if (parentDwLayer == null) {
-            return;
-        }
-        if (DwLayerDO.NODE_TYPE_LAYER.equals(parentDwLayer.getNodeType())) {
-            throw exception(DW_LAYER_LEVEL_EXCEED_LIMIT);
-        }
-    }
-
-    /**
-     * 校验父级数仓分层。
-     *
-     * @param id 记录编号
-     * @param parentId 父级编号
-     */
-    private void validateParentDwLayer(Long id, Long parentId) {
-        if (parentId == null || DwLayerDO.PARENT_ID_ROOT.equals(parentId)) {
-            return;
-        }
-        // 1. 不能设置自己为父数仓分层
-        if (Objects.equals(id, parentId)) {
-            throw exception(DW_LAYER_PARENT_ERROR);
-        }
-        // 2. 父数仓分层不存在
-        DwLayerDO parentDwLayer = dwLayerMapper.selectById(parentId);
-        if (parentDwLayer == null) {
-            throw exception(DW_LAYER_PARENT_NOT_EXITS);
-        }
-        // 3. 递归校验父数仓分层，如果父数仓分层是自己的子数仓分层，则报错，避免形成环路
-        if (id == null) { // id 为空，说明新增，不需要考虑环路
-            return;
-        }
-        for (int i = 0; i < Short.MAX_VALUE; i++) {
-            // 3.1 校验环路
-            parentId = parentDwLayer.getParentId();
-            if (Objects.equals(id, parentId)) {
-                throw exception(DW_LAYER_PARENT_IS_CHILD);
-            }
-            // 3.2 继续递归下一级父数仓分层
-            if (parentId == null || DwLayerDO.PARENT_ID_ROOT.equals(parentId)) {
-                break;
-            }
-            parentDwLayer = dwLayerMapper.selectById(parentId);
-            if (parentDwLayer == null) {
-                break;
-            }
-        }
-    }
-
-    /**
      * 校验数仓分层分层名称唯一性。
      *
      * @param id 记录编号
-     * @param parentId 父级编号
      * @param layerName 分层名称
      */
-    private void validateDwLayerLayerNameUnique(Long id, Long parentId, String layerName) {
-        DwLayerDO dwLayer = dwLayerMapper.selectByParentIdAndLayerName(parentId, layerName);
+    private void validateDwLayerLayerNameUnique(Long id, String layerName) {
+        DwLayerDO dwLayer = dwLayerMapper.selectByLayerName(layerName);
         if (dwLayer == null) {
             return;
         }
@@ -415,7 +315,6 @@ public class DwLayerServiceImpl implements DwLayerService {
         resp.setLayerId(layer.getId());
         resp.setLayerCode(layer.getLayerCode());
         resp.setLayerName(layer.getLayerName());
-        resp.setNodeType(layer.getNodeType());
         resp.setCurrentPrefix(currentPrefix);
         resp.setCandidatePrefix(candidatePrefix);
         resp.setPrefixChanged(!Objects.equals(currentPrefix, candidatePrefix));
@@ -427,13 +326,6 @@ public class DwLayerServiceImpl implements DwLayerService {
         resp.setTruncated(false);
         resp.setItems(new ArrayList<>());
 
-        boolean applicable = DwLayerDO.NODE_TYPE_LAYER.equals(layer.getNodeType());
-        resp.setApplicable(applicable);
-        if (!applicable) {
-            resp.setBlocked(false);
-            resp.setReason("分类节点不设置表前缀，不适用候选表名预览");
-            return resp;
-        }
         long referenceCount = logicCount + physicalCount;
         boolean blocked = resp.getPrefixChanged() && referenceCount > 0;
         resp.setBlocked(blocked);

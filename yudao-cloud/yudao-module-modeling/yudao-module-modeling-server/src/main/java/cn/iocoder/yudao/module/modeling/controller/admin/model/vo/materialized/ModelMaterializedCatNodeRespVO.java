@@ -13,7 +13,7 @@ public class ModelMaterializedCatNodeRespVO {
 
     private String name;
 
-    @Schema(description = "GROUP/LAYER_CATEGORY/LAYER/SOURCE_SYSTEM/DATA_DOMAIN/SUBJECT_DOMAIN")
+    @Schema(description = "GROUP/LAYER_CATEGORY（字典分层分类）/LAYER/SOURCE_SYSTEM/DATA_DOMAIN/SUBJECT_DOMAIN")
     private String type;
 
     private Long layerId;

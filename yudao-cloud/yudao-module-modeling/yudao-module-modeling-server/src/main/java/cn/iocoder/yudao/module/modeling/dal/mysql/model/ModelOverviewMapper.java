@@ -51,13 +51,13 @@ public interface ModelOverviewMapper {
                    COALESCE(c.count, 0) AS count, COALESCE(l.sort_order, 0) AS sort_order
             FROM dh_modeling_dw_layer l
             LEFT JOIN model_counts c ON c.layer_id = l.id
-            WHERE l.deleted = 0 AND l.node_type = 'LAYER'
+            WHERE l.deleted = 0
             UNION ALL
             SELECT 'unassigned', '未分层', NULL, SUM(c.count), 2147483647
             FROM model_counts c
             WHERE NOT EXISTS (
                 SELECT 1 FROM dh_modeling_dw_layer l
-                WHERE l.id = c.layer_id AND l.deleted = 0 AND l.node_type = 'LAYER'
+                WHERE l.id = c.layer_id AND l.deleted = 0
             )
             HAVING SUM(c.count) > 0
             ORDER BY sort_order, key

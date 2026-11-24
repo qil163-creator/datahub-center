@@ -1,6 +1,4 @@
 <script lang="ts" setup>
-import type { DwLayerCreateMode } from '../data';
-
 import type { FoundationDwLayerApi } from '#/api/modeling/dwlayer';
 
 import { computed, onBeforeUnmount, ref } from 'vue';
@@ -19,20 +17,10 @@ import {
 import { $t } from '#/locales';
 
 import { useModelingRequest } from '../../modelcommon/use-modeling-request';
-import {
-  DW_LAYER_NODE_TYPE,
-  getCategoryCreateDefaults,
-  useFormSchema,
-} from '../data';
-
-type DwLayerFormData = FoundationDwLayerApi.DwLayer & {
-  createMode?: DwLayerCreateMode;
-  parentLayerName?: string;
-};
+import { getLayerCreateDefaults, useFormSchema } from '../data';
 
 const emit = defineEmits(['success']);
-const formData = ref<DwLayerFormData>();
-const createMode = ref<DwLayerCreateMode>('category');
+const formData = ref<FoundationDwLayerApi.DwLayer>();
 const openRevision = ref(0);
 const formRequest = useModelingRequest(
   () => openRevision.value,
@@ -41,12 +29,11 @@ const formRequest = useModelingRequest(
   },
 );
 
-const getTitle = computed(() => {
-  if (formData.value?.id) {
-    return $t('ui.actionTitle.edit', ['数仓分层']);
-  }
-  return createMode.value === 'layer' ? '新增二级分层' : '新增一级分类';
-});
+const getTitle = computed(() =>
+  formData.value?.id
+    ? $t('ui.actionTitle.edit', ['数仓分层'])
+    : $t('ui.actionTitle.create', ['数仓分层']),
+);
 
 /** ==================== 前缀修改影响预览 ==================== */
 
@@ -115,12 +102,12 @@ async function loadPrefixPreview(id: FoundationDwLayerApi.Id, prefix: string) {
   }
 }
 
-/** 仅编辑实际分层时预览；与打开时的原前缀相同则不展示 */
+/** 仅编辑已有分层时预览；与打开时的原前缀相同则不展示 */
 function schedulePrefixPreview(value: unknown) {
   previewRequest.begin();
   resetPreview();
   const layer = formData.value;
-  if (!layer?.id || layer.nodeType !== DW_LAYER_NODE_TYPE.LAYER) return;
+  if (!layer?.id) return;
   const prefix = typeof value === 'string' ? value.trim() : '';
   if (prefix === (layer.tablePrefix ?? '').trim()) return;
   const id = layer.id;
@@ -159,18 +146,13 @@ const [Modal, modalApi] = useVbenModal({
       return;
     }
     modalApi.lock();
-    const data = (await formApi.getValues()) as DwLayerFormData;
+    const data = (await formApi.getValues()) as FoundationDwLayerApi.DwLayer;
     if (!current()) return;
     if (
       !formData.value?.id &&
       (data.isBuiltin === null || data.isBuiltin === undefined)
     ) {
       data.isBuiltin = 0;
-    }
-    if (data.nodeType === DW_LAYER_NODE_TYPE.CATEGORY) {
-      delete data.layerCode;
-      delete data.tablePrefix;
-      delete data.defaultTableType;
     }
     try {
       await (formData.value?.id ? updateDwLayer(data) : createDwLayer(data));
@@ -190,22 +172,16 @@ const [Modal, modalApi] = useVbenModal({
     resetPreview();
     if (!isOpen) {
       formData.value = undefined;
-      createMode.value = 'category';
       await formApi.reset();
       return;
     }
 
-    const data = modalApi.getData() as DwLayerFormData;
+    const data = modalApi.getData() as Partial<FoundationDwLayerApi.DwLayer>;
     await formApi.reset();
     if (!current()) return;
 
     if (!data?.id) {
-      createMode.value = data?.createMode ?? 'category';
-      await formApi.setValues({
-        ...(data?.createMode === 'layer' ? data : getCategoryCreateDefaults()),
-        ...data,
-        createMode: createMode.value,
-      });
+      await formApi.setValues({ ...getLayerCreateDefaults(), ...data });
       return;
     }
 
@@ -239,57 +215,50 @@ const [Modal, modalApi] = useVbenModal({
       />
       <template v-else-if="preview">
         <Alert
-          v-if="!preview.applicable"
-          type="warning"
-          :message="preview.reason || '当前节点不适用前缀预览'"
+          v-if="preview.blocked"
+          class="mb-2"
+          type="error"
+          :message="`该分层已被 ${previewReferenceCount} 个模型引用，当前策略不允许修改前缀；以下为候选表名预览，不会自动重命名已发布物理表`"
         />
-        <template v-else>
-          <Alert
-            v-if="preview.blocked"
-            class="mb-2"
-            type="error"
-            :message="`该分层已被 ${previewReferenceCount} 个模型引用，当前策略不允许修改前缀；以下为候选表名预览，不会自动重命名已发布物理表`"
-          />
-          <Alert
-            v-else-if="preview.prefixChanged"
-            class="datahub-popup-help-alert mb-2"
-            type="info"
-            message="保存后新建模型将按新前缀命名；已有物理表名不会被改动"
-          />
-          <Alert
-            v-if="preview.truncated"
-            class="mb-2"
-            type="warning"
-            message="仅显示前 100 个物理模型"
-          />
-          <Table
-            :columns="previewColumns"
-            :data-source="preview.items"
-            :pagination="false"
-            :row-key="
-              (record: FoundationDwLayerApi.PrefixPreviewItem) =>
-                String(record.modelId)
-            "
-            :scroll="{ y: 300 }"
-            size="small"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'candidateTableName'">
-                {{ record.candidateTableName || '—' }}
-              </template>
-              <template v-else-if="column.key === 'changed'">
-                <Tag :color="record.changed ? 'warning' : 'default'">
-                  {{ record.changed ? '将变化' : '不变' }}
-                </Tag>
-              </template>
+        <Alert
+          v-else-if="preview.prefixChanged"
+          class="datahub-popup-help-alert mb-2"
+          type="info"
+          message="保存后新建模型将按新前缀命名；已有物理表名不会被改动"
+        />
+        <Alert
+          v-if="preview.truncated"
+          class="mb-2"
+          type="warning"
+          message="仅显示前 100 个物理模型"
+        />
+        <Table
+          :columns="previewColumns"
+          :data-source="preview.items"
+          :pagination="false"
+          :row-key="
+            (record: FoundationDwLayerApi.PrefixPreviewItem) =>
+              String(record.modelId)
+          "
+          :scroll="{ y: 300 }"
+          size="small"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'candidateTableName'">
+              {{ record.candidateTableName || '—' }}
             </template>
-            <template #emptyText>
-              <span class="text-muted-foreground">
-                该分层下暂无需要预览表名的物理模型
-              </span>
+            <template v-else-if="column.key === 'changed'">
+              <Tag :color="record.changed ? 'warning' : 'default'">
+                {{ record.changed ? '将变化' : '不变' }}
+              </Tag>
             </template>
-          </Table>
-        </template>
+          </template>
+          <template #emptyText>
+            <span class="text-muted-foreground">
+              该分层下暂无需要预览表名的物理模型
+            </span>
+          </template>
+        </Table>
       </template>
     </div>
   </Modal>

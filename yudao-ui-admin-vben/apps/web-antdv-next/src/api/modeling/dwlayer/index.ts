@@ -5,29 +5,26 @@ export namespace FoundationDwLayerApi {
   /** 数仓分层信息 */
   export interface DwLayer {
     id: Id; // 主键
-    parentId?: Id; // 父级ID，0表示一级分类节点
-    ancestors?: string; // 祖级列表，如 0 或 0,1
-    levelNo?: number; // 层级：1分类节点，2实际分层
     layerName?: string; // 分层名称
-    layerCode?: string; // 分层编码：ODS/DIM/DWD/DWS/ADS，分类节点为空
-    nodeType?: string; // 节点类型：CATEGORY分类节点/LAYER实际分层节点
-    tablePrefix?: string; // 默认表前缀，仅实际分层节点填写
+    layerCode?: string; // 分层编码：ODS/DIM/DWD/DWS/ADS
+    category?: string; // 分层分类，字典 modeling_dw_layer_category
+    tablePrefix?: string; // 默认表前缀，空串表示不加前缀
     defaultTableType?: string; // 默认表类型：SOURCE贴源/DETAIL明细/DIMENSION维度/SUMMARY汇总/APPLICATION应用
     ownerUserId: Id; // 负责人ID
     ownerName?: null | string; // 负责人名称
     logicModelCount?: null | number | string; // 当前分层关联的逻辑模型数
     logicModelCountAvailable?: boolean; // 是否有权查看关联模型统计
     sortOrder?: number; // 排序
-    isBuiltin?: number; // 是否内置：0否 1是，内置节点不允许删除
+    isBuiltin?: number; // 是否内置：0否 1是，内置分层不允许删除
     status?: number; // 状态：0启用 1停用
     description: string; // 说明
     remark: string; // 备注
     createTime?: number; // 创建时间，毫秒时间戳
-    children?: DwLayer[];
   }
 
   export interface ListReq {
     layerName?: string;
+    category?: string;
     isBuiltin?: number;
     status?: number;
   }
@@ -58,8 +55,6 @@ export namespace FoundationDwLayerApi {
     layerId: Id;
     layerCode?: string;
     layerName?: string;
-    nodeType?: string;
-    applicable: boolean;
     reason?: string;
     currentPrefix?: string;
     candidatePrefix?: string;

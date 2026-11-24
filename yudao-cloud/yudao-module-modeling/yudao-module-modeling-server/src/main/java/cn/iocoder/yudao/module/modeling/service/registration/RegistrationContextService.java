@@ -62,7 +62,7 @@ public class RegistrationContextService {
         var layerQuery = new DwLayerListReqVO();
         layerQuery.setStatus((short) 0);
         result.setLayers(layers.getDwLayerList(layerQuery).stream()
-                .filter(row -> "LAYER".equals(row.getNodeType()) && Objects.equals(row.getStatus(), (short) 0))
+                .filter(row -> Objects.equals(row.getStatus(), (short) 0))
                 .map(row -> new RegistrationContextRespDTO.Layer(row.getId(), row.getLayerName(), row.getLayerCode(),
                         row.getTablePrefix(), row.getDefaultTableType())).toList());
         result.setTimeEffects(dictionaries.getDictDataList("modeling_logic_data_timeliness").getCheckedData().stream()

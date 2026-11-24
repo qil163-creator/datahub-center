@@ -4,6 +4,7 @@ import org.apache.fesod.sheet.annotation.ExcelIgnoreUnannotated;
 import org.apache.fesod.sheet.annotation.ExcelProperty;
 import cn.iocoder.yudao.framework.excel.core.annotations.DictFormat;
 import cn.iocoder.yudao.framework.excel.core.convert.DictConvert;
+import cn.iocoder.yudao.module.modeling.enums.DictTypeConstants;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -18,32 +19,21 @@ public class DwLayerRespVO {
     @ExcelProperty("主键")
     private Long id;
 
-    @Schema(description = "父级ID，0表示一级分类节点", requiredMode = Schema.RequiredMode.REQUIRED, example = "0")
-    @ExcelProperty("父级ID")
-    private Long parentId;
-
-    @Schema(description = "祖级列表，如 0 或 0,1", requiredMode = Schema.RequiredMode.REQUIRED)
-    @ExcelProperty("祖级列表")
-    private String ancestors;
-
-    @Schema(description = "层级：1分类节点，2实际分层", requiredMode = Schema.RequiredMode.REQUIRED)
-    @ExcelProperty("层级")
-    private Short levelNo;
-
     @Schema(description = "分层名称", requiredMode = Schema.RequiredMode.REQUIRED, example = "芋艿")
     @ExcelProperty("分层名称")
     private String layerName;
 
-    @Schema(description = "分层编码：ODS/DIM/DWD/DWS/ADS，分类节点为空")
-    @ExcelProperty("分层编码：ODS/DIM/DWD/DWS/ADS，分类节点为空")
+    @Schema(description = "分层编码：ODS/DIM/DWD/DWS/ADS", requiredMode = Schema.RequiredMode.REQUIRED, example = "DWD")
+    @ExcelProperty("分层编码")
     private String layerCode;
 
-    @Schema(description = "节点类型：CATEGORY分类节点/LAYER实际分层节点", requiredMode = Schema.RequiredMode.REQUIRED, example = "2")
-    @ExcelProperty("节点类型：CATEGORY分类节点/LAYER实际分层节点")
-    private String nodeType;
+    @Schema(description = "分层分类，字典 modeling_dw_layer_category", requiredMode = Schema.RequiredMode.REQUIRED, example = "COMMON")
+    @ExcelProperty(value = "分层分类", converter = DictConvert.class)
+    @DictFormat(DictTypeConstants.DW_LAYER_CATEGORY)
+    private String category;
 
-    @Schema(description = "默认表前缀，仅实际分层节点填写")
-    @ExcelProperty("默认表前缀，仅实际分层节点填写")
+    @Schema(description = "默认表前缀，空串表示不加前缀", requiredMode = Schema.RequiredMode.REQUIRED, example = "dwd_")
+    @ExcelProperty("默认表前缀")
     private String tablePrefix;
 
     @Schema(description = "默认表类型：SOURCE贴源/DETAIL明细/DIMENSION维度/SUMMARY汇总/APPLICATION应用", example = "2")
@@ -58,7 +48,7 @@ public class DwLayerRespVO {
     @Schema(description = "负责人姓名")
     private String ownerName;
 
-    @Schema(description = "当前未废弃的逻辑模型数量；无查询权限或分类节点为空")
+    @Schema(description = "当前未废弃的逻辑模型数量；无查询权限时为空")
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
     private Long logicModelCount;
 
@@ -69,8 +59,8 @@ public class DwLayerRespVO {
     @ExcelProperty("排序")
     private Integer sortOrder;
 
-    @Schema(description = "是否内置：0否 1是，内置节点不允许删除", requiredMode = Schema.RequiredMode.REQUIRED)
-    @ExcelProperty(value = "是否内置：0否 1是，内置节点不允许删除", converter = DictConvert.class)
+    @Schema(description = "是否内置：0否 1是，内置分层不允许删除", requiredMode = Schema.RequiredMode.REQUIRED)
+    @ExcelProperty(value = "是否内置：0否 1是，内置分层不允许删除", converter = DictConvert.class)
     @DictFormat("is_builtin")
     private Short isBuiltin;
 

@@ -62,8 +62,7 @@ vi.mock('#/api/modeling/dwlayer', () => ({
 }));
 vi.mock('#/locales', () => ({ $t: (text: string) => text }));
 vi.mock('../data', () => ({
-  DW_LAYER_NODE_TYPE: { CATEGORY: 'CATEGORY', LAYER: 'LAYER' },
-  getCategoryCreateDefaults: () => ({}),
+  getLayerCreateDefaults: () => ({}),
   useFormSchema: () => [],
 }));
 
@@ -117,7 +116,7 @@ describe('数仓分层编辑弹窗请求隔离', () => {
   it('保存过程中切换会话再返回，旧保存结果不关闭新会话弹窗或显示成功', async () => {
     harness.get.mockResolvedValue({
       id: '1',
-      nodeType: 'LAYER',
+      category: 'COMMON',
       layerName: '分层',
     });
     await harness.lifecycle!.onOpenChange(true);

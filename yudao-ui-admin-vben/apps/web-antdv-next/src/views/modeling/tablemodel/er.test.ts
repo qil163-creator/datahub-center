@@ -10,7 +10,7 @@ import * as api from '#/api/modeling/tablemodel';
 import ErPage from './er.vue';
 
 const shared = vi.hoisted(() => ({
-  route: { query: {} as Record<string, string> },
+  route: { query: {} },
   openRelation: vi.fn(),
   leave: undefined as (() => Promise<boolean>) | undefined,
   confirm: vi.fn(),
@@ -27,6 +27,9 @@ vi.mock('@vben/access', () => ({
 }));
 vi.mock('@vben/stores', () => ({
   useAccessStore: () => ({ accessToken: 1, refreshToken: '' }),
+}));
+vi.mock('@vben/hooks', () => ({
+  getDictOptions: () => [{ label: '公共层', value: 'COMMON' }],
 }));
 vi.mock('@vben/utils', () => ({ handleTree: (items: unknown) => items }));
 vi.mock('@vben/common-ui', () => ({
@@ -134,7 +137,7 @@ let host: HTMLDivElement;
 const layers = [
   {
     id: '1',
-    nodeType: 'LAYER',
+    category: 'COMMON',
     layerCode: 'DWD',
     layerName: '明细',
     ownerUserId: 1,
@@ -143,7 +146,7 @@ const layers = [
   },
   {
     id: '2',
-    nodeType: 'LAYER',
+    category: 'COMMON',
     layerCode: 'DIM',
     layerName: '维度',
     ownerUserId: 1,

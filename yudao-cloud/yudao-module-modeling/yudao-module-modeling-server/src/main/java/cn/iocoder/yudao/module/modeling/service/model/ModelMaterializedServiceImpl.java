@@ -27,6 +27,8 @@ import cn.iocoder.yudao.module.modeling.dal.mysql.model.ModelMaterializedMapper;
 import cn.iocoder.yudao.module.modeling.dal.mysql.model.ModelDeploymentAttemptMapper;
 import cn.iocoder.yudao.module.modeling.service.logictable.LogicTableService;
 import cn.iocoder.yudao.module.modeling.service.planning.DwLayerService;
+import cn.iocoder.yudao.module.modeling.enums.DictTypeConstants;
+import cn.iocoder.yudao.module.system.api.dict.DictDataApi;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
@@ -90,6 +92,9 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
 
     @Resource
     private AdminUserApi adminUserApi;
+
+    @Resource
+    private DictDataApi dictDataApi;
 
     @Resource
     private ModelDeploymentAttemptStore attemptStore;
@@ -227,29 +232,24 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
         List<LogicTableCatNodeRespVO> domains = logicTableService.getCatTree("DETAIL");
         List<LogicTableCatNodeRespVO> sources = logicTableService.getCatTree("SOURCE");
         List<DwLayerDO> layers = dwLayerService.getDwLayerList(new DwLayerListReqVO());
-        Map<Long, ModelMaterializedCatNodeRespVO> layerNodes = new LinkedHashMap<>();
+        // 分层按字典分类分组，分类顺序沿用字典接口的排序；字典中缺失的分类值原样作为分组名称兜底
+        Map<String, ModelMaterializedCatNodeRespVO> categoryNodes = new LinkedHashMap<>();
+        dictDataApi.getDictDataList(DictTypeConstants.DW_LAYER_CATEGORY).getCheckedData()
+                .forEach(dict -> categoryNodes.put(dict.getValue(),
+                        catalogNode("layer-category-" + dict.getValue(), dict.getLabel(), "LAYER_CATEGORY")));
         for (DwLayerDO layer : layers) {
-            var node = catalogNode("layer-" + layer.getId(), layer.getLayerName(),
-                    DwLayerDO.NODE_TYPE_LAYER.equals(layer.getNodeType()) ? "LAYER" : "LAYER_CATEGORY");
-            if (DwLayerDO.NODE_TYPE_LAYER.equals(layer.getNodeType())) {
-                node.setLayerId(layer.getId());
-                node.setTableType(layer.getDefaultTableType());
-                node.setChildren(copyCatalog("SOURCE".equals(layer.getDefaultTableType()) ? sources : domains,
-                        node.getKey() + "-", layer.getId()));
-                node.getChildren().forEach(child -> fillCatalogTableType(child, layer.getDefaultTableType()));
-            }
-            layerNodes.put(layer.getId(), node);
+            var node = catalogNode("layer-" + layer.getId(), layer.getLayerName(), "LAYER");
+            node.setLayerId(layer.getId());
+            node.setTableType(layer.getDefaultTableType());
+            node.setChildren(copyCatalog("SOURCE".equals(layer.getDefaultTableType()) ? sources : domains,
+                    node.getKey() + "-", layer.getId()));
+            node.getChildren().forEach(child -> fillCatalogTableType(child, layer.getDefaultTableType()));
+            categoryNodes.computeIfAbsent(layer.getCategory(),
+                    category -> catalogNode("layer-category-" + category, category, "LAYER_CATEGORY"))
+                    .getChildren().add(node);
         }
-        List<ModelMaterializedCatNodeRespVO> layerRoots = new ArrayList<>();
-        for (DwLayerDO layer : layers) {
-            var node = layerNodes.get(layer.getId());
-            var parent = layerNodes.get(layer.getParentId());
-            if (parent == null) {
-                layerRoots.add(node);
-            } else {
-                parent.getChildren().add(node);
-            }
-        }
+        List<ModelMaterializedCatNodeRespVO> layerRoots = categoryNodes.values().stream()
+                .filter(node -> !node.getChildren().isEmpty()).toList();
         layerRoots.forEach(this::fillCatalogLayerIds);
         var byDomain = catalogNode("by-domain", "按数据板块", "GROUP");
         byDomain.setChildren(copyCatalog(domains, "board-", null));

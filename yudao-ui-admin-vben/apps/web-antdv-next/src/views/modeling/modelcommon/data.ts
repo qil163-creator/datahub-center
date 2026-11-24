@@ -4,6 +4,8 @@ import type { SystemUserApi } from '#/api/system/user';
 
 import { shallowRef } from 'vue';
 
+import { DICT_TYPE } from '@vben/constants';
+import { getDictOptions, preloadDicts } from '@vben/hooks';
 import { handleTree } from '@vben/utils';
 
 import { getDataDomainSimpleList } from '#/api/modeling/datadomain';
@@ -11,9 +13,11 @@ import { getDwLayerList } from '#/api/modeling/dwlayer';
 import { getSubjectDomainList } from '#/api/modeling/subjectdomain';
 import { getSimpleUserList } from '#/api/system/user';
 
+import { groupLayersByCategory } from './layer-navigation';
+
 /** 用户缓存（创建人/负责人昵称展示用） */
 const userList = shallowRef<SystemUserApi.User[]>([]);
-getSimpleUserList().then((data) => {
+void getSimpleUserList().then((data) => {
   userList.value = data;
 });
 
@@ -24,10 +28,10 @@ const subjectDomainList = shallowRef<
 const dataDomainList = shallowRef<
   { code?: string; id?: number | string; name?: string }[]
 >([]);
-getSubjectDomainList({}).then((list) => {
+void getSubjectDomainList({}).then((list) => {
   subjectDomainList.value = list ?? [];
 });
-getDataDomainSimpleList().then((list) => {
+void getDataDomainSimpleList().then((list) => {
   dataDomainList.value = list ?? [];
 });
 
@@ -136,19 +140,20 @@ export const TABLE_TYPE_OPTIONS = [
 ];
 
 /**
- * 分层下拉数据：分类节点作为分组保留但不可选，只能选实际分层节点。
- * 归属打通后模型的 layerId 必须指向 LAYER 节点。
+ * 分层下拉数据：字典分类作为不可选分组，只能选择分层。
  * 统一补一个 name 字段，让下拉组件的 fieldNames 与其他规划选项保持一致。
  */
 export async function getLayerTreeOptions() {
-  const data = await getDwLayerList({});
+  const [data] = await Promise.all([getDwLayerList({}), preloadDicts()]);
   return handleTree(
-    data.map((item) => ({
+    groupLayersByCategory(
+      data,
+      getDictOptions(DICT_TYPE.MODELING_DW_LAYER_CATEGORY, 'string'),
+    ).map((item) => ({
       ...item,
       name: item.layerCode
         ? `${item.layerCode} ${item.layerName}`
         : item.layerName,
-      selectable: item.nodeType === 'LAYER',
     })),
   );
 }

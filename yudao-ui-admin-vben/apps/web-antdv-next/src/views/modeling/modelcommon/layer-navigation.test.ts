@@ -1,98 +1,89 @@
 import { describe, expect, it } from 'vitest';
 
-import { prepareLayerNavigation } from './layer-navigation';
+import {
+  groupLayersByCategory,
+  prepareLayerNavigation,
+} from './layer-navigation';
+
+const categories = [
+  { label: '贴源层', value: 'SOURCE' },
+  { label: '公共层', value: 'COMMON' },
+  { label: '应用层', value: 'APPLICATION' },
+];
 
 describe('modeling layer navigation', () => {
-  it('keeps large decimal IDs losslessly and makes only layers selectable', () => {
-    const result = prepareLayerNavigation([
-      { id: '9223372036854775806', nodeType: 'CATEGORY', parentId: 0 },
-      {
-        id: '9223372036854775807',
-        nodeType: 'LAYER',
-        parentId: '9223372036854775806',
-      },
-    ]);
+  it('groups layers under dictionary categories in dictionary order and keeps large IDs lossless', () => {
+    const result = groupLayersByCategory(
+      [
+        {
+          id: '9223372036854775807',
+          category: 'APPLICATION',
+          layerCode: 'ADS',
+        },
+        { id: 2, category: 'COMMON', layerCode: 'DWD' },
+        { id: 3, category: 'SOURCE', layerCode: 'ODS' },
+      ],
+      categories,
+    );
     expect(result.map((item) => item.id)).toEqual([
-      '9223372036854775806',
+      'category:SOURCE',
+      'category:COMMON',
+      'category:APPLICATION',
       '9223372036854775807',
+      '2',
+      '3',
     ]);
-    expect(result.map((item) => item.selectable)).toEqual([false, true]);
-    expect(result[1]?.parentId).toBe('9223372036854775806');
+    expect(result.map((item) => item.selectable)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    expect(result[1]?.layerName).toBe('公共层');
+    expect(result[3]?.parentId).toBe('category:APPLICATION');
   });
 
-  it('keeps ancestors when numeric and string IDs are mixed in a flat API list', () => {
+  it('falls back to the raw value for categories missing from the dictionary and roots uncategorized layers', () => {
+    const result = groupLayersByCategory(
+      [
+        { id: 1, category: 'CATEGORY_900', layerCode: 'SBX' },
+        { id: 2, category: 'COMMON', layerCode: 'DWD' },
+        { id: 3, layerCode: 'TMP' },
+      ],
+      categories,
+    );
+    expect(
+      result.filter((item) => !item.selectable).map((item) => item.layerName),
+    ).toEqual(['公共层', 'CATEGORY_900']);
+    expect(result.find((item) => item.id === '3')?.parentId).toBe('0');
+  });
+
+  it('keeps the category of matching layers when searching and does not mutate API records', () => {
+    const items = [
+      { id: 2, category: 'COMMON', layerCode: 'DWD', layerName: '明细层' },
+      { id: 3, category: 'APPLICATION', layerCode: 'ADS', layerName: '应用层' },
+    ];
+    const result = prepareLayerNavigation(items, categories, ' dWd ');
+    expect(result.map((item) => item.id)).toEqual(['category:COMMON', '2']);
+    expect(items[0]).toEqual({
+      id: 2,
+      category: 'COMMON',
+      layerCode: 'DWD',
+      layerName: '明细层',
+    });
+    expect(prepareLayerNavigation(items, categories, '公共层')).toEqual([]);
+  });
+
+  it('hides the 贴源层 category and its layers from model navigation', () => {
     const result = prepareLayerNavigation(
       [
-        { id: 1, layerName: '公共层', nodeType: 'CATEGORY' },
-        { id: 2, layerCode: 'DWD', nodeType: 'LAYER', parentId: '1' },
-        { id: 3, layerCode: 'ADS', nodeType: 'LAYER', parentId: 1 },
+        { id: 11, category: 'SOURCE', layerCode: 'ODS' },
+        { id: 21, category: 'COMMON', layerCode: 'DWD' },
       ],
-      ' dWd ',
+      categories,
     );
-    expect(result.map((item) => item.id)).toEqual(['1', '2']);
-  });
-
-  it('does not mutate API records and returns no nodes for unmatched searches', () => {
-    const items = [
-      { id: 1, parentId: 0, layerName: '公共层', nodeType: 'LAYER' },
-    ];
-    prepareLayerNavigation(items);
-    expect(items[0]).toEqual({
-      id: 1,
-      parentId: 0,
-      layerName: '公共层',
-      nodeType: 'LAYER',
-    });
-    expect(prepareLayerNavigation(items, 'not-found')).toEqual([]);
-  });
-
-  it('hides 贴源层 category and its subtree from model navigation', () => {
-    const result = prepareLayerNavigation([
-      { id: 10, layerName: '贴源层', nodeType: 'CATEGORY', parentId: 0 },
-      {
-        id: 11,
-        layerName: '操作数据层 ODS',
-        layerCode: 'ODS',
-        nodeType: 'LAYER',
-        parentId: 10,
-      },
-      { id: 20, layerName: '公共层', nodeType: 'CATEGORY', parentId: 0 },
-      {
-        id: 21,
-        layerCode: 'DWD',
-        layerName: '明细层',
-        nodeType: 'LAYER',
-        parentId: 20,
-      },
-    ]);
-    expect(result.map((item) => item.id)).toEqual(['20', '21']);
-  });
-
-  it('hides top-level ODS / SOURCE layers without a parent category', () => {
-    const result = prepareLayerNavigation([
-      {
-        id: 1,
-        layerCode: 'ODS',
-        layerName: '操作数据层',
-        nodeType: 'LAYER',
-        parentId: 0,
-      },
-      {
-        id: 2,
-        layerCode: 'SRC',
-        defaultTableType: 'SOURCE',
-        layerName: '贴源表层',
-        nodeType: 'LAYER',
-        parentId: 0,
-      },
-      {
-        id: 3,
-        layerCode: 'DWD',
-        layerName: '明细层',
-        nodeType: 'LAYER',
-        parentId: 0,
-      },
-    ]);
-    expect(result.map((item) => item.id)).toEqual(['3']);
+    expect(result.map((item) => item.id)).toEqual(['category:COMMON', '21']);
   });
 });

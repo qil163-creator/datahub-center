@@ -36,7 +36,7 @@ class RegistrationContextServiceTest {
         when(domains.getDataDomainSimpleList()).thenReturn(List.of(board,DataDomainDO.builder().id(11L).status(1).build()));
         when(hierarchy.validateModelDataDomain(10L)).thenReturn(board);
         when(subjects.getSubjectDomainList(any())).thenReturn(List.of(SubjectDomainDO.builder().id(20L).parentId(0L).dataDomainId(10L).name("河道水情").code("RIVER").abbreviation("RH").status(0).build()));
-        when(layers.getDwLayerList(any())).thenReturn(List.of(DwLayerDO.builder().id(9L).layerName("自定义层").layerCode("LANDING").nodeType("LAYER").status((short)0).build()));
+        when(layers.getDwLayerList(any())).thenReturn(List.of(DwLayerDO.builder().id(9L).layerName("自定义层").layerCode("LANDING").category("SOURCE").status((short)0).build()));
         var options=new BusinessEntityOptionsRespVO();options.setEntities(List.of(entity(30,"测站","ST","OBJECT","NORMAL"),entity(32,"区域","REG","OBJECT","NORMAL"),entity(40,"降水事件","RAIN","ACTIVITY","EVENT"),entity(41,"调度流程","FLOW","ACTIVITY","PROCESS")));
         when(entities.options(10L,null)).thenReturn(options);
         var day=new DictDataRespDTO();day.setStatus(0);day.setValue("1");day.setLabel("天（T+1）");

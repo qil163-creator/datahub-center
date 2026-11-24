@@ -21,12 +21,6 @@ import lombok.*;
 @AllArgsConstructor
 public class DwLayerDO extends BaseDO {
 
-    public static final Long PARENT_ID_ROOT = 0L;
-
-    public static final String NODE_TYPE_CATEGORY = "CATEGORY";
-
-    public static final String NODE_TYPE_LAYER = "LAYER";
-
     public static final Short IS_BUILTIN_YES = 1;
 
     /**
@@ -36,37 +30,24 @@ public class DwLayerDO extends BaseDO {
     private Long id;
 
     /**
-     * 父级ID，0表示一级分类节点
-     */
-    private Long parentId;
-
-    /**
-     * 祖级列表，如 0 或 0,1
-     */
-    private String ancestors;
-
-    /**
-     * 层级：1分类节点，2实际分层
-     */
-    private Short levelNo;
-
-    /**
      * 分层名称
      */
     private String layerName;
 
     /**
-     * 分层编码：ODS/DIM/DWD/DWS/ADS，分类节点为空
+     * 分层编码：ODS/DIM/DWD/DWS/ADS
      */
     private String layerCode;
 
     /**
-     * 节点类型：CATEGORY分类节点/LAYER实际分层节点
+     * 分层分类
+     *
+     * 字典 {@link cn.iocoder.yudao.module.modeling.enums.DictTypeConstants#DW_LAYER_CATEGORY}
      */
-    private String nodeType;
+    private String category;
 
     /**
-     * 默认表前缀，仅实际分层节点填写
+     * 默认表前缀，空串表示不加前缀
      */
     private String tablePrefix;
 
@@ -88,7 +69,7 @@ public class DwLayerDO extends BaseDO {
     private Integer sortOrder;
 
     /**
-     * 是否内置：0否 1是，内置节点不允许删除
+     * 是否内置：0否 1是，内置分层不允许删除
      *
      * 枚举 {@link TODO is_builtin 对应的类}
      */

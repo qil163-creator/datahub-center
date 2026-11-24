@@ -353,9 +353,7 @@ async function loadModel() {
   if (current() && form.layerId === undefined)
     form.layerId = layers.value.find(
       (item) =>
-        item.nodeType === 'LAYER' &&
-        item.status !== 1 &&
-        item.defaultTableType === page.value.tableType,
+        item.status !== 1 && item.defaultTableType === page.value.tableType,
     )?.id;
 }
 function changeDomain() {

@@ -84,9 +84,6 @@ public class ModelHierarchyResolver {
         if (layer == null) {
             throw exception(MODEL_LAYER_NOT_EXISTS);
         }
-        if (!DwLayerDO.NODE_TYPE_LAYER.equals(layer.getNodeType())) {
-            throw exception(MODEL_LAYER_NOT_LEAF);
-        }
         boolean changing = existingId == null || !existingId.equals(layerId);
         if (changing && isDisabled(layer)) {
             throw exception(MODEL_LAYER_DISABLED);

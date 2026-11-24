@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import type { FoundationDwLayerApi } from '#/api/modeling/dwlayer';
 import type { TableModelApi } from '#/api/modeling/tablemodel';
 import type {
   ErConnectPayload,
@@ -12,6 +13,8 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
+import { DICT_TYPE } from '@vben/constants';
+import { getDictOptions } from '@vben/hooks';
 import { useAccessStore } from '@vben/stores';
 import { handleTree } from '@vben/utils';
 
@@ -43,7 +46,16 @@ const router = useRouter();
 const { hasAccessByCodes } = useAccess();
 const readonly = computed(() => !hasAccessByCodes(['modeling:model:save']));
 
-const layers = ref<ReturnType<typeof prepareErLayers>['options']>([]);
+const layerRows = ref<FoundationDwLayerApi.DwLayer[]>([]);
+/** 分类分组名称来自字典，字典异步就绪后随之刷新 */
+const layers = computed(
+  () =>
+    prepareErLayers(
+      layerRows.value,
+      undefined,
+      getDictOptions(DICT_TYPE.MODELING_DW_LAYER_CATEGORY, 'string'),
+    ).options,
+);
 const themeTree = computed(() => handleTree(layers.value));
 const layerId = ref<string>();
 
@@ -133,14 +145,13 @@ const edges = computed<ErRelationEdge[]>(() =>
 
 async function loadThemes() {
   const request = layersRequest.begin();
-  const state = prepareErLayers(await getDwLayerList({}), route.query.layerId);
+  const rows = await getDwLayerList({});
   if (!request()) return false;
-  layers.value = state.options;
+  layerRows.value = rows;
   layerId.value =
     typeof route.query.layerId === 'string' &&
-    state.options.some(
-      (layer) =>
-        layer.nodeType === 'LAYER' && String(layer.id) === route.query.layerId,
+    layers.value.some(
+      (layer) => layer.selectable && layer.id === route.query.layerId,
     )
       ? route.query.layerId
       : undefined;
@@ -249,7 +260,7 @@ watch(
   async () => {
     editingId.value = undefined;
     layoutDirty.value = false;
-    layers.value = [];
+    layerRows.value = [];
     layerId.value = undefined;
     if (await loadThemes()) await loadDiagram();
   },

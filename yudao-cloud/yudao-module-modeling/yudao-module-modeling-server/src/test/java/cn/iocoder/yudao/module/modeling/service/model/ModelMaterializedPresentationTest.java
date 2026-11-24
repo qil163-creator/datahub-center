@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.modeling.service.model;
 
+import cn.iocoder.yudao.framework.common.biz.system.dict.dto.DictDataRespDTO;
+import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
@@ -12,6 +14,7 @@ import cn.iocoder.yudao.module.modeling.dal.dataobject.planning.DwLayerDO;
 import cn.iocoder.yudao.module.modeling.dal.mysql.model.*;
 import cn.iocoder.yudao.module.modeling.service.logictable.LogicTableService;
 import cn.iocoder.yudao.module.modeling.service.planning.DwLayerService;
+import cn.iocoder.yudao.module.system.api.dict.DictDataApi;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -45,6 +48,7 @@ class ModelMaterializedPresentationTest {
     @Mock LogicTableService logicTableService;
     @Mock DwLayerService dwLayerService;
     @Mock AdminUserApi adminUserApi;
+    @Mock DictDataApi dictDataApi;
     @Mock ModelHierarchyResolver hierarchyResolver;
     @Mock ModelingDatabaseResolver databaseResolver;
     @InjectMocks ModelMaterializedServiceImpl service;
@@ -175,19 +179,25 @@ class ModelMaterializedPresentationTest {
         assertFalse(json.contains("test-secret")); assertFalse(json.contains("internal.invalid"));
     }
 
-    @Test void catalogUsesRealLayerHierarchyAndProducesUniqueFilterKeys() {
+    @Test void catalogGroupsLayersByDictionaryCategoryAndProducesUniqueFilterKeys() {
         var subject = new LogicTableCatNodeRespVO("subject-9", "预警主题", "SUBJECT_DOMAIN", null, 5L, 9L, List.of(), null);
         var domain = new LogicTableCatNodeRespVO("domain-5", "水利板块", "DATA_DOMAIN", null, 5L, null, List.of(subject), null);
         var source = new LogicTableCatNodeRespVO("source-8", "来源系统", "SOURCE_SYSTEM", 8L, null, null, List.of(), null);
         when(logicTableService.getCatTree("DETAIL")).thenReturn(List.of(domain));
         when(logicTableService.getCatTree("SOURCE")).thenReturn(List.of(source));
         when(dwLayerService.getDwLayerList(any())).thenReturn(List.of(
-                DwLayerDO.builder().id(1L).parentId(0L).nodeType("CATEGORY").layerName("公共层").build(),
-                DwLayerDO.builder().id(2L).parentId(1L).nodeType("LAYER").layerName("维度层").defaultTableType("DIMENSION").build(),
-                DwLayerDO.builder().id(3L).parentId(1L).nodeType("LAYER").layerName("贴源层").defaultTableType("SOURCE").build()));
+                DwLayerDO.builder().id(2L).category("COMMON").layerName("维度层").defaultTableType("DIMENSION").build(),
+                DwLayerDO.builder().id(3L).category("COMMON").layerName("贴源层").defaultTableType("SOURCE").build(),
+                DwLayerDO.builder().id(4L).category("RETIRED").layerName("遗留层").defaultTableType("DETAIL").build()));
+        when(dictDataApi.getDictDataList("modeling_dw_layer_category")).thenReturn(CommonResult.success(List.of(
+                dict("SOURCE", "贴源层"), dict("COMMON", "公共层"))));
 
         var result = service.getCatTree();
-        var byLayer = result.get(1).getChildren().getFirst();
+        var categories = result.get(1).getChildren();
+        // 无分层的字典分类不出现；字典中缺失的分类值原样作为分组兜底，排在字典分类之后
+        assertEquals(List.of("公共层", "RETIRED"), categories.stream().map(ModelMaterializedCatNodeRespVO::getName).toList());
+        assertEquals("LAYER_CATEGORY", categories.getFirst().getType());
+        var byLayer = categories.getFirst();
         var layerDomain = byLayer.getChildren().getFirst().getChildren().getFirst();
 
         assertEquals(List.of("按数据板块", "按数仓分层", "按来源系统"), result.stream().map(ModelMaterializedCatNodeRespVO::getName).toList());
@@ -230,6 +240,11 @@ class ModelMaterializedPresentationTest {
         assertNull(result.getDatasourceId()); assertNull(result.getDatasourceName()); assertNull(result.getDatasourceType());
         assertNull(result.getDescription());
         verifyNoInteractions(materializedMapper, deploymentAttemptMapper, adminUserApi);
+    }
+
+    private DictDataRespDTO dict(String value, String label) {
+        var dict = new DictDataRespDTO(); dict.setValue(value); dict.setLabel(label); dict.setStatus(0);
+        return dict;
     }
 
     private LogicModelDO model(Long id) {

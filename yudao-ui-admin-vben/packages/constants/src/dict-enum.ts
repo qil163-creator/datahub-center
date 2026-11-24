@@ -380,6 +380,7 @@ const STANDARD_DICT = {
 
 /** ========== 数据中台 - 数据建模模块 ========== */
 const MODELING_DICT = {
+  MODELING_DW_LAYER_CATEGORY: 'modeling_dw_layer_category', // 数仓分层分类
   MODELING_INDICATOR_UNIT: 'modeling_indicator_unit', // 指标单位，备注表示分组
   MODELING_LOGIC_OBJ_TYPE: 'modeling_logic_obj_type', // 逻辑表维度类型
   MODELING_LOGIC_BUSINESS_TYPE: 'modeling_logic_business_type', // 逻辑表业务类型

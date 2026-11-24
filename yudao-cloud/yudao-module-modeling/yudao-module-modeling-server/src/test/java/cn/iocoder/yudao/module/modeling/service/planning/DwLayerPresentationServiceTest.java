@@ -26,7 +26,7 @@ class DwLayerPresentationServiceTest {
 
     @Test
     void countsRequireModelPermissionAndOwnerlessLayersAreSupported() {
-        var rows = service.present(List.of(layer(1L, "LAYER", null)));
+        var rows = service.present(List.of(layer(1L, null)));
         assertNull(rows.getFirst().getOwnerName());
         assertNull(rows.getFirst().getLogicModelCount());
         assertFalse(rows.getFirst().isLogicModelCountAvailable());
@@ -44,20 +44,21 @@ class DwLayerPresentationServiceTest {
         count.setKey("1");
         count.setCount(3L);
         when(overviewMapper.selectLayerDistribution()).thenReturn(List.of(count));
-        var rows = service.present(List.of(layer(1L,"LAYER",9L), layer(2L,"LAYER",9L), layer(3L,"CATEGORY",null)));
+        var rows = service.present(List.of(layer(1L,9L), layer(2L,9L), layer(3L,null)));
         assertEquals(3L, rows.get(0).getLogicModelCount());
         assertEquals(0L, rows.get(1).getLogicModelCount());
         assertEquals("负责人", rows.get(0).getOwnerName());
-        assertFalse(rows.get(2).isLogicModelCountAvailable());
-        assertNull(rows.get(2).getLogicModelCount());
+        assertTrue(rows.get(2).isLogicModelCountAvailable());
+        assertEquals(0L, rows.get(2).getLogicModelCount());
+        assertNull(rows.get(2).getOwnerName());
         verify(adminUserApi, times(1)).getUserMap(List.of(9L));
         verify(overviewMapper, times(1)).selectLayerDistribution();
     }
 
-    private DwLayerDO layer(long id, String kind, Long owner) {
+    private DwLayerDO layer(long id, Long owner) {
         var layer = new DwLayerDO();
         layer.setId(id);
-        layer.setNodeType(kind);
+        layer.setCategory("COMMON");
         layer.setOwnerUserId(owner);
         return layer;
     }

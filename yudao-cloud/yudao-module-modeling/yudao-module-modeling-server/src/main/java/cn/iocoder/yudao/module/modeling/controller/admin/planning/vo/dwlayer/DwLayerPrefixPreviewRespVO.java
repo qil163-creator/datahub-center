@@ -19,20 +19,13 @@ public class DwLayerPrefixPreviewRespVO {
     @Schema(description = "分层编号", requiredMode = Schema.RequiredMode.REQUIRED, example = "6")
     private Long layerId;
 
-    @Schema(description = "分层编码，分类节点为空", example = "DWD")
+    @Schema(description = "分层编码", example = "DWD")
     private String layerCode;
 
     @Schema(description = "分层名称", example = "明细数据层")
     private String layerName;
 
-    @Schema(description = "节点类型：CATEGORY分类节点/LAYER实际分层节点", example = "LAYER")
-    private String nodeType;
-
-    @Schema(description = "是否适用前缀预览：仅实际分层节点适用，分类节点为 false 并在 reason 说明",
-            requiredMode = Schema.RequiredMode.REQUIRED)
-    private Boolean applicable;
-
-    @Schema(description = "不适用或被阻断的原因文案，无需说明时为空")
+    @Schema(description = "被阻断的原因文案，无需说明时为空")
     private String reason;
 
     @Schema(description = "当前表前缀（已归一化为小写），无前缀时为空串", example = "dwd_")

@@ -53,6 +53,13 @@ vi.mock('@vben/common-ui', () => {
   };
 });
 vi.mock('@vben/icons', () => ({ IconifyIcon: () => null }));
+vi.mock('@vben/hooks', () => ({
+  getDictOptions: () => [
+    { label: '贴源层', value: 'SOURCE' },
+    { label: '公共层', value: 'COMMON' },
+    { label: '应用层', value: 'APPLICATION' },
+  ],
+}));
 vi.mock('antdv-next', () => {
   const slot = (_: unknown, { slots }: SetupContext) =>
     h('div', slots.default?.());
@@ -62,20 +69,7 @@ vi.mock('antdv-next', () => {
     Button: (_: unknown, { slots, attrs }: SetupContext) =>
       h('button', attrs, slots.default?.()),
     Empty: (props: { description?: string }) => h('p', props.description),
-    Input: (props: { value?: string }, { attrs }: SetupContext) =>
-      h('input', {
-        ...attrs,
-        value: props.value,
-        onInput: (event: Event) =>
-          (attrs['onUpdate:value'] as (value: string) => void)(
-            (event.target as HTMLInputElement).value,
-          ),
-      }),
-    Select: () => null,
-    Dropdown: slot,
-    Menu: Object.assign(slot, { Item: slot }),
     Skeleton: () => h('p', '正在加载'),
-    Table: () => null,
     Tag: slot,
     message: { success: vi.fn() },
   };
@@ -115,10 +109,7 @@ vi.mock('#/views/dashboard/shared/route-resolver', () => ({
   DASHBOARD_TARGETS: { logicModel: {} },
   useDashboardNav: () => ({ resolve: () => '/modeling/table-model' }),
 }));
-vi.mock('./data', () => ({
-  getCategoryCreateDefaults: () => ({}),
-  getLayerCreateDefaults: () => ({}),
-}));
+vi.mock('./data', () => ({ getLayerCreateDefaults: () => ({}) }));
 vi.mock('./modules/form.vue', () => ({ default: () => null }));
 vi.mock('./modules/detail.vue', () => ({ default: () => null }));
 
@@ -127,11 +118,19 @@ let host: HTMLDivElement;
 
 function data(name = '操作数据层'): FoundationDwLayerApi.DwLayer[] {
   return [
-    { id: '10', nodeType: 'CATEGORY', layerName: '数据仓库', status: 0 },
+    {
+      id: '13',
+      category: 'APPLICATION',
+      layerName: '应用层',
+      layerCode: 'ADS',
+      logicModelCount: null,
+      logicModelCountAvailable: false,
+      sortOrder: 1,
+      status: 0,
+    },
     {
       id: '9223372036854775806',
-      parentId: '10',
-      nodeType: 'LAYER',
+      category: 'SOURCE',
       layerName: name,
       layerCode: 'ODS',
       tablePrefix: 'ods_',
@@ -143,23 +142,12 @@ function data(name = '操作数据层'): FoundationDwLayerApi.DwLayer[] {
     },
     {
       id: '12',
-      parentId: '10',
-      nodeType: 'LAYER',
+      category: 'CATEGORY_900',
       layerName: '自定义分层',
       layerCode: 'CUSTOM',
       logicModelCount: 0,
       logicModelCountAvailable: true,
       isBuiltin: 0,
-      status: 0,
-    },
-    {
-      id: '13',
-      parentId: '10',
-      nodeType: 'LAYER',
-      layerName: '应用层',
-      layerCode: 'ADS',
-      logicModelCount: null,
-      logicModelCountAvailable: false,
       status: 0,
     },
   ].map((row) => ({ ownerUserId: '1', description: '', remark: '', ...row }));
@@ -214,25 +202,34 @@ describe('数仓分层卡片与请求隔离', () => {
     expect(host.querySelectorAll('.layer-card')).toHaveLength(3);
     expect(host.textContent).toContain('9,007,199,254,740,993');
     expect(host.textContent).toContain('张三');
+    // 按字典分类顺序排列：贴源层 → 应用层 → 字典中缺失的分类（以原值显示）
     const cards = host.querySelectorAll('.layer-card');
-    expect(cards[1]?.textContent).toContain('0 个');
     expect(
-      cards[2]?.querySelector('.layer-card__metrics strong')?.textContent,
+      [...cards].map(
+        (card) => card.querySelector('.layer-category')?.textContent,
+      ),
+    ).toEqual(['贴源层', '应用层', 'CATEGORY_900']);
+    expect(cards[2]?.textContent).toContain('0 个');
+    expect(
+      cards[1]?.querySelector('.layer-card__metrics strong')?.textContent,
     ).toBe('—');
-    expect(cards[2]?.textContent).not.toContain('查看模型');
+    expect(cards[1]?.textContent).not.toContain('查看模型');
     button('查看模型')?.click();
     expect(harness.push).toHaveBeenCalledWith({
       path: '/modeling/table-model',
       query: { layerId: '9223372036854775806' },
     });
-    const search = host.querySelector('input')!;
-    search.value = 'CUSTOM';
-    search.dispatchEvent(new Event('input'));
-    await flush();
-    expect(host.querySelectorAll('.layer-card')).toHaveLength(1);
-    expect(host.querySelector('.layer-card')?.textContent).toContain(
-      '自定义分层',
-    );
+  });
+
+  it('分层配置不再提供筛选和分类管理，直接展示全部分层', async () => {
+    harness.access.accessCodes.push('modeling:dwlayer:create');
+    harness.load.mockResolvedValue(data());
+    await mount();
+    expect(host.querySelector('input')).toBeNull();
+    expect(host.querySelector('.configuration-filters')).toBeNull();
+    expect(host.textContent).not.toContain('分类管理');
+    expect(button('新增')).toBeDefined();
+    expect(host.querySelectorAll('.layer-card')).toHaveLength(3);
   });
 
   it('会话 A→B→A 切换时忽略所有旧结果，权限变化立即清空旧卡片', async () => {

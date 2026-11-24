@@ -12,23 +12,13 @@ import {
 import { useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
-import { confirm, Page, useVbenDrawer, useVbenModal } from '@vben/common-ui';
-import { CommonStatusEnum } from '@vben/constants';
+import { confirm, Page, useVbenModal } from '@vben/common-ui';
+import { CommonStatusEnum, DICT_TYPE } from '@vben/constants';
+import { getDictOptions } from '@vben/hooks';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import {
-  Button,
-  Dropdown,
-  Empty,
-  Input,
-  Menu,
-  message,
-  Select,
-  Skeleton,
-  Table,
-  Tag,
-} from 'antdv-next';
+import { Button, Empty, message, Skeleton, Tag } from 'antdv-next';
 
 import { ACTION_ICON, TableAction } from '#/adapter/vxe-table';
 import {
@@ -42,7 +32,7 @@ import {
   useDashboardNav,
 } from '#/views/dashboard/shared/route-resolver';
 
-import { getCategoryCreateDefaults, getLayerCreateDefaults } from './data';
+import { getLayerCreateDefaults } from './data';
 import Architecture from './modules/architecture.vue';
 import Detail from './modules/detail.vue';
 import Form from './modules/form.vue';
@@ -59,9 +49,6 @@ const loading = ref(false);
 const failed = ref(false);
 const active = ref(true);
 let contextRevision = 0;
-const keyword = ref('');
-const status = ref<number>();
-const categoryId = ref<string>();
 const busyIds = ref(new Set<string>());
 const scope = computed(() =>
   JSON.stringify([
@@ -81,11 +68,6 @@ const [DetailModal, detailModalApi] = useVbenModal({
   connectedComponent: Detail,
   destroyOnClose: true,
 });
-const [CategoryDrawer, categoryDrawerApi] = useVbenDrawer({
-  title: '分层分类管理',
-  showConfirmButton: false,
-  cancelText: '关闭',
-});
 
 function resetLayers() {
   rows.value = [];
@@ -98,7 +80,6 @@ const requests = useObjectRequest(() => scope.value, resetLayers);
 function closeOverlays() {
   formModalApi.close?.();
   detailModalApi.close?.();
-  categoryDrawerApi.close?.();
 }
 
 async function loadLayers() {
@@ -111,14 +92,7 @@ async function loadLayers() {
   failed.value = false;
   try {
     const result = await getDwLayerList({});
-    if (current()) {
-      rows.value = result;
-      if (
-        categoryId.value &&
-        !result.some((row) => String(row.id) === categoryId.value)
-      )
-        categoryId.value = undefined;
-    }
+    if (current()) rows.value = result;
   } catch {
     if (current()) {
       rows.value = [];
@@ -133,9 +107,6 @@ watch(
   scope,
   (_, previousScope) => {
     contextRevision += 1;
-    keyword.value = '';
-    status.value = undefined;
-    categoryId.value = undefined;
     if (previousScope !== undefined) closeOverlays();
     void loadLayers();
   },
@@ -159,56 +130,33 @@ onActivated(() => {
   }
 });
 
-const categories = computed(() =>
-  rows.value
-    .filter((row) => row.nodeType === 'CATEGORY')
-    .toSorted((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0)),
+/** 分层分类字典按需读取，字典异步就绪后标签与排序随之更新 */
+const categoryOptions = computed(() =>
+  getDictOptions(DICT_TYPE.MODELING_DW_LAYER_CATEGORY, 'string'),
 );
-const layers = computed(() =>
-  rows.value
-    .filter((row) => row.nodeType === 'LAYER')
-    .toSorted((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0)),
-);
-const visibleLayers = computed(() => {
-  const text = keyword.value.trim().toLowerCase();
-  return layers.value.filter(
-    (row) =>
-      (!categoryId.value || String(row.parentId) === categoryId.value) &&
-      (status.value === undefined || row.status === status.value) &&
-      (!text ||
-        [row.layerName, row.layerCode, row.description].some((value) =>
-          value?.toLowerCase().includes(text),
-        )),
+/** 先按分类在字典中的顺序，再按分层排序；字典中缺失的分类排在最后 */
+const layers = computed(() => {
+  const order = new Map(
+    categoryOptions.value.map((option, index) => [String(option.value), index]),
+  );
+  const rank = (row: FoundationDwLayerApi.DwLayer) =>
+    order.get(row.category ?? '') ?? order.size;
+  return rows.value.toSorted(
+    (left, right) =>
+      rank(left) - rank(right) ||
+      (left.sortOrder ?? 0) - (right.sortOrder ?? 0),
   );
 });
-const categoryOptions = computed(() =>
-  categories.value.map((row) => ({
-    label: row.layerName,
-    value: String(row.id),
-  })),
-);
 const modelPath = computed(() =>
   hasAccessByCodes(['modeling:model:query'])
     ? resolve(DASHBOARD_TARGETS.logicModel)
     : undefined,
 );
-const statusOptions = [
-  { label: '启用', value: CommonStatusEnum.ENABLE },
-  { label: '停用', value: CommonStatusEnum.DISABLE },
-];
-const categoryColumns = [
-  { title: '分类名称', dataIndex: 'layerName', key: 'layerName' },
-  { title: '状态', key: 'status', width: 80 },
-  { title: '分层数量', key: 'layers', width: 90 },
-  { title: '负责人', dataIndex: 'ownerName', key: 'ownerName', width: 120 },
-  { title: '操作', key: 'action', width: 250, fixed: 'right' as const },
-];
-
-function parentName(row: FoundationDwLayerApi.DwLayer) {
+function categoryName(row: FoundationDwLayerApi.DwLayer) {
+  if (!row.category) return '未分类';
   return (
-    categories.value.find(
-      (category) => String(category.id) === String(row.parentId),
-    )?.layerName ?? '未分类'
+    categoryOptions.value.find((option) => option.value === row.category)
+      ?.label ?? row.category
   );
 }
 function modelCount(row: FoundationDwLayerApi.DwLayer) {
@@ -219,24 +167,13 @@ function modelCount(row: FoundationDwLayerApi.DwLayer) {
     : '—';
 }
 function handleCreate() {
-  formModalApi
-    .setData({ createMode: 'category', ...getCategoryCreateDefaults() })
-    .open();
-}
-function handleAppend(row: FoundationDwLayerApi.DwLayer) {
-  formModalApi
-    .setData({
-      createMode: 'layer',
-      parentLayerName: row.layerName,
-      ...getLayerCreateDefaults(row),
-    })
-    .open();
+  formModalApi.setData(getLayerCreateDefaults()).open();
 }
 function handleEdit(row: FoundationDwLayerApi.DwLayer) {
   formModalApi.setData({ id: row.id }).open();
 }
 function handleDetail(row: FoundationDwLayerApi.DwLayer) {
-  detailModalApi.setData({ id: row.id, parentName: parentName(row) }).open();
+  detailModalApi.setData({ id: row.id }).open();
 }
 function viewModels(row: FoundationDwLayerApi.DwLayer) {
   if (modelPath.value)
@@ -245,12 +182,6 @@ function viewModels(row: FoundationDwLayerApi.DwLayer) {
       query: { layerId: String(row.id) },
     });
 }
-function resetFilters() {
-  keyword.value = '';
-  categoryId.value = undefined;
-  status.value = undefined;
-}
-
 async function handleDelete(row: FoundationDwLayerApi.DwLayer) {
   const context = contextRevision;
   const key = String(row.id);
@@ -306,41 +237,9 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
         aria-labelledby="configuration-title"
       >
         <header class="configuration-heading">
-          <div>
+          <div class="configuration-title">
             <h2 id="configuration-title">分层配置</h2>
             <span>维护分层名称、说明、负责人及表前缀，查看各层关联的真实逻辑模型。</span>
-          </div>
-        </header>
-        <div class="configuration-toolbar">
-          <div class="configuration-filters">
-            <Input
-              v-model:value="keyword"
-              allow-clear
-              placeholder="搜索分层名称、编码或说明"
-              class="layer-search"
-            >
-              <template #prefix>
-                <IconifyIcon icon="lucide:search" />
-              </template>
-</Input><Select
-              v-model:value="categoryId"
-              :options="categoryOptions"
-              allow-clear
-              placeholder="全部分类"
-              class="category-filter"
-            /><Select
-              v-model:value="status"
-              :options="statusOptions"
-              allow-clear
-              placeholder="全部状态"
-              class="status-filter"
-            /><Button
-              v-if="keyword || categoryId || status !== undefined"
-              type="link"
-              @click="resetFilters"
-            >
-              重置
-            </Button>
           </div>
           <div class="configuration-actions">
             <Button
@@ -351,30 +250,15 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
               <template #icon>
                 <IconifyIcon icon="lucide:refresh-cw" />
               </template>
-</Button><Button @click="categoryDrawerApi.open()"><template #icon><IconifyIcon icon="lucide:folder-tree" /></template>分类管理</Button><Dropdown
+</Button><Button
               v-if="hasAccessByCodes(['modeling:dwlayer:create'])"
-              :trigger="['click']"
-              :disabled="categories.length === 0"
+              type="primary"
+              @click="handleCreate"
             >
-              <Button type="primary" :disabled="categories.length === 0">
-                <template #icon><IconifyIcon icon="lucide:plus" /></template>新增
-</Button><template #popupRender>
-                <Menu>
-                  <Menu.Item
-                    v-for="category in categories"
-                    :key="String(category.id)"
-                    @click="handleAppend(category)"
-                  >
-                    <template #icon>
-                      <IconifyIcon icon="lucide:plus" />
-                    </template>
-                    在「{{ category.layerName }}」下新增
-                  </Menu.Item>
-                </Menu>
-              </template>
-            </Dropdown>
+              <template #icon><IconifyIcon icon="lucide:plus" /></template>新增
+            </Button>
           </div>
-        </div>
+        </header>
       </section>
       <div v-if="loading" class="layer-grid">
         <div
@@ -385,29 +269,18 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
           <Skeleton active :paragraph="{ rows: 4 }" />
         </div>
       </div>
-      <div
-        v-else-if="!failed && visibleLayers.length === 0"
-        class="warehouse-empty"
-      >
-        <Empty
-          :description="
-            layers.length ? '没有符合筛选条件的分层' : '暂无分层配置'
-          "
-        /><Button v-if="layers.length" @click="resetFilters">重置筛选</Button><Button
-          v-else-if="hasAccessByCodes(['modeling:dwlayer:create'])"
+      <div v-else-if="!failed && layers.length === 0" class="warehouse-empty">
+        <Empty description="暂无分层配置" /><Button
+          v-if="hasAccessByCodes(['modeling:dwlayer:create'])"
           type="primary"
-          @click="categoryDrawerApi.open()"
+          @click="handleCreate"
         >
-<template #icon><IconifyIcon icon="lucide:plus" /></template>
-          创建分类与分层
+          <template #icon><IconifyIcon icon="lucide:plus" /></template>
+          新增分层
         </Button>
       </div>
       <div v-else-if="!failed" class="layer-grid">
-        <article
-          v-for="row in visibleLayers"
-          :key="String(row.id)"
-          class="layer-card"
-        >
+        <article v-for="row in layers" :key="String(row.id)" class="layer-card">
           <header class="layer-card__heading">
             <div>
               <strong>{{ row.layerCode || '—' }}</strong><span class="layer-card__separator">|</span>
@@ -418,8 +291,8 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
               class="layer-status"
             >
               停用
-</Tag><span v-else class="layer-category" :title="parentName(row)">{{
-              parentName(row)
+</Tag><span v-else class="layer-category" :title="categoryName(row)">{{
+              categoryName(row)
             }}</span>
           </header>
           <p class="layer-card__description" :title="row.description">
@@ -492,7 +365,10 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
                 {
                   label:
                     row.status === CommonStatusEnum.ENABLE ? '停用' : '启用',
-                  icon: row.status === CommonStatusEnum.ENABLE ? 'lucide:circle-off' : 'lucide:circle-check',
+                  icon:
+                    row.status === CommonStatusEnum.ENABLE
+                      ? 'lucide:circle-off'
+                      : 'lucide:circle-check',
                   auth: ['modeling:dwlayer:update'],
                   disabled: busyIds.has(String(row.id)),
                   onClick: () => handleStatus(row),
@@ -517,91 +393,6 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
         </article>
       </div>
     </div>
-    <CategoryDrawer class="w-[960px] max-w-full">
-      <div class="category-drawer-toolbar">
-        <p>通过分类组织内置与自定义分层。内置节点不支持删除。</p>
-        <Button
-          v-access:code="'modeling:dwlayer:create'"
-          type="primary"
-          @click="handleCreate"
-        >
-<template #icon><IconifyIcon icon="lucide:plus" /></template>
-          新增分类
-        </Button>
-      </div>
-      <Table
-        :columns="categoryColumns"
-        :data-source="categories"
-        :pagination="false"
-        :loading="loading"
-        :row-key="(row: FoundationDwLayerApi.DwLayer) => String(row.id)"
-        :scroll="{ x: 700 }"
-        size="small"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'status'">
-            <Tag
-              :color="
-                record.status === CommonStatusEnum.ENABLE
-                  ? 'success'
-                  : 'default'
-              "
-            >
-              {{ record.status === CommonStatusEnum.ENABLE ? '启用' : '停用' }}
-            </Tag>
-</template><template v-else-if="column.key === 'layers'">
-            {{
-              layers.filter((row) => String(row.parentId) === String(record.id))
-                .length
-            }}
-</template><template v-else-if="column.key === 'action'">
-            <TableAction
-              :actions="[
-                {
-                  label: '新增分层',
-                  icon: ACTION_ICON.ADD,
-                  type: 'link',
-                  auth: ['modeling:dwlayer:create'],
-                  onClick: () => handleAppend(record),
-                },
-                {
-                  label: '修改',
-                  icon: ACTION_ICON.EDIT,
-                  type: 'link',
-                  auth: ['modeling:dwlayer:update'],
-                  disabled: busyIds.has(String(record.id)),
-                  onClick: () => handleEdit(record),
-                },
-              ]"
-              :drop-down-actions="[
-                {
-                  label:
-                    record.status === CommonStatusEnum.ENABLE ? '停用' : '启用',
-                  icon: record.status === CommonStatusEnum.ENABLE ? 'lucide:circle-off' : 'lucide:circle-check',
-                  auth: ['modeling:dwlayer:update'],
-                  disabled: busyIds.has(String(record.id)),
-                  onClick: () => handleStatus(record),
-                },
-                {
-                  label: '删除',
-                  icon: ACTION_ICON.DELETE,
-                  danger: true,
-                  auth: ['modeling:dwlayer:delete'],
-                  ifShow: record.isBuiltin !== 1,
-                  disabled:
-                    record.status === CommonStatusEnum.ENABLE ||
-                    busyIds.has(String(record.id)),
-                  popConfirm: {
-                    title: `确认删除分类「${record.layerName}」？`,
-                    confirm: () => handleDelete(record),
-                  },
-                },
-              ]"
-            />
-          </template>
-        </template>
-      </Table>
-    </CategoryDrawer>
   </Page>
 </template>
 
@@ -627,10 +418,11 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
   padding: 16px 18px;
 }
 
-.configuration-heading > div {
+.configuration-title {
   display: flex;
   gap: 12px;
   align-items: center;
+  min-width: 0;
 }
 
 .configuration-heading h2 {
@@ -651,44 +443,16 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
   border-radius: 4px;
 }
 
-.configuration-heading span {
+.configuration-title > span {
   font-size: 12px;
   color: hsl(var(--muted-foreground));
 }
 
-.configuration-toolbar {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 18px 14px;
-}
-
-.configuration-filters,
 .configuration-actions {
   display: flex;
+  flex-shrink: 0;
   gap: 10px;
   align-items: center;
-}
-
-.configuration-filters {
-  flex-wrap: wrap;
-}
-
-.configuration-actions {
-  flex-shrink: 0;
-}
-
-.layer-search {
-  width: 240px;
-}
-
-.category-filter {
-  width: 150px;
-}
-
-.status-filter {
-  width: 110px;
 }
 
 .layer-grid {
@@ -851,32 +615,18 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
   border-radius: 4px;
 }
 
-.category-drawer-toolbar {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 18px;
-}
-
-.category-drawer-toolbar p {
-  margin: 0;
-  font-size: 12px;
-  color: hsl(var(--muted-foreground));
-}
-
 @media (max-width: 1250px) {
   .layer-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .configuration-toolbar {
+  .configuration-heading {
     flex-wrap: wrap;
   }
 }
 
 @media (max-width: 720px) {
-  .configuration-heading > div {
+  .configuration-title {
     flex-direction: column;
     gap: 6px;
     align-items: flex-start;
@@ -884,18 +634,6 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
 
   .layer-grid {
     grid-template-columns: 1fr;
-  }
-
-  .configuration-filters {
-    width: 100%;
-  }
-
-  .layer-search {
-    width: 100%;
-  }
-
-  .category-filter {
-    flex: 1;
   }
 
   .configuration-actions {

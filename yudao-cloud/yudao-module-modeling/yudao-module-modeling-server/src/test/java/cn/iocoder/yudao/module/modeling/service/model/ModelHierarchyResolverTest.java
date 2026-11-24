@@ -32,7 +32,7 @@ class ModelHierarchyResolverTest {
 
     @BeforeEach void facts() {
         lenient().when(dwLayerMapper.selectById(1L)).thenReturn(DwLayerDO.builder().id(1L)
-                .nodeType("LAYER").layerCode("DWD").status((short) 0).build());
+                .category("COMMON").layerCode("DWD").status((short) 0).build());
         lenient().when(dataDomainMapper.selectById(10L)).thenReturn(DataDomainDO.builder().id(10L).status(0).build());
     }
 
@@ -70,9 +70,9 @@ class ModelHierarchyResolverTest {
         assertThat(resolver.evaluateOwnership(1L,20L,10L,"DETAIL",30L))
                 .extracting("ruleCode").containsExactly("SUBJECT_DOMAIN");
     }
-    @Test void categoryIsNotASelectableLayer() {
-        when(dwLayerMapper.selectById(1L)).thenReturn(DwLayerDO.builder().id(1L).nodeType("CATEGORY").build());
-        assertThat(resolver.evaluateOwnership(1L,null,10L,"DIMENSION"))
+    @Test void missingLayerIsRejected() {
+        when(dwLayerMapper.selectById(2L)).thenReturn(null);
+        assertThat(resolver.evaluateOwnership(2L,null,10L,"DIMENSION"))
                 .extracting("ruleCode").contains("LAYER");
     }
     @Test void checkAndPublishUseIdenticalOwnershipRules() {

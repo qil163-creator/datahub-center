@@ -63,14 +63,10 @@ public interface ErrorCodeConstants {
 
     // ========== 数仓分层 1_500_002_000 ==========
     ErrorCode DW_LAYER_NOT_EXISTS = new ErrorCode(1_500_002_000, "数仓分层不存在");
-    ErrorCode DW_LAYER_EXITS_CHILDREN = new ErrorCode(1_500_002_001, "存在子数仓分层，无法删除");
-    ErrorCode DW_LAYER_PARENT_NOT_EXITS = new ErrorCode(1_500_002_002, "父级数仓分层不存在");
-    ErrorCode DW_LAYER_PARENT_ERROR = new ErrorCode(1_500_002_003, "不能设置自己为父数仓分层");
     ErrorCode DW_LAYER_LAYER_NAME_DUPLICATE = new ErrorCode(1_500_002_004, "已经存在该分层名称的数仓分层");
     ErrorCode DW_LAYER_LAYER_CODE_DUPLICATE = new ErrorCode(1_500_002_008, "分层编码已存在");
-    ErrorCode DW_LAYER_LAYER_CODE_REQUIRED = new ErrorCode(1_500_002_009, "实际分层节点的分层编码不能为空");
-    ErrorCode DW_LAYER_PARENT_IS_CHILD = new ErrorCode(1_500_002_005, "不能设置自己的子DwLayer为父DwLayer");
-    ErrorCode DW_LAYER_LEVEL_EXCEED_LIMIT = new ErrorCode(1_500_002_006, "数仓分层仅支持两级，不能在第二层下继续新增");
+    ErrorCode DW_LAYER_LAYER_CODE_REQUIRED = new ErrorCode(1_500_002_009, "分层编码不能为空");
+    ErrorCode DW_LAYER_CATEGORY_INVALID = new ErrorCode(1_500_002_010, "分层分类不存在或已停用");
     ErrorCode DW_LAYER_BUILTIN_CANNOT_DELETE = new ErrorCode(1_500_002_007, "内置数仓分层不允许删除");
 
     // ========== 数据分域 1_500_030_000 ==========
@@ -115,7 +111,6 @@ public interface ErrorCodeConstants {
     // ========== 模型规范归属 1_500_039_000 ==========
     ErrorCode MODEL_LAYER_REQUIRED = new ErrorCode(1_500_039_000, "请选择模型所属的数仓分层");
     ErrorCode MODEL_LAYER_NOT_EXISTS = new ErrorCode(1_500_039_001, "所选数仓分层不存在");
-    ErrorCode MODEL_LAYER_NOT_LEAF = new ErrorCode(1_500_039_002, "只能选择实际分层节点，不能选择分层分类节点");
     ErrorCode MODEL_LAYER_DISABLED = new ErrorCode(1_500_039_003, "所选数仓分层已停用");
     ErrorCode MODEL_SUBJECT_DOMAIN_NOT_EXISTS = new ErrorCode(1_500_039_004, "所选主题域不存在");
     ErrorCode MODEL_SUBJECT_DOMAIN_DISABLED = new ErrorCode(1_500_039_005, "所选主题域已停用");

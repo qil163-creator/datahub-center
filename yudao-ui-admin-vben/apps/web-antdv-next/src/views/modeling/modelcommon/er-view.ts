@@ -1,4 +1,7 @@
-import type { LayerNavigationItem } from './layer-navigation';
+import type {
+  LayerCategoryOption,
+  LayerNavigationItem,
+} from './layer-navigation';
 
 import type { ModelingModelApi } from '#/api/modeling/model';
 
@@ -9,14 +12,15 @@ import { prepareLayerNavigation } from './layer-navigation';
 export function prepareErLayers<T extends LayerNavigationItem>(
   items: readonly T[],
   requestedId: unknown,
+  categories: readonly LayerCategoryOption[] = [],
 ) {
-  const options = prepareLayerNavigation(items).map((item) => ({
+  const options = prepareLayerNavigation(items, categories).map((item) => ({
     ...item,
     name: item.layerCode
       ? `${item.layerCode} ${item.layerName ?? ''}`.trim()
       : (item.layerName ?? ''),
   }));
-  const selectable = options.filter((item) => item.nodeType === 'LAYER');
+  const selectable = options.filter((item) => item.selectable);
   const requested =
     typeof requestedId === 'string' || typeof requestedId === 'number'
       ? String(requestedId)

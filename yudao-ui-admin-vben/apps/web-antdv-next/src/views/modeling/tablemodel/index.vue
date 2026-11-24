@@ -19,7 +19,11 @@ import {
   Tag,
 } from 'antdv-next';
 
-import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
+import {
+  ACTION_ICON,
+  TableAction,
+  useVbenVxeGrid,
+} from '#/adapter/business-vxe-table';
 import { getDwLayerList } from '#/api/modeling/dwlayer';
 import {
   deleteTableModel,
@@ -63,14 +67,12 @@ async function loadLayerOptions() {
   try {
     const list = await getDwLayerList({});
     if (!current()) return;
-    layerOptions.value = (list || [])
-      .filter((item) => item.nodeType === 'LAYER')
-      .map((item) => ({
-        label: item.layerCode
-          ? `${item.layerCode} ${item.layerName || ''}`
-          : item.layerName || String(item.id),
-        value: String(item.id),
-      }));
+    layerOptions.value = (list || []).map((item) => ({
+      label: item.layerCode
+        ? `${item.layerCode} ${item.layerName || ''}`
+        : item.layerName || String(item.id),
+      value: String(item.id),
+    }));
   } catch {
     if (current()) layerOptions.value = [];
   }

@@ -61,7 +61,7 @@ class ModelOverviewMapperPostgreSqlTest {
         execute("""
                 CREATE TABLE dh_modeling_dw_layer (
                     id bigint PRIMARY KEY, layer_name varchar(100), layer_code varchar(50),
-                    node_type varchar(20), sort_order integer, deleted smallint NOT NULL DEFAULT 0
+                    category varchar(64), sort_order integer, deleted smallint NOT NULL DEFAULT 0
                 );
                 CREATE TABLE dh_modeling_logic_model (
                     id bigint PRIMARY KEY, name varchar(100), layer_id bigint, status varchar(20),
@@ -82,18 +82,17 @@ class ModelOverviewMapperPostgreSqlTest {
                 TRUNCATE dh_modeling_model_materialized,
                     dh_modeling_logic_model, dh_modeling_dw_layer, dh_modeling_concept_model, dh_modeling_indicator_model;
                 INSERT INTO dh_modeling_dw_layer VALUES
-                    (1, '明细层', 'DWD', 'LAYER', 1, 0),
-                    (2, '自定义层', 'CUSTOM', 'LAYER', 2, 0),
-                    (3, '维度层', 'DIM', 'LAYER', 3, 0),
-                    (4, '分类节点', NULL, 'CATEGORY', 4, 0),
-                    (5, '删除层', 'DELETED', 'LAYER', 5, 1);
+                    (1, '明细层', 'DWD', 'COMMON', 1, 0),
+                    (2, '自定义层', 'CUSTOM', 'CATEGORY_900', 2, 0),
+                    (3, '维度层', 'DIM', 'COMMON', 3, 0),
+                    (5, '删除层', 'DELETED', 'COMMON', 5, 1);
                 INSERT INTO dh_modeling_logic_model VALUES
                     (11, '客户', 1, 'PUBLISHED', '2026-10-01', '2026-10-14', '2026-10-08', 0),
                     (12, '自定义模型', 2, 'DRAFT', '2026-10-10', '2026-10-10', NULL, 0),
                     (13, '待分层', NULL, 'DRAFT', '2026-10-11', '2026-10-11', NULL, 0),
                     (14, '删除模型不可见', 1, 'PUBLISHED', '2026-10-12', '2026-10-15', '2026-10-14', 1),
                     (15, '废弃模型不可见', 1, 'DISCARDED', '2026-10-12', '2026-10-15', '2026-10-14', 0),
-                    (16, '旧分类引用', 4, 'PUBLISHED', '2026-10-12', '2026-10-12', '2026-10-15', 0),
+                    (16, '不存在分层引用', 4, 'PUBLISHED', '2026-10-12', '2026-10-12', '2026-10-15', 0),
                     (17, '已删除分层引用', 5, 'DRAFT', '2026-10-13', '2026-10-13', '2026-10-14', 0);
                 INSERT INTO dh_modeling_model_materialized VALUES
                     (201, 11, 'SUCCESS', 0),
