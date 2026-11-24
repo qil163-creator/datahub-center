@@ -402,6 +402,7 @@ async function handleStatus(row: FoundationDwLayerApi.DwLayer) {
   flex-direction: column;
   gap: 14px;
   min-height: 100%;
+  padding-bottom: 14px;
   background: hsl(var(--background-deep));
 }
 
