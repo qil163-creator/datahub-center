@@ -1,7 +1,5 @@
 <script lang="ts" setup>
 import type { FoundationSystemSourceApi } from '#/api/dataforge/systemsource';
-import type { SystemDeptApi } from '#/api/system/dept';
-import type { SystemUserApi } from '#/api/system/user';
 import type { DetailFieldItem } from '#/views/modeling/modelcommon/detail-field-form.vue';
 
 import { computed, ref } from 'vue';
@@ -12,10 +10,12 @@ import { getDictOptions } from '@vben/hooks';
 import { formatDateTime } from '@vben/utils';
 
 import { getSystemSource } from '#/api/dataforge/systemsource';
-import { getDeptList } from '#/api/system/dept';
+import { getSimpleDeptList } from '#/api/system/dept';
 import { getSimpleUserList } from '#/api/system/user';
 import { useObjectRequest } from '#/hooks/use-object-request';
 import DetailFieldForm from '#/views/modeling/modelcommon/detail-field-form.vue';
+
+import { getSourceDeptName, getSourceOwnerInfo } from '../lookups';
 
 defineOptions({ name: 'FoundationSystemSourceDetail' });
 
@@ -90,71 +90,39 @@ function dictLabel(
   return found?.label ?? String(value);
 }
 
-function getDeptName(
-  deptId: number | string | undefined,
-  deptList: SystemDeptApi.Dept[],
-) {
-  if (deptId === null || deptId === undefined || deptId === '') {
-    return '-';
-  }
-  return (
-    deptList.find((item) => String(item.id) === String(deptId))?.name || '-'
-  );
-}
-
-function getOwnerInfo(
-  ownerUserId: number | string | undefined,
-  userList: SystemUserApi.User[],
-) {
-  if (ownerUserId === null || ownerUserId === undefined || ownerUserId === '') {
-    return { ownerUserName: '-', ownerMobile: '-' };
-  }
-  const user = userList.find((item) => String(item.id) === String(ownerUserId));
-  return {
-    ownerUserName: user?.nickname || '-',
-    ownerMobile: user?.mobile || '-',
-  };
-}
-
-const [Modal, modalApi] =
-  useVbenModal<FoundationSystemSourceApi.SystemSource>({
-    centered: true,
-    showConfirmButton: false,
-    cancelText: '关闭',
-    async onOpenChange(isOpen: boolean) {
-      const current = detailRequest.begin();
-      detail.value = undefined;
-      modalApi.setState({ loading: false });
-      if (!isOpen) {
-        return;
-      }
-      const data = modalApi.getData();
-      if (!data?.id) {
-        return;
-      }
-      modalApi.setState({ loading: true });
-      try {
-        const [source, deptList, userList] = await Promise.all([
-          getSystemSource(data.id),
-          getDeptList(),
-          getSimpleUserList(),
-        ]);
-        if (!current()) return;
-        const { ownerUserName, ownerMobile } = getOwnerInfo(
-          source.ownerUserId,
-          userList,
-        );
-        detail.value = {
-          ...source,
-          deptName: getDeptName(source.deptId, deptList),
-          ownerUserName,
-          ownerMobile,
-        };
-      } finally {
-        if (current()) modalApi.setState({ loading: false });
-      }
-    },
-  });
+const [Modal, modalApi] = useVbenModal<FoundationSystemSourceApi.SystemSource>({
+  centered: true,
+  showConfirmButton: false,
+  cancelText: '关闭',
+  async onOpenChange(isOpen: boolean) {
+    const current = detailRequest.begin();
+    detail.value = undefined;
+    modalApi.setState({ loading: false });
+    if (!isOpen) {
+      return;
+    }
+    const data = modalApi.getData();
+    if (!data?.id) {
+      return;
+    }
+    modalApi.setState({ loading: true });
+    try {
+      const [source, deptList, userList] = await Promise.all([
+        getSystemSource(data.id),
+        getSimpleDeptList().catch(() => []),
+        getSimpleUserList().catch(() => []),
+      ]);
+      if (!current()) return;
+      detail.value = {
+        ...source,
+        deptName: getSourceDeptName(deptList, source.deptId),
+        ...getSourceOwnerInfo(userList, source.ownerUserId),
+      };
+    } finally {
+      if (current()) modalApi.setState({ loading: false });
+    }
+  },
+});
 </script>
 
 <template>

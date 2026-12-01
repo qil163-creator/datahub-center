@@ -50,7 +50,8 @@ public class JobQueueCoordinator {
                                 return prior.getId();
                             }
                             if (!Objects.equals(job.getRevision(), request.getRevision())
-                                    || job.getStatus() != 1) {
+                                    || job.getStatus() != 1
+                                    || !"IDLE".equals(job.getOperationState())) {
                                 throw exception(JOB_STATE_INVALID);
                             }
                             if (!cn.iocoder.yudao.framework.common.util.json.JsonUtils.parseTree(
@@ -78,50 +79,71 @@ public class JobQueueCoordinator {
 
     /** 代次切换与取消旧代未启动槽位属于同一事务；已启动运行保留真实对账链。 */
     public void configureSchedule(ScheduleReq request,Long actor,String snapshot) {
-        transaction.executeWithoutResult(
-                status -> {
-                    var job = locked(request.getId());
-                    if (!Objects.equals(job.getRevision(), request.getRevision())) {
-                        throw exception(JOB_CONFLICT);
-                    }
-                    if (request.getScheduleStatus() == 1
-                            && (job.getStatus() != 1 || StrUtil.isBlank(snapshot))) {
-                        throw exception(JOB_STATE_INVALID);
-                    }
-                    cancelQueued(
-                            job.getId(), job.getScheduleGeneration(), true, "周期代次已关闭或更新，未派发槽位已取消");
-                    long generation =
-                            job.getScheduleGeneration() == null
-                                    ? 1
-                                    : job.getScheduleGeneration() + 1;
-                    var changed = new JobTaskDO();
-                    changed.setId(job.getId());
-                    changed.setRevision(job.getRevision() + 1);
-                    changed.setScheduleStatus(request.getScheduleStatus());
-                    changed.setUpdater(String.valueOf(actor));
-                    changed.setUpdateTime(now());
-                    changed.setScheduleGeneration(generation);
-                    changed.setCronExpression(request.getCronExpression());
-                    changed.setOperationState("IDLE");
-                    if (request.getScheduleStatus() == 1) {
-                        changed.setScheduleUserId(actor);
-                        changed.setScheduleSnapshotJson(snapshot);
-                        changed.setNextRunTime(
-                                DolphinCronSchedule.parse(request.getCronExpression())
-                                        .next(now(), ZONE));
-                        if (changed.getNextRunTime() == null) {
-                            throw exception(JOB_CONFIG_INVALID, "周期没有未来可执行时间");
-                        }
-                    }
-                    jobs.updateById(changed);
-                    if (request.getScheduleStatus() == 0) {
-                        jobs.update(
-                                null,
-                                Wrappers.<JobTaskDO>lambdaUpdate()
-                                        .eq(JobTaskDO::getId, job.getId())
-                                        .set(JobTaskDO::getNextRunTime, null));
-                    }
-                });
+        transaction.executeWithoutResult(status -> {
+            var job = locked(request.getId());
+            if (!"IDLE".equals(job.getOperationState())) {
+                throw exception(JOB_CONFLICT);
+            }
+            applySchedule(job, request, actor, snapshot);
+        });
+    }
+
+    void finishScheduleTakeover(ScheduleReq request, Long actor, String snapshot, String owner, Integer scheduleId) {
+        transaction.executeWithoutResult(status -> {
+            var job = locked(request.getId());
+            if (job.getScheduleTakeoverJson() == null
+                    || !owner.equals(job.getScheduleTakeoverOwner())
+                    || !job.getScheduleTakeoverDueAt().isAfter(now())) {
+                throw exception(JOB_CONFLICT);
+            }
+            applySchedule(job, request, actor, snapshot);
+            if (jobs.update(null, Wrappers.<JobTaskDO>lambdaUpdate().eq(JobTaskDO::getId, job.getId())
+                    .set(JobTaskDO::getDsScheduleId, scheduleId)
+                    .set(JobTaskDO::getScheduleTakeoverJson, null)
+                    .set(JobTaskDO::getScheduleTakeoverOwner, null)
+                    .set(JobTaskDO::getScheduleTakeoverDueAt, null)
+                    .set(JobTaskDO::getScheduleTakeoverAttempts, 0)
+                    .set(JobTaskDO::getScheduleTakeoverError, null)) != 1) {
+                throw exception(JOB_CONFLICT);
+            }
+        });
+    }
+
+    private void applySchedule(JobTaskDO job, ScheduleReq request, Long actor, String snapshot) {
+        if (!Objects.equals(job.getRevision(), request.getRevision())) {
+            throw exception(JOB_CONFLICT);
+        }
+        boolean enabled = request.getScheduleStatus() == 1;
+        if (enabled && (job.getStatus() != 1 || StrUtil.isBlank(snapshot))) {
+            throw exception(JOB_STATE_INVALID);
+        }
+        LocalDateTime nextRunTime = enabled
+                ? DolphinCronSchedule.parse(request.getCronExpression()).next(now(), ZONE) : null;
+        if (enabled && nextRunTime == null) {
+            throw exception(JOB_CONFIG_INVALID, "周期没有未来可执行时间");
+        }
+        cancelQueued(job.getId(), job.getScheduleGeneration(), true, "周期代次已关闭或更新，未派发槽位已取消");
+        var changed = new JobTaskDO();
+        changed.setId(job.getId());
+        changed.setRevision(job.getRevision() + 1);
+        changed.setScheduleStatus(request.getScheduleStatus());
+        changed.setUpdater(String.valueOf(actor));
+        changed.setUpdateTime(now());
+        changed.setScheduleGeneration(job.getScheduleGeneration() == null ? 1 : job.getScheduleGeneration() + 1);
+        changed.setCronExpression(request.getCronExpression());
+        changed.setOperationState("IDLE");
+        if (enabled) {
+            changed.setScheduleUserId(actor);
+            changed.setScheduleSnapshotJson(snapshot);
+            changed.setNextRunTime(nextRunTime);
+        }
+        if (jobs.updateById(changed) != 1) {
+            throw exception(JOB_CONFLICT);
+        }
+        if (!enabled) {
+            jobs.update(null, Wrappers.<JobTaskDO>lambdaUpdate()
+                    .eq(JobTaskDO::getId, job.getId()).set(JobTaskDO::getNextRunTime, null));
+        }
     }
 
     private JobRecordDO enqueueLocked(JobTaskDO job,String key,Long actor,String snapshot,Long generation,LocalDateTime scheduled,String rejection) {
@@ -167,6 +189,7 @@ public class JobQueueCoordinator {
     public int maintain() {
         int failures=0;
         var due=jobs.selectList(Wrappers.<JobTaskDO>lambdaQuery().eq(JobTaskDO::getStatus,1).eq(JobTaskDO::getScheduleStatus,1)
+                .eq(JobTaskDO::getOperationState, "IDLE")
                 .isNotNull(JobTaskDO::getScheduleSnapshotJson).le(JobTaskDO::getNextRunTime,now()).orderByAsc(JobTaskDO::getNextRunTime,JobTaskDO::getId).last("LIMIT 20"));
         for (var observed : due) {
             try {
@@ -223,6 +246,7 @@ public class JobQueueCoordinator {
                             }
                             if (job.getStatus() != 1
                                     || job.getScheduleStatus() != 1
+                                    || !"IDLE".equals(job.getOperationState())
                                     || due == null
                                     || due.isAfter(now())
                                     || StrUtil.isBlank(job.getScheduleSnapshotJson())) {

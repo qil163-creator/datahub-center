@@ -12,7 +12,11 @@ import { isEmpty } from '@vben/utils';
 
 import { Card, message } from 'antdv-next';
 
-import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
+import {
+  ACTION_ICON,
+  TableAction,
+  useVbenVxeGrid,
+} from '#/adapter/business-vxe-table';
 import {
   deleteSystemSource,
   deleteSystemSourceList,
@@ -27,6 +31,7 @@ import { $t } from '#/locales';
 import { DeptTreeSelect } from '#/views/system/dept/components';
 
 import { useGridColumns, useGridFormSchema } from './data';
+import { getSourceDeptName, getSourceOwnerInfo } from './lookups';
 import Detail from './modules/detail.vue';
 import Form from './modules/form.vue';
 
@@ -47,10 +52,7 @@ let lookupDataPromise: Promise<void> | undefined;
 
 /** 确保部门、用户字典已加载（避免表格首次查询时名称无法回显） */
 function ensureLookupData() {
-  lookupDataPromise ??= Promise.all([
-    getSimpleDeptList(),
-    getSimpleUserList(),
-  ])
+  lookupDataPromise ??= Promise.all([getSimpleDeptList(), getSimpleUserList()])
     .then(([depts, users]) => {
       deptList.value = depts;
       userList.value = users;
@@ -62,31 +64,13 @@ function ensureLookupData() {
   return lookupDataPromise;
 }
 
-function getDeptName(deptId?: number) {
-  if (deptId === null || deptId === undefined) {
-    return '-';
-  }
-  return deptList.value.find((item) => item.id === Number(deptId))?.name || '-';
-}
-
-function getOwnerInfo(ownerUserId?: number) {
-  if (!ownerUserId) {
-    return { ownerUserName: '-', ownerMobile: '-' };
-  }
-  const user = userList.value.find((item) => item.id === Number(ownerUserId));
-  return {
-    ownerUserName: user?.nickname || '-',
-    ownerMobile: user?.mobile || '-',
-  };
-}
-
 /** 刷新表格 */
 function handleRefresh() {
   gridApi.query();
 }
 
 /** 选择部门 */
-const searchDeptId = ref<number | undefined>(undefined);
+const searchDeptId = ref<FoundationSystemSourceApi.Id>();
 async function handleDeptSelect(dept?: SystemDeptApi.Dept) {
   searchDeptId.value = dept?.id;
   handleRefresh();
@@ -141,7 +125,7 @@ async function handleDeleteBatch() {
   }
 }
 
-const checkedIds = ref<number[]>([]);
+const checkedIds = ref<FoundationSystemSourceApi.Id[]>([]);
 function handleRowCheckboxChange({
   records,
 }: {
@@ -200,17 +184,11 @@ const [Grid, gridApi] = useVbenVxeGrid({
           });
           return {
             ...result,
-            list: result.list.map((item) => {
-              const { ownerUserName, ownerMobile } = getOwnerInfo(
-                item.ownerUserId,
-              );
-              return {
-                ...item,
-                deptName: getDeptName(item.deptId),
-                ownerUserName,
-                ownerMobile,
-              };
-            }),
+            list: result.list.map((item) => ({
+              ...item,
+              deptName: getSourceDeptName(deptList.value, item.deptId),
+              ...getSourceOwnerInfo(userList.value, item.ownerUserId),
+            })),
           };
         },
       },

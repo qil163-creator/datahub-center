@@ -92,6 +92,14 @@ beforeEach(async () => {
 });
 afterEach(() => { app.unmount(); host.remove(); });
 
+describe('整库同步列表列布局', () => {
+  it.each(['schedule', 'responsible', 'creator'])('多行列 %s 左对齐', (field) => {
+    expect(harness.options.gridOptions.columns).toContainEqual(
+      expect.objectContaining({ field, align: 'left' }),
+    );
+  });
+});
+
 describe('整库同步列表工具栏', () => {
   it('使用真实网格的列设置和刷新，并按状态限制复选框', async () => {
     const { gridOptions } = harness.options;

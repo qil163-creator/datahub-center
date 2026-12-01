@@ -66,7 +66,7 @@ public class SystemSourceDO extends BaseDO {
     /**
      * 所属部门id
      */
-    private Short deptId;
+    private Long deptId;
 
     /**
      * 状态：0停用 1启用

@@ -39,7 +39,7 @@ public class SystemSourceSaveReqVO {
 
     @Schema(description = "所属部门id", requiredMode = Schema.RequiredMode.REQUIRED, example = "25154")
     @NotNull(message = "所属部门id不能为空")
-    private Short deptId;
+    private Long deptId;
 
     @Schema(description = "状态：0停用 1启用", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")
     @NotNull(message = "状态：0停用 1启用不能为空")

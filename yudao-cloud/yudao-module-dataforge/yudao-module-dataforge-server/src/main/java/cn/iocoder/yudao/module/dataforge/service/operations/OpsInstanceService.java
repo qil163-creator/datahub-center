@@ -68,9 +68,6 @@ public class OpsInstanceService {
      * @return 分页读取平台共享实例及源系统迁入快照结果
      */
     public PageResult<InstanceResp> page(PageReq req) {
-        if ("JOB".equals(req.getKind())) {
-            jobService.reconcileRecentForRead();
-        }
         var scope = categoryScope(req.getKind(), req.getCategoryId());
         if (!scope.known()) {
             return PageResult.empty();
@@ -127,9 +124,6 @@ public class OpsInstanceService {
      * @return 统计
      */
     public StatisticsResp statistics(StatisticsReq req) {
-        if ("JOB".equals(req.getKind())) {
-            jobService.reconcileRecentForRead();
-        }
         var now = LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
         var start = now.toLocalDate().atStartOfDay();
         var scope = categoryScope(req.getKind(), req.getCategoryId());

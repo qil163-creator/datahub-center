@@ -1,19 +1,20 @@
+import type { buildSourceDeptTree } from './lookups';
+
 import type { VbenFormSchema } from '#/adapter/form';
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { FoundationSystemSourceApi } from '#/api/dataforge/systemsource';
 
 import { CommonStatusEnum, DICT_TYPE } from '@vben/constants';
 import { getDictOptions } from '@vben/hooks';
-import { handleTree } from '@vben/utils';
 
 import { z } from '#/adapter/form';
-import { getDeptList } from '#/api/system/dept';
 
-type OwnerOption = { label: string; value: number };
+type OwnerOption = { disabled?: boolean; label: string; value: string };
 
 /** 新增/修改的表单 */
 export function useFormSchema(
-  getOwnerOptions: (deptId?: number) => OwnerOption[] = () => [],
+  getDeptTree: () => ReturnType<typeof buildSourceDeptTree>,
+  getOwnerOptions: (deptId?: string) => OwnerOption[],
 ): VbenFormSchema[] {
   return [
     {
@@ -80,26 +81,13 @@ export function useFormSchema(
       label: '所属部门',
       rules: 'required',
       formItemClass: 'col-span-1',
-      component: 'ApiTreeSelect',
-      componentProps: {
-        api: async () => {
-          const data = await getDeptList();
-          return handleTree(data);
-        },
-        labelField: 'name',
-        valueField: 'id',
-        childrenField: 'children',
+      component: 'TreeSelect',
+      componentProps: () => ({
+        treeData: getDeptTree(),
+        fieldNames: { children: 'children', label: 'name', value: 'id' },
         placeholder: '请选择所属部门',
         treeDefaultExpandAll: true,
-      },
-    },
-    {
-      fieldName: 'deptName',
-      component: 'Input',
-      dependencies: {
-        triggerFields: [''],
-        resolve: () => ({ show: false }),
-      },
+      }),
     },
     {
       fieldName: 'ownerUserId',
@@ -130,14 +118,6 @@ export function useFormSchema(
             },
           };
         },
-      },
-    },
-    {
-      fieldName: 'ownerUserName',
-      component: 'Input',
-      dependencies: {
-        triggerFields: [''],
-        resolve: () => ({ show: false }),
       },
     },
     {

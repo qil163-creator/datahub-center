@@ -2,7 +2,7 @@ import type { OpsInstanceApi } from '#/api/dataforge/ops';
 
 import { describe, expect, it } from 'vitest';
 
-import { hasActiveJobRuns, jobStrategyHelp, shouldObserveJob } from './model';
+import { hasActiveJobRuns, jobStrategyHelp, scheduleStatusText, shouldObserveJob } from './model';
 
 const record: OpsInstanceApi.Instance = {
   id: '9007199254740993', kind: 'JOB', origin: 'PLATFORM',
@@ -34,5 +34,11 @@ describe('作业级队列控制', () => {
   it('周期关闭且全部实例结束时停止观察，仍有活动实例则继续观察', () => {
     expect(shouldObserveJob({ scheduleStatus: 0, hasActiveRuns: false, latestRecord: { ...record, queueState: 'DONE', status: 'SUCCESS' } })).toBe(false);
     expect(shouldObserveJob({ scheduleStatus: 0, hasActiveRuns: true })).toBe(true);
+  });
+  it('调度接管与关闭处理中即使无运行实例也继续观察', () => {
+    const pending = { scheduleStatus: 0, scheduleTakeoverPending: true, hasActiveRuns: false };
+    expect(shouldObserveJob(pending)).toBe(true);
+    expect(scheduleStatusText({ ...pending, scheduleTakeoverDesiredStatus: 1 })).toBe('正在接管调度');
+    expect(scheduleStatusText({ ...pending, scheduleTakeoverDesiredStatus: 0 })).toBe('正在关闭调度');
   });
 });

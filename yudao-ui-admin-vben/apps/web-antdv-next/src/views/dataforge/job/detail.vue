@@ -17,6 +17,7 @@ import DetailBackButton from '#/components/detail-back-button/index.vue';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
 import { useFullSyncScope } from '../fullsync/use-scope';
+import { scheduleStatusText } from './model';
 import JobFlow from './modules/job-flow.vue';
 import JobTaskEditor from './modules/job-task-editor.vue';
 
@@ -51,7 +52,7 @@ const date = (value?: null | string) =>
   value ? formatDate(value, 'YYYY-MM-DD HH:mm') : '-';
 const details = computed(() => [
   ['最近运行时间', date(job.value?.lastRunTime)],
-  ['调度周期', job.value?.cronExpression || '-'],
+  ['调度周期', job.value?.scheduleTakeoverCronExpression || job.value?.cronExpression || '-'],
   ['责任人', job.value?.ownerName || '-'],
   ['责任电话', job.value?.ownerPhone || '-'],
   ['创建人', job.value?.creatorName || '-'],
@@ -129,7 +130,10 @@ watch(
               }}</span><DetailBackButton @click="router.push('/develop/job')" />
             </div>
             <div class="qj-info-grid">
-              <span class="qj-info-label">作业类目</span><span>{{ job.categoryName || '-' }}</span><span class="qj-info-label">执行策略</span><span>{{ strategies[job.strategy] || job.strategy }}</span><span class="qj-info-label">调度状态</span><span>{{ job.scheduleStatus === 1 ? '开启' : '关闭' }}</span>
+              <span class="qj-info-label">作业类目</span><span>{{ job.categoryName || '-' }}</span><span class="qj-info-label">执行策略</span><span>{{ strategies[job.strategy] || job.strategy }}</span><span class="qj-info-label">调度状态</span><span>{{ scheduleStatusText(job) }}</span>
+              <template v-if="job.scheduleTakeoverError">
+                <span class="qj-info-label">调度提示</span><span class="qj-info-wide">{{ job.scheduleTakeoverError }}</span>
+              </template>
               <span class="qj-info-label">描述</span><span class="qj-info-wide">{{ job.description || '-' }}</span>
               <span class="qj-info-label">创建人</span><span>{{ job.creatorName || '-' }}</span><span class="qj-info-label">创建时间</span><span>{{ date(job.createTime) }}</span><span class="qj-info-label">更新时间</span><span>{{ date(job.updateTime) }}</span>
             </div>

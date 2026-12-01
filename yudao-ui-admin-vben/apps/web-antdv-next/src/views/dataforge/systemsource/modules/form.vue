@@ -16,17 +16,36 @@ import {
   getSystemSource,
   updateSystemSource,
 } from '#/api/dataforge/systemsource';
-import { getDeptList } from '#/api/system/dept';
+import { getSimpleDeptList } from '#/api/system/dept';
 import { getSimpleUserList } from '#/api/system/user';
+import { useObjectRequest } from '#/hooks/use-object-request';
 import { $t } from '#/locales';
 
 import { useFormSchema } from '../data';
+import {
+  buildSourceDeptTree,
+  getSourceOwnerInfo,
+  getSourceOwnerOptions,
+  toSourceId,
+} from '../lookups';
 
 const emit = defineEmits(['success']);
 const loading = ref(true);
 const formData = ref<FoundationSystemSourceApi.SystemSource>();
 const deptList = ref<SystemDeptApi.Dept[]>([]);
 const userList = ref<SystemUserApi.User[]>([]);
+const deptTree = computed(() =>
+  buildSourceDeptTree(deptList.value, formData.value?.deptId),
+);
+const formRequest = useObjectRequest(
+  () => '',
+  () => {
+    deptList.value = [];
+    userList.value = [];
+    formData.value = undefined;
+    void modalApi.close();
+  },
+);
 
 const getTitle = computed(() => {
   return formData.value?.id
@@ -34,59 +53,8 @@ const getTitle = computed(() => {
     : $t('ui.actionTitle.create', ['来源系统']);
 });
 
-function getDeptName(deptId?: number) {
-  if (!deptId) {
-    return '';
-  }
-  return deptList.value.find((item) => item.id === Number(deptId))?.name || '';
-}
-
-function getOwnerOptions(deptId?: number) {
-  if (!deptId) {
-    return [];
-  }
-  return userList.value
-    .filter((user) => user.deptId === Number(deptId))
-    .map((user) => ({
-      label: user.nickname,
-      value: user.id!,
-    }));
-}
-
-function getOwnerInfo(ownerUserId?: number) {
-  if (!ownerUserId) {
-    return { ownerUserName: '', ownerMobile: '' };
-  }
-  const user = userList.value.find((item) => item.id === Number(ownerUserId));
-  return {
-    ownerUserName: user?.nickname || '',
-    ownerMobile: user?.mobile || '',
-  };
-}
-
-function isOwnerInDept(ownerUserId?: number, deptId?: number) {
-  if (!ownerUserId || !deptId) {
-    return false;
-  }
-  return userList.value.some(
-    (user) => user.id === Number(ownerUserId) && user.deptId === Number(deptId),
-  );
-}
-
-async function syncDeptName(deptId?: number) {
-  await formApi.setFieldValue('deptName', getDeptName(deptId));
-}
-
-async function syncOwnerInfo(ownerUserId?: number) {
-  const { ownerUserName, ownerMobile } = getOwnerInfo(ownerUserId);
-  await formApi.setFieldValue('ownerUserName', ownerUserName);
-  await formApi.setFieldValue('ownerMobile', ownerMobile);
-}
-
-async function clearOwnerFields() {
-  await formApi.setFieldValue('ownerUserId', undefined);
-  await formApi.setFieldValue('ownerUserName', '');
-  await formApi.setFieldValue('ownerMobile', '');
+function getOwnerOptions(deptId?: string) {
+  return getSourceOwnerOptions(userList.value, deptId, formData.value);
 }
 
 const [Form, formApi] = useVbenForm({
@@ -99,27 +67,33 @@ const [Form, formApi] = useVbenForm({
   },
   wrapperClass: 'grid-cols-2',
   layout: 'horizontal',
-  schema: useFormSchema(getOwnerOptions),
+  schema: useFormSchema(() => deptTree.value, getOwnerOptions),
   showDefaultActions: false,
   handleValuesChange: async (values, changedFields) => {
-    if (changedFields.includes('deptId')) {
-      await syncDeptName(values.deptId);
-      if (
-        values.ownerUserId &&
-        !isOwnerInDept(values.ownerUserId, values.deptId)
-      ) {
-        await clearOwnerFields();
-      }
+    if (loading.value) return;
+    if (
+      changedFields.includes('deptId') &&
+      values.ownerUserId &&
+      !getOwnerOptions(values.deptId).some(
+        (option) => option.value === values.ownerUserId,
+      )
+    ) {
+      await formApi.setValues({ ownerUserId: undefined, ownerMobile: '' });
+      return;
     }
     if (changedFields.includes('ownerUserId')) {
-      await syncOwnerInfo(values.ownerUserId);
+      const { ownerMobile } = getSourceOwnerInfo(
+        userList.value,
+        values.ownerUserId,
+      );
+      await formApi.setFieldValue('ownerMobile', ownerMobile ?? '');
     }
   },
 });
 
-async function buildSubmitData() {
+async function buildSubmitData(): Promise<FoundationSystemSourceApi.SaveReq> {
   const values =
-    (await formApi.getValues()) as FoundationSystemSourceApi.SystemSource;
+    (await formApi.getValues()) as FoundationSystemSourceApi.SaveReq;
   return {
     id: values.id,
     name: values.name,
@@ -132,10 +106,12 @@ async function buildSubmitData() {
     deptId: values.deptId,
     status: values.status,
     remark: values.remark,
-  } as FoundationSystemSourceApi.SystemSource;
+  };
 }
 
-const [Modal, modalApi] = useVbenModal({
+const [Modal, modalApi] = useVbenModal<
+  Partial<Pick<FoundationSystemSourceApi.SystemSource, 'deptId' | 'id'>>
+>({
   async onConfirm() {
     if (loading.value) return;
     const { valid } = await formApi.validate();
@@ -156,52 +132,44 @@ const [Modal, modalApi] = useVbenModal({
     }
   },
   async onOpenChange(isOpen: boolean) {
+    const current = formRequest.begin();
+    loading.value = true;
     if (!isOpen) {
-      loading.value = true;
       formData.value = undefined;
+      modalApi.unlock();
       await formApi.reset();
       return;
     }
-    loading.value = true;
     modalApi.lock();
     try {
-      [deptList.value, userList.value] = await Promise.all([
-        getDeptList(),
+      const data = modalApi.getData();
+      const [depts, users, source] = await Promise.all([
+        getSimpleDeptList(),
         getSimpleUserList(),
+        data?.id ? getSystemSource(data.id) : undefined,
       ]);
-
-      const data = modalApi.getData() as FoundationSystemSourceApi.SystemSource;
+      if (!current()) return;
       await formApi.reset();
-      if (!data?.id) {
-        formData.value = undefined;
-        await formApi.setValues({
-          status: CommonStatusEnum.ENABLE,
-          sortOrder: 0,
-          ...(data?.deptId ? { deptId: data.deptId } : {}),
-        });
-        if (data?.deptId) {
-          await syncDeptName(data.deptId);
-        }
-        return;
-      }
-      formData.value = await getSystemSource(data.id);
+      if (!current()) return;
+      deptList.value = depts;
+      userList.value = users;
+      formData.value = source;
+      const { ownerMobile } = getSourceOwnerInfo(users, source?.ownerUserId);
       await formApi.setValues({
-        ...formData.value,
-        status: Number(formData.value.status ?? CommonStatusEnum.ENABLE),
-        sortOrder: Number(formData.value.sortOrder ?? 0),
-        deptId: formData.value.deptId
-          ? Number(formData.value.deptId)
-          : undefined,
+        ...source,
+        status: Number(source?.status ?? CommonStatusEnum.ENABLE),
+        sortOrder: source?.sortOrder ?? 0,
+        deptId: toSourceId(source?.deptId ?? data?.deptId),
+        ownerUserId: toSourceId(source?.ownerUserId),
+        ownerMobile: ownerMobile ?? '',
       });
-      await syncDeptName(formData.value.deptId);
-      await syncOwnerInfo(formData.value.ownerUserId);
-    } catch (error) {
-      console.error(error);
-      message.error('加载表单数据失败，请稍后重试');
-      await modalApi.close();
+    } catch {
+      if (current()) await modalApi.close();
     } finally {
-      loading.value = false;
-      modalApi.unlock();
+      if (current()) {
+        loading.value = false;
+        modalApi.unlock();
+      }
     }
   },
 });

@@ -38,9 +38,14 @@ public final class JobModels {
         private String ownerName;
         private Integer status;
         private Integer scheduleStatus;
+        private Boolean scheduleTakeoverPending;
+        private Integer scheduleTakeoverDesiredStatus;
+        private String scheduleTakeoverCronExpression;
+        private String scheduleTakeoverError;
         private String configurationStatus;
         private String lastRunStatus;
         @JsonFormat(pattern="yyyy-MM-dd HH:mm:ss") private LocalDateTime lastRunTime;
+        @JsonFormat(pattern="yyyy-MM-dd HH:mm:ss") private LocalDateTime lastRunRecordUpdateTime;
         private Long lastRunDuration;
         @JsonFormat(pattern="yyyy-MM-dd HH:mm:ss") private LocalDateTime createTime;
         @JsonFormat(pattern="yyyy-MM-dd HH:mm:ss") private LocalDateTime updateTime;

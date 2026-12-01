@@ -76,6 +76,10 @@ export namespace JobApi {
     ownerName?: string;
     status: number;
     scheduleStatus: number;
+    scheduleTakeoverPending?: boolean;
+    scheduleTakeoverDesiredStatus?: 0 | 1 | null;
+    scheduleTakeoverCronExpression?: null | string;
+    scheduleTakeoverError?: null | string;
     nextRunTime?: null | string;
     configurationStatus?: string;
     activeRunCount?: Count;
@@ -84,6 +88,7 @@ export namespace JobApi {
     lastRunStatus?: OpsInstanceApi.Status;
     lastRunTime?: null | string;
     lastRunDuration?: null | number;
+    lastRunRecordUpdateTime?: null | string;
     createTime?: string;
     updateTime?: string;
     creatorName?: string;

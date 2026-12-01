@@ -25,15 +25,41 @@ vi.mock('#/api/dataforge/ops', () => ({ getOpsInstanceStatistics: vi.fn(async ()
 vi.mock('antdv-next', () => {
   const Container = defineComponent({ setup: (_, { slots }) => () => h('div', [slots.default?.(), slots.popupRender?.()]) });
   const Button = defineComponent({ setup: (_, { slots, attrs }) => () => h('button', attrs, slots.default?.()) });
+  const Switch = defineComponent({
+    props: { checked: Boolean, disabled: Boolean },
+    emits: ['change'],
+    setup: (props, { emit }) => () => h('button', {
+      role: 'switch',
+      disabled: props.disabled,
+      'aria-checked': props.checked,
+      onClick: () => emit('change', !props.checked),
+    }),
+  });
   const ModalStub = defineComponent({ props: { open: Boolean, title: { type: String, default: '' } }, emits: ['ok'], setup: (props, { slots, emit }) => () => props.open ? h('section', { 'data-modal': props.title }, [slots.default?.(), h('button', { 'data-confirm': props.title, onClick: () => emit('ok') }, '保存')]) : null });
-  return { Alert: Container, Button, ConfigProvider: Container, Dropdown: Container, Input: Container, Select: Container, Switch: Container, Tree: Container, Modal: Object.assign(ModalStub, { confirm: vi.fn() }), message: { info: vi.fn(), success: vi.fn() }, theme: { defaultAlgorithm: {} } };
+  return { Alert: Container, Button, ConfigProvider: Container, Dropdown: Container, Input: Container, Select: Container, Switch, Tree: Container, Modal: Object.assign(ModalStub, { confirm: vi.fn() }), message: { info: vi.fn(), success: vi.fn() }, theme: { defaultAlgorithm: {} } };
 });
 vi.mock('#/adapter/vxe-table', () => ({ NativeVxeButton: ref(defineComponent({ setup: (_, { attrs }) => () => h('button', attrs) })) }));
-vi.mock('#/adapter/business-vxe-table', async () => ({ TableAction: (await import('#/components/table-action/testing')).TableActionStub, useVbenVxeGrid: (options: any) => {
-  harness.options = options.gridOptions;
-  const Grid = defineComponent({ props: { tableData: { type: Array, default: () => [] }, tableTitle: { type: String, default: '' } }, setup: (props, { slots }) => () => h('div', { class: 'grid-stub' }, [h('h2', props.tableTitle), slots['toolbar-tools']?.(), ...props.tableData.map((row) => h('div', [slots.info?.({ row }), slots.actions?.({ row })])), slots.pager?.()]) });
-  return [Grid, { setLoading: vi.fn() }];
-} }));
+vi.mock('#/adapter/business-vxe-table', async () => {
+  const { TableActionStub } = await import('#/components/table-action/testing');
+  return {
+    TableAction: TableActionStub,
+    useVbenVxeGrid: (options: any) => {
+      harness.options = options.gridOptions;
+      const Grid = defineComponent({
+        props: { tableData: { type: Array, default: () => [] }, tableTitle: { type: String, default: '' } },
+        setup: (props, { slots }) => () => h('div', { class: 'grid-stub' }, [
+          h('h2', props.tableTitle),
+          slots['toolbar-tools']?.(),
+          ...props.tableData.map((row) => h('div', [
+            slots.info?.({ row }), slots.recent?.({ row }), slots.control?.({ row }), slots.actions?.({ row }),
+          ])),
+          slots.pager?.(),
+        ]),
+      });
+      return [Grid, { setLoading: vi.fn() }];
+    },
+  };
+});
 vi.mock('#/components/list-pagination/index.vue', () => ({ default: defineComponent({ emits: ['change'], setup: (_, { emit }) => () => h('button', { 'data-page': 'next', onClick: () => emit('change', 2, 10) }) }) }));
 vi.mock('#/components/sidebar-collapse/index.vue', () => ({ default: defineComponent({ setup: () => () => null }) }));
 vi.mock('#/components/tree-toolbar/index.vue', () => ({ default: defineComponent({ setup: () => () => null }) }));
@@ -54,6 +80,24 @@ beforeEach(() => {
 afterEach(() => { app?.unmount(); host.remove(); });
 
 describe('作业列表工具栏', () => {
+  it('显示本地运行记录的更新时间', async () => {
+    vi.mocked(api.getJobPage).mockResolvedValue({
+      list: [{
+        id: '9007199254740993',
+        name: '测试作业',
+        strategy: 'PARALLEL',
+        status: 0,
+        scheduleStatus: 0,
+        lastRunRecordUpdateTime: '2026-12-01 13:24:57',
+      } as any],
+      total: 1,
+    });
+    app = createApp(Job);
+    app.mount(host);
+    for (let i = 0; i < 10; i++) { await Promise.resolve(); await nextTick(); }
+    expect(host.textContent).toContain('记录更新 2026-12-01 13:24:57');
+  });
+
   it('为更多菜单的每个可用操作显示对应图标', async () => {
     vi.mocked(api.getJobPage).mockResolvedValue({ list: [{ id: '1', name: '测试作业', strategy: 'PARALLEL', status: 0, scheduleStatus: 0, hasActiveRuns: true, latestRecord: { id: '2' } } as any], total: 1 });
     app = createApp(Job);
@@ -144,6 +188,76 @@ describe('作业列表工具栏', () => {
     for (let i = 0; i < 10; i++) { await Promise.resolve(); await nextTick(); }
     expect(api.updateJobSchedule).toHaveBeenCalledWith({ id: '9007199254740993', revision: 7, cronExpression: '0 0 3 * * ?', scheduleStatus: 0 });
     expect(host.querySelector('[data-modal="调度周期"]')).toBeNull();
+  });
+
+  it('调度接管失败后按原请求重试原目标状态和周期', async () => {
+    vi.mocked(api.getJobPage).mockResolvedValue({
+      total: 1,
+      list: [{
+        id: '9007199254740993',
+        revision: 8,
+        categoryId: '1',
+        name: '测试作业',
+        strategy: 'PARALLEL',
+        status: 1,
+        scheduleStatus: 0,
+        cronExpression: '0 0 2 * * ?',
+        scheduleTakeoverPending: true,
+        scheduleTakeoverDesiredStatus: 1,
+        scheduleTakeoverCronExpression: '0 0 3 * * ?',
+        scheduleTakeoverError: '调度器暂时不可用，可重试',
+      }],
+    });
+    app = createApp(Job);
+    app.mount(host);
+    const cronButton = await vi.waitFor(() => {
+      const button = [...host.querySelectorAll<HTMLButtonElement>('[data-more-action]')]
+        .find((item) => item.textContent?.trim() === '调度周期');
+      expect(button).toBeDefined();
+      return button!;
+    });
+    cronButton.click();
+    await vi.waitFor(() => expect(host.textContent).toContain('调度器暂时不可用，可重试'));
+    expect(host.querySelector('[data-cron]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-confirm="调度周期"]')!.click();
+    await vi.waitFor(() => expect(api.updateJobSchedule).toHaveBeenCalledWith({
+      id: '9007199254740993',
+      revision: 8,
+      cronExpression: '0 0 3 * * ?',
+      scheduleStatus: 1,
+    }));
+    expect(api.getJob).not.toHaveBeenCalled();
+  });
+
+  it('关闭作业调度从列表提交版本，避免先请求实时详情', async () => {
+    vi.mocked(api.getJobPage).mockResolvedValue({
+      total: 1,
+      list: [{
+        id: '9007199254740993',
+        revision: 8,
+        categoryId: '1',
+        name: '测试作业',
+        strategy: 'PARALLEL',
+        status: 1,
+        scheduleStatus: 1,
+        cronExpression: '0 0 2 * * ?',
+      }],
+    });
+    app = createApp(Job);
+    app.mount(host);
+    const control = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>('.qj-controls label:last-child [role="switch"]');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    control.click();
+    await vi.waitFor(() => expect(api.updateJobSchedule).toHaveBeenCalledWith({
+      id: '9007199254740993',
+      revision: 8,
+      cronExpression: '0 0 2 * * ?',
+      scheduleStatus: 0,
+    }));
+    expect(api.getJob).not.toHaveBeenCalled();
   });
 
   it('运行实例携带当前作业编号跳转', async () => {

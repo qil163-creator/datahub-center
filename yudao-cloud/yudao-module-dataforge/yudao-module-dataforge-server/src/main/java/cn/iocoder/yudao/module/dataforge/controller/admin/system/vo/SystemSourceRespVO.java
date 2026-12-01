@@ -49,7 +49,7 @@ public class SystemSourceRespVO {
 
     @Schema(description = "所属部门id", requiredMode = Schema.RequiredMode.REQUIRED, example = "25154")
     @ExcelProperty("所属部门id")
-    private Short deptId;
+    private Long deptId;
 
     @Schema(description = "状态：0停用 1启用", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")
     @ExcelProperty(value = "状态：0停用 1启用", converter = DictConvert.class)

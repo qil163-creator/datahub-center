@@ -72,6 +72,7 @@ import {
   jobCategoryTree,
   jobStrategyHelp,
   runStatusOptions,
+  scheduleStatusText,
   shouldObserveJob,
   strategyOptions,
 } from './model';
@@ -336,16 +337,15 @@ async function switchStatus(job: Api.Job) {
 }
 async function switchSchedule(job: Api.Job) {
   if (actionBusy.value) return;
+  const target = (job.scheduleTakeoverDesiredStatus ?? job.scheduleStatus) === 1 ? 0 : 1;
   const current = actionRequest.begin();
   actionBusy.value = `${job.id}:schedule`;
   try {
-    const latest = await getJob(job.id);
-    if (!current()) return;
     await updateJobSchedule({
       id: job.id,
-      revision: latest.revision,
-      cronExpression: latest.cronExpression ?? '',
-      scheduleStatus: latest.scheduleStatus === 1 ? 0 : 1,
+      revision: job.revision,
+      cronExpression: job.scheduleTakeoverCronExpression ?? job.cronExpression ?? '',
+      scheduleStatus: target,
     });
     if (current()) await load();
   } finally {
@@ -354,26 +354,27 @@ async function switchSchedule(job: Api.Job) {
 }
 async function openCron(job: Api.Job) {
   const current = actionRequest.begin();
-  const latest = await getJob(job.id);
+  const latest = job.scheduleTakeoverPending ? job : await getJob(job.id);
   if (current()) {
-    cron.value = latest.cronExpression ?? '0 0 0 * * ?';
+    cron.value = latest.scheduleTakeoverCronExpression ?? latest.cronExpression ?? '0 0 0 * * ?';
     cronJob.value = latest;
   }
 }
 async function saveCron() {
-  if (!cronJob.value || cronBusy.value) return;
+  const job = cronJob.value;
+  if (!job || cronBusy.value) return;
   const current = actionRequest.begin();
   cronBusy.value = true;
   try {
     await updateJobSchedule({
-      id: cronJob.value.id,
-      revision: cronJob.value.revision,
-      cronExpression: cron.value,
-      scheduleStatus: cronJob.value.scheduleStatus,
+      id: job.id,
+      revision: job.revision,
+      cronExpression: job.scheduleTakeoverCronExpression ?? cron.value,
+      scheduleStatus: job.scheduleTakeoverDesiredStatus ?? job.scheduleStatus,
     });
     if (current()) {
       cronJob.value = undefined;
-      message.success('调度周期已保存');
+      message.success('调度请求已提交');
       await load();
     }
   } finally {
@@ -680,6 +681,9 @@ watch(loading, (value) => gridApi.setLoading(value), { immediate: true });
                             : '-'
                         }}
                         {{ formatDuration(record.lastRunDuration) }}</small><small v-if="record.activeRunCount !== undefined || record.queuedRunCount !== undefined" class="qj-run-counts">活动实例：{{ record.activeRunCount ?? 0 }}，排队：{{ record.queuedRunCount ?? 0 }}</small>
+                      <small v-if="record.lastRunRecordUpdateTime" class="qj-run-counts">
+                        记录更新 {{ displayDate(record.lastRunRecordUpdateTime, true) }}
+                      </small>
                     </div>
                 </template>
                 <template #control="{ row: record }">
@@ -687,12 +691,12 @@ watch(loading, (value) => gridApi.setLoading(value), { immediate: true });
                       <label>任务状态:<Switch
                           :checked="record.status === 1"
                           size="small"
-                          :disabled="!can('update') || !!actionBusy"
+                          :disabled="!can('update') || !!actionBusy || !!record.scheduleTakeoverPending"
                           @change="switchStatus(record)"
 /></label><label>调度状态:<Switch
-                          :checked="record.scheduleStatus === 1"
+                          :checked="(record.scheduleTakeoverDesiredStatus ?? record.scheduleStatus) === 1"
                           size="small"
-                          :disabled="!can('update') || !!actionBusy"
+                          :disabled="!can('update') || !!actionBusy || (record.scheduleTakeoverPending && record.scheduleTakeoverDesiredStatus === 0)"
                           @change="switchSchedule(record)"
                       /></label>
                     </div>
@@ -704,8 +708,11 @@ watch(loading, (value) => gridApi.setLoading(value), { immediate: true });
                           (option) => option.value === record.strategy,
                         )?.label || record.strategy
                       }}</span><small class="qj-cron">{{
-                        record.cronExpression || '-'
-                      }}</small><small v-if="record.scheduleStatus === 1 && record.nextRunTime">下次执行：{{ displayDate(record.nextRunTime) }}</small>
+                        record.scheduleTakeoverCronExpression || record.cronExpression || '-'
+                      }}</small>
+                      <small v-if="record.scheduleTakeoverPending">{{ scheduleStatusText(record) }}</small>
+                      <small v-if="record.scheduleTakeoverError">{{ record.scheduleTakeoverError }}</small>
+                      <small v-if="!record.scheduleTakeoverPending && record.scheduleStatus === 1 && record.nextRunTime">下次执行：{{ displayDate(record.nextRunTime) }}</small>
                     </div>
                 </template>
                 <template #owner="{ row: record }">
@@ -769,14 +776,22 @@ watch(loading, (value) => gridApi.setLoading(value), { immediate: true });
             :open="!!cronJob"
             title="调度周期"
             :confirm-loading="cronBusy"
-            ok-text="保存"
+            :ok-text="cronJob?.scheduleTakeoverPending ? '重试' : '保存'"
             cancel-text="关闭"
             :mask-closable="false"
             @cancel="cronJob = undefined"
             @ok="saveCron"
             >
   <div class="qj-cron-dialog">
-              <label>调度周期</label><CronTab v-model="cron" week-mode="quartz" /><p class="qj-schedule-hint">周期调度与人工执行使用相同的作业策略，运行状态及排队原因可在运行实例中查看。</p>
+    <label>调度周期</label>
+    <template v-if="cronJob?.scheduleTakeoverPending">
+      <p>{{ cron }}</p>
+      <p class="qj-schedule-hint">{{ cronJob.scheduleTakeoverError || scheduleStatusText(cronJob) }}</p>
+    </template>
+    <template v-else>
+      <CronTab v-model="cron" week-mode="quartz" />
+      <p class="qj-schedule-hint">周期调度与人工执行使用相同的作业策略，运行状态及排队原因可在运行实例中查看。</p>
+    </template>
   </div>
   </Modal>
           <Modal

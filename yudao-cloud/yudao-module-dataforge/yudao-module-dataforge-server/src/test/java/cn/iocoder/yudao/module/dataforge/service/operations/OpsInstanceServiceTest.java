@@ -15,6 +15,7 @@ import cn.iocoder.yudao.module.dataforge.dal.dataobject.dev.DevRecordDO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.dev.vo.record.DevTaskLogPageReqVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.dev.vo.record.DevTaskLogPageRespVO;
 import cn.iocoder.yudao.module.dataforge.service.etl.EtlPipelineService;
+import cn.iocoder.yudao.module.dataforge.service.job.JobService;
 import jakarta.validation.Validation;
 import org.junit.jupiter.api.*;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -88,6 +89,24 @@ class OpsInstanceServiceTest {
         assertEquals(2L, service.statistics(req).getRunning());
         req.setCategoryId("source:999"); assertEquals(0L, service.statistics(req).getRunning());
         verify(mapper, times(1)).selectStatistics(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test void jobPaginationAndStatisticsReadLocalRowsWithoutReconciliation() {
+        var jobs = mock(JobService.class);
+        ReflectionTestUtils.setField(service, "jobService", jobs);
+        var pageReq = new PageReq();
+        pageReq.setKind("JOB");
+        var statsReq = new StatisticsReq();
+        statsReq.setKind("JOB");
+        var statistics = new StatisticsResp();
+        statistics.setRunning(3L);
+        when(mapper.selectStatistics(eq("JOB"), any(), any(), isNull(), isNull(), isNull()))
+                .thenReturn(statistics);
+
+        assertEquals(0L, service.page(pageReq).getTotal());
+        assertEquals(3L, service.statistics(statsReq).getRunning());
+        verify(mapper).countInstances(eq(pageReq), isNull(), isNull());
+        verifyNoInteractions(jobs);
     }
 
     @Test void keepsDataAccessAndFullSyncAsSeparateOperationsKinds() {

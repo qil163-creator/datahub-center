@@ -2,6 +2,10 @@ package cn.iocoder.yudao.module.dataforge.service.job;
 
 import cn.hutool.json.JSONObject;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerClient;
+import cn.iocoder.yudao.framework.dolphinscheduler.api.ScheduleApi;
+import cn.iocoder.yudao.framework.dolphinscheduler.api.WorkflowInstanceApi;
+import cn.iocoder.yudao.framework.dolphinscheduler.request.QueryWorkflowInstanceListRequest;
 import cn.iocoder.yudao.module.dataforge.controller.admin.job.vo.JobModels.*;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.job.*;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.job.*;
@@ -17,9 +21,11 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.*;
@@ -60,6 +66,211 @@ class JobQueuePostgreSqlTest {
     @Test void cronSlotIsUniqueAcrossRestartedCoordinatorsAndCursorCommitsTogether() throws Exception {enable();LocalDateTime due=LocalDateTime.now().withNano(0).minusSeconds(1);jobs.update(null,Wrappers.<JobTaskDO>lambdaUpdate().eq(JobTaskDO::getId,job.getId()).set(JobTaskDO::getNextRunTime,due));var pool=Executors.newFixedThreadPool(2);try{var a=pool.submit(first::maintain);var b=pool.submit(second::maintain);a.get(10,TimeUnit.SECONDS);b.get(10,TimeUnit.SECONDS);}finally{pool.shutdownNow();}var slots=runs().stream().filter(r->due.equals(r.getScheduledTime())).toList();assertEquals(1,slots.size());assertTrue(jobs.selectById(job.getId()).getNextRunTime().isAfter(due));assertEquals(1,dispatched.get());}
     @Test void revokedCronActorCannotPreemptAnExistingValidRun(){strategy("SERIAL_PRIORITY");Long a=enqueue(first,"a");enable();LocalDateTime due=LocalDateTime.now().withNano(0).minusSeconds(1);jobs.update(null,Wrappers.<JobTaskDO>lambdaUpdate().eq(JobTaskDO::getId,job.getId()).set(JobTaskDO::getNextRunTime,due));doThrow(new ServiceException(1000,"revoked")).when(runtime).validateFrozen(any());first.maintain();assertFalse(records.selectById(a).getStopRequested());var rejected=runs().stream().filter(r->r.getScheduledTime()!=null).toList();assertFalse(rejected.isEmpty());assertTrue(rejected.stream().allMatch(r->"REJECTED".equals(r.getQueueState())));verify(runtime,never()).stopForActor(any());}
     @Test void closingGenerationCancelsOnlyUnstartedScheduledSlots(){Long active=enqueue(first,"a");enable();jobs.update(null,Wrappers.<JobTaskDO>lambdaUpdate().eq(JobTaskDO::getId,job.getId()).set(JobTaskDO::getNextRunTime,LocalDateTime.now().withNano(0).minusSeconds(1)));first.maintain();assertTrue(runs().stream().anyMatch(r->"QUEUED".equals(r.getQueueState())&&r.getScheduledTime()!=null));var actual=jobs.selectById(job.getId());var off=new ScheduleReq();off.setId(job.getId());off.setRevision(actual.getRevision());off.setCronExpression(actual.getCronExpression());off.setScheduleStatus(0);first.configureSchedule(off,7L,null);assertTrue(runs().stream().filter(r->r.getScheduledTime()!=null).allMatch(r->"CANCELLED".equals(r.getQueueState())));assertEquals("ACTIVE",records.selectById(active).getQueueState());assertNull(jobs.selectById(job.getId()).getNextRunTime());}
+
+    @Test void legacyTakeoverIgnoresTerminalHistoryAndFencesConcurrentScheduleWrites() {
+        var legacy = new LegacyFixture();
+        var history = new ArrayList<JSONObject>();
+        for (int id = 100; id > 0; id--) {
+            history.add(legacy.instance(id, "SUCCESS"));
+        }
+        when(legacy.instances.queryWorkflowInstanceList(eq(100L), any())).thenAnswer(call -> {
+            QueryWorkflowInstanceListRequest query = call.getArgument(1);
+            assertEquals(1000L, query.getWorkflowDefinitionCode());
+            assertEquals(1, query.getPageNo());
+            return query.getStateType() == null ? legacy.page(150, history) : legacy.page(0, List.of());
+        });
+
+        var activation = legacy.request(1);
+        legacy.first.request(job, activation, 7L, snapshot);
+        assertThrows(ServiceException.class, () -> second.configureSchedule(activation, 7L, snapshot));
+        assertThrows(ServiceException.class, () -> enqueue(second, "while_takeover"));
+        verify(legacy.schedules, never()).offlineSchedule(anyLong(), anyInt());
+        assertNotNull(jobs.selectById(job.getId()).getScheduleTakeoverJson());
+
+        assertEquals(0, legacy.second.maintain());
+        var settling = jobs.selectById(job.getId());
+        assertNotNull(settling.getScheduleTakeoverJson());
+        assertNull(settling.getNextRunTime());
+        assertTrue(settling.getScheduleTakeoverDueAt().isAfter(LocalDateTime.now(ZoneId.of("Asia/Shanghai"))));
+        legacy.first.request(settling, activation, 7L, snapshot);
+        assertEquals(settling.getScheduleTakeoverDueAt(), jobs.selectById(job.getId()).getScheduleTakeoverDueAt());
+        legacy.makeDue();
+        assertEquals(0, legacy.second.maintain());
+        var configured = jobs.selectById(job.getId());
+        assertEquals(1, configured.getRevision());
+        assertEquals(1, configured.getScheduleStatus());
+        assertNotNull(configured.getNextRunTime());
+        assertNull(configured.getScheduleTakeoverJson());
+        assertEquals("IDLE", configured.getOperationState());
+        assertEquals(1L, configured.getScheduleGeneration());
+        verify(legacy.schedules).offlineSchedule(100L, 20);
+        assertFalse(legacy.online.get());
+    }
+
+    @Test void unknownOfflineOutcomeIsReconciledWithoutSendingAnotherOfflineCommand() {
+        var legacy = new LegacyFixture();
+        doAnswer(call -> {
+            legacy.online.set(false);
+            throw new IllegalStateException("simulated lost receipt");
+        }).when(legacy.schedules).offlineSchedule(100L, 20);
+        legacy.first.request(job, legacy.request(1), 7L, snapshot);
+        assertEquals(1, legacy.first.maintain());
+        var pending = jobs.selectById(job.getId());
+        assertEquals(0, pending.getScheduleStatus());
+        assertEquals(0, pending.getRevision());
+        assertNotNull(pending.getScheduleTakeoverJson());
+        assertNotNull(pending.getScheduleTakeoverError());
+
+        legacy.makeDue();
+        assertEquals(0, legacy.second.maintain());
+        verify(legacy.schedules).offlineSchedule(100L, 20);
+        assertEquals(1, jobs.selectById(job.getId()).getScheduleStatus());
+    }
+
+    @Test void failedFinalCommitLeavesDurableIntentAndStaleOwnerCannotFinalize() {
+        var legacy = new LegacyFixture();
+        var unavailable = spy(first);
+        doThrow(new IllegalStateException("simulated database outage")).when(unavailable)
+                .finishScheduleTakeover(any(), anyLong(), anyString(), anyString(), anyInt());
+        var req = legacy.request(1);
+        legacy.first.request(job, req, 7L, snapshot);
+        assertEquals(0, legacy.coordinator(unavailable).maintain());
+        legacy.makeDue();
+        assertEquals(1, legacy.coordinator(unavailable).maintain());
+        assertFalse(legacy.online.get());
+        assertEquals(0, jobs.selectById(job.getId()).getScheduleStatus());
+        assertThrows(ServiceException.class, () -> second.finishScheduleTakeover(req, 7L, snapshot, "stale-owner", 20));
+
+        legacy.makeDue();
+        assertEquals(0, legacy.second.maintain());
+        assertEquals(1, jobs.selectById(job.getId()).getScheduleStatus());
+        verify(legacy.schedules).offlineSchedule(100L, 20);
+    }
+
+    @Test void timelineRaceWaitsForInFlightLegacyExecutionAndCanBeClosedExplicitly() {
+        var legacy = new LegacyFixture();
+        when(legacy.instances.queryWorkflowInstanceList(eq(100L), any())).thenAnswer(call ->
+                legacy.online.get() ? legacy.page(0, List.of())
+                        : legacy.page(1, List.of(legacy.instance(42, "RUNNING_EXECUTION"))));
+        legacy.first.request(job, legacy.request(1), 7L, snapshot);
+        assertEquals(0, legacy.first.maintain());
+        legacy.makeDue();
+        assertEquals(0, legacy.first.maintain());
+        var pending = jobs.selectById(job.getId());
+        assertEquals(0, pending.getScheduleStatus());
+        assertNull(pending.getNextRunTime());
+        assertTrue(pending.getScheduleTakeoverError().contains("在途"));
+        assertEquals(0, pending.getScheduleTakeoverAttempts());
+
+        jobs.update(null, Wrappers.<JobTaskDO>lambdaUpdate().eq(JobTaskDO::getId, job.getId())
+                .set(JobTaskDO::getScheduleTakeoverOwner, "superseded-activation"));
+        doThrow(new IllegalStateException("DS unavailable during cancellation approval")).when(legacy.schedules)
+                .queryScheduleListPaging(100L, 1000L, null, 1, 100);
+        legacy.second.request(pending, legacy.request(0), 7L, null);
+        assertThrows(ServiceException.class, () -> second.finishScheduleTakeover(
+                legacy.request(1), 7L, snapshot, "superseded-activation", 20));
+        legacy.mockScheduleLookup();
+        assertEquals(0, legacy.second.maintain());
+        var closed = jobs.selectById(job.getId());
+        assertEquals(0, closed.getScheduleStatus());
+        assertNull(closed.getScheduleTakeoverJson());
+        assertNull(closed.getNextRunTime());
+        verify(legacy.schedules).offlineSchedule(100L, 20);
+    }
+
+    @Test void legacyPreflightRejectsAnOlderRunningInstanceWithoutStoppingTheSchedule() {
+        var legacy = new LegacyFixture();
+        when(legacy.instances.queryWorkflowInstanceList(eq(100L), any())).thenAnswer(call -> {
+            QueryWorkflowInstanceListRequest query = call.getArgument(1);
+            if (query.getStateType() == null) {
+                return legacy.page(101, java.util.Collections.nCopies(100, legacy.instance(42, "SUCCESS")));
+            }
+            if ("RUNNING_EXECUTION".equals(query.getStateType())) {
+                return legacy.page(1, List.of(legacy.instance(1, "RUNNING_EXECUTION")));
+            }
+            return legacy.page(0, List.of());
+        });
+
+        assertThrows(ServiceException.class, () -> legacy.first.request(job, legacy.request(1), 7L, snapshot));
+        assertNull(jobs.selectById(job.getId()).getScheduleTakeoverJson());
+        verify(legacy.schedules, never()).offlineSchedule(anyLong(), anyInt());
+        assertTrue(legacy.online.get());
+    }
+
+    @Test void staleRevisionAfterPreflightDoesNotStopLegacySchedule() {
+        var legacy = new LegacyFixture();
+        when(legacy.instances.queryWorkflowInstanceList(eq(100L), any())).thenAnswer(call -> {
+            jobs.update(null, Wrappers.<JobTaskDO>lambdaUpdate().eq(JobTaskDO::getId, job.getId())
+                    .set(JobTaskDO::getRevision, 1));
+            return legacy.page(0, List.of());
+        });
+        assertThrows(ServiceException.class, () -> legacy.first.request(job, legacy.request(1), 7L, snapshot));
+        assertNull(jobs.selectById(job.getId()).getScheduleTakeoverJson());
+        verify(legacy.schedules, never()).offlineSchedule(anyLong(), anyInt());
+    }
+
+    private class LegacyFixture {
+        final AtomicBoolean online = new AtomicBoolean(true);
+        final DolphinSchedulerClient ds = mock(DolphinSchedulerClient.class);
+        final ScheduleApi schedules = mock(ScheduleApi.class);
+        final WorkflowInstanceApi instances = mock(WorkflowInstanceApi.class);
+        final JobScheduleTakeoverService first = coordinator(JobQueuePostgreSqlTest.this.first);
+        final JobScheduleTakeoverService second = coordinator(JobQueuePostgreSqlTest.this.second);
+
+        LegacyFixture() {
+            job.setDsProjectCode(100L);
+            job.setDsDefinitionCode(1000L);
+            jobs.updateById(job);
+            when(ds.schedule()).thenReturn(schedules);
+            when(ds.workflowInstance()).thenReturn(instances);
+            mockScheduleLookup();
+            when(schedules.offlineSchedule(100L, 20)).thenAnswer(call -> {
+                online.set(false);
+                return new JSONObject().set("code", 0);
+            });
+            when(instances.queryWorkflowInstanceList(eq(100L), any())).thenReturn(page(0, List.of()));
+        }
+
+        void mockScheduleLookup() {
+            doAnswer(call -> page(1, List.of(new JSONObject().set("id", 20).set("workflowDefinitionCode", 1000L)
+                    .set("releaseState", online.get() ? "ONLINE" : "OFFLINE")))).when(schedules)
+                    .queryScheduleListPaging(100L, 1000L, null, 1, 100);
+        }
+
+        JobScheduleTakeoverService coordinator(JobQueueCoordinator queue) {
+            var result = new JobScheduleTakeoverService();
+            ReflectionTestUtils.setField(result, "queue", queue);
+            ReflectionTestUtils.setField(result, "jobs", jobs);
+            ReflectionTestUtils.setField(result, "ds", ds);
+            ReflectionTestUtils.setField(result, "managedRuns", runtime);
+            ReflectionTestUtils.setField(result, "transaction", transaction);
+            return result;
+        }
+
+        ScheduleReq request(int desired) {
+            var request = new ScheduleReq();
+            request.setId(job.getId());
+            request.setRevision(job.getRevision());
+            request.setScheduleStatus(desired);
+            request.setCronExpression("0/30 * * * * ?");
+            return request;
+        }
+
+        void makeDue() {
+            jobs.update(null, Wrappers.<JobTaskDO>lambdaUpdate().eq(JobTaskDO::getId, job.getId())
+                    .set(JobTaskDO::getScheduleTakeoverDueAt, LocalDateTime.now(ZoneId.of("Asia/Shanghai")).minusSeconds(1)));
+        }
+
+        JSONObject page(int total, List<JSONObject> rows) {
+            return new JSONObject().set("code", 0).set("data",
+                    new JSONObject().set("total", total).set("totalList", rows));
+        }
+
+        JSONObject instance(int id, String state) {
+            return new JSONObject().set("id", id).set("state", state)
+                    .set("projectCode", 100L).set("workflowDefinitionCode", 1000L);
+        }
+    }
     @Test void unauthorizedPublicStopCannotBorrowTheFrozenExecutorsPermission() {
         Long a=enqueue(first,"a");
         cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.setLoginUser(new cn.iocoder.yudao.framework.security.core.LoginUser().setId(99L).setUserType(2),new org.springframework.mock.web.MockHttpServletRequest());

@@ -79,9 +79,18 @@ export function hasActiveJobRuns(job: Pick<Api.Job, 'activeRunCount' | 'hasActiv
     : !!job.lastRunStatus && isActiveOpsInstance({ status: job.lastRunStatus });
 }
 
-/** 周期已开启时，即使两次触发之间没有活动实例，也继续观察下一次调度。 */
-export function shouldObserveJob(
-  job: Parameters<typeof hasActiveJobRuns>[0] & Pick<Api.Job, 'scheduleStatus'>,
+export function scheduleStatusText(
+  job: Pick<Api.Job, 'scheduleStatus' | 'scheduleTakeoverDesiredStatus' | 'scheduleTakeoverPending'>,
 ) {
-  return job.scheduleStatus === 1 || hasActiveJobRuns(job);
+  if (job.scheduleTakeoverPending) {
+    return job.scheduleTakeoverDesiredStatus === 0 ? '正在关闭调度' : '正在接管调度';
+  }
+  return job.scheduleStatus === 1 ? '开启' : '关闭';
+}
+
+/** 周期已开启或存在接管请求时，继续观察调度状态。 */
+export function shouldObserveJob(
+  job: Parameters<typeof hasActiveJobRuns>[0] & Pick<Api.Job, 'scheduleStatus' | 'scheduleTakeoverPending'>,
+) {
+  return job.scheduleStatus === 1 || !!job.scheduleTakeoverPending || hasActiveJobRuns(job);
 }

@@ -7,7 +7,7 @@ import type {
   Wizard,
 } from '#/api/dataforge/fullsync';
 
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
@@ -48,6 +48,8 @@ import { useFullSyncScope } from './use-scope';
 
 import './fullsync.css';
 
+type ToggleField = 'scheduleEnabled' | 'taskStatus';
+
 defineOptions({ name: 'DataforgeFullSync' });
 const router = useRouter();
 const { hasAccessByCodes } = useAccess();
@@ -73,7 +75,7 @@ const loading = ref(false);
 const failed = ref(false);
 const optionsFailed = ref(false);
 const showSearch = ref(true);
-const busyIds = ref(new Set<string>());
+const pendingToggle = shallowRef<{ field: ToggleField; id: Id }>();
 const { active, scope } = useFullSyncScope();
 const request = useObjectRequest(() => scope.value);
 const optionRequest = useObjectRequest(() => scope.value);
@@ -93,8 +95,14 @@ const creatorName = (id?: string) =>
   users.value.find((user) => String(user.id) === id)?.nickname || id || '-';
 const creatorPhone = (id?: string) =>
   users.value.find((user) => String(user.id) === id)?.mobile;
-const isBusy = (row: Wizard) => busyIds.value.has(String(row.id));
 const editable = (row: Wizard) => ['DRAFT', 'FAILED'].includes(row.status);
+const canToggle = (row: Wizard, field: ToggleField) =>
+  can('update') &&
+  editable(row) &&
+  (field === 'taskStatus' || row.config.executionMethod === 'CRON');
+const isToggling = (row: Wizard, field: ToggleField) =>
+  pendingToggle.value?.field === field &&
+  String(pendingToggle.value.id) === String(row.id);
 const strategy = (value?: string) =>
   ({
     PARALLEL: '并行',
@@ -165,15 +173,20 @@ function details(row: Wizard) {
 }
 async function toggle(
   row: Wizard,
-  field: 'scheduleEnabled' | 'taskStatus',
+  field: ToggleField,
   checked: boolean,
 ) {
-  if (busyIds.value.size > 0 || !can('update') || !editable(row)) return;
+  if (pendingToggle.value || !canToggle(row, field)) return;
   const current = actionRequest.begin();
-  busyIds.value.add(String(row.id));
+  const pending = { field, id: row.id };
+  pendingToggle.value = pending;
   try {
     const latest = await getWizard(row.id);
     if (!current()) return;
+    if (!canToggle(latest, field)) {
+      await load();
+      return;
+    }
     const config = { ...latest.config };
     if (field === 'taskStatus') config.taskStatus = checked ? 1 : 0;
     else config.scheduleEnabled = checked;
@@ -189,7 +202,7 @@ async function toggle(
   } catch {
     // 请求层统一展示错误，保留原有开关状态。
   } finally {
-    busyIds.value.delete(String(row.id));
+    if (pendingToggle.value === pending) pendingToggle.value = undefined;
   }
 }
 function remove(items: Wizard[]) {
@@ -232,9 +245,27 @@ const [Grid, gridApi] = useVbenVxeGrid<Wizard>({
       { field: 'info', title: '任务信息', width: 450, slots: { default: 'info' } },
       { field: 'link', title: '数据链路 (源 -> 目标)', width: 235, slots: { default: 'link' } },
       { field: 'state', title: '运行状态', width: 145, slots: { default: 'state' } },
-      { field: 'schedule', title: '策略与调度', width: 340, slots: { default: 'schedule' } },
-      { field: 'responsible', title: '责任人', width: 140, slots: { default: 'responsible' } },
-      { field: 'creator', title: '创建人', width: 140, slots: { default: 'creator' } },
+      {
+        field: 'schedule',
+        title: '策略与调度',
+        width: 340,
+        align: 'left',
+        slots: { default: 'schedule' },
+      },
+      {
+        field: 'responsible',
+        title: '责任人',
+        width: 140,
+        align: 'left',
+        slots: { default: 'responsible' },
+      },
+      {
+        field: 'creator',
+        title: '创建人',
+        width: 140,
+        align: 'left',
+        slots: { default: 'creator' },
+      },
       { field: 'createTime', title: '创建时间', width: 180, slots: { default: 'createTime' } },
       { field: 'actions', title: '操作', width: 245, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
     ],
@@ -265,7 +296,7 @@ watch(
     databases.value = [];
     users.value = [];
     selected.value = [];
-    busyIds.value.clear();
+    pendingToggle.value = undefined;
     loading.value = false;
     failed.value = false;
     if (active.value) {
@@ -372,25 +403,35 @@ watch(
                 <div class="fs-state">
                   任务状态:
                   <Switch
+                    aria-label="任务状态"
+                    size="small"
                     :checked="row.config.taskStatus === 1"
-                    :loading="isBusy(row)"
-                    :disabled="
-                      busyIds.size > 0 || !can('update') || !editable(row)
-                    "
+                    :loading="isToggling(row, 'taskStatus')"
+                    :disabled="!!pendingToggle || !canToggle(row, 'taskStatus')"
                     @change="
                       (value) => toggle(row, 'taskStatus', Boolean(value))
                     "
                   />
                 </div>
-                <div class="fs-state">
+                <div
+                  class="fs-state"
+                  :title="
+                    row.config.executionMethod === 'CRON'
+                      ? undefined
+                      : '手动执行任务无需开启调度'
+                  "
+                >
                   调度状态:
                   <Switch
-                    :checked="!!row.config.scheduleEnabled"
-                    :loading="isBusy(row)"
+                    aria-label="调度状态"
+                    size="small"
+                    :checked="
+                      row.config.executionMethod === 'CRON' &&
+                      row.config.scheduleEnabled === true
+                    "
+                    :loading="isToggling(row, 'scheduleEnabled')"
                     :disabled="
-                      !can('update') ||
-                      !editable(row) ||
-                      row.config.executionMethod !== 'CRON'
+                      !!pendingToggle || !canToggle(row, 'scheduleEnabled')
                     "
                     @change="
                       (value) => toggle(row, 'scheduleEnabled', Boolean(value))
