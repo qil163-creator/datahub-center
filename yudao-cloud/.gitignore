@@ -62,6 +62,7 @@ application-my.yaml
 !/docs/
 /docs/*
 !/docs/audit/
+!/docs/deployment/
 /script/
 /sql/
 /tools/

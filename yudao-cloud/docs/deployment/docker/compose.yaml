@@ -1,0 +1,173 @@
+name: datahub-platform
+
+x-common-config: &common-config /etc/datahub/config:/etc/datahub/config:ro
+x-app: &app
+  restart: unless-stopped
+  init: true
+  user: "10001:10001"
+  env_file: /etc/datahub/platform.env
+  environment:
+    TZ: Asia/Shanghai
+    SPRING_PROFILES_ACTIVE: prod
+    JAVA_TOOL_OPTIONS: >-
+      -Xms128m -Xmx768m -Duser.home=/var/lib/datahub
+      -Djavax.net.ssl.trustStore=/etc/datahub/config/platform-trust.p12
+      -Djavax.net.ssl.trustStorePassword=changeit
+  stop_grace_period: 90s
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: local
+    options: {max-size: "20m", max-file: "5"}
+
+services:
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: datahub
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?configure compose.env}
+    volumes: [pg-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U postgres -d datahub"]
+      interval: 5s
+      timeout: 3s
+      retries: 45
+
+  redis:
+    image: redis:7.4-bookworm
+    restart: unless-stopped
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    volumes:
+      - redis-data:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+
+  nacos:
+    image: nacos/nacos-server:v3.1.1
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: hostname
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_IDENTITY_KEY: ${NACOS_IDENTITY_KEY:?configure compose.env}
+      NACOS_AUTH_IDENTITY_VALUE: ${NACOS_IDENTITY_VALUE:?configure compose.env}
+      NACOS_AUTH_TOKEN: ${NACOS_AUTH_TOKEN:?configure compose.env}
+    ports:
+      - "127.0.0.1:18848:8848"
+      - "127.0.0.1:18880:8080"
+    volumes:
+      - nacos-data:/home/nacos/data
+      - nacos-logs:/home/nacos/logs
+
+  system:
+    <<: *app
+    image: datahub/system:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/system:/etc/datahub/services/system:ro
+      - /var/lib/datahub/system:/var/lib/datahub
+    networks:
+      default:
+        ipv4_address: 172.30.75.11
+
+  infra:
+    <<: *app
+    image: datahub/infra:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/infra:/etc/datahub/services/infra:ro
+      - /var/lib/datahub/infra:/var/lib/datahub
+    networks:
+      default:
+        ipv4_address: 172.30.75.12
+
+  bpm:
+    <<: *app
+    image: datahub/bpm:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/bpm:/etc/datahub/services/bpm:ro
+      - /var/lib/datahub/bpm:/var/lib/datahub
+
+  dataforge:
+    <<: *app
+    image: datahub/dataforge:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/dataforge:/etc/datahub/services/dataforge:ro
+      - /var/lib/datahub/dataforge:/var/lib/datahub
+    networks:
+      default:
+        ipv4_address: 172.30.75.14
+
+  modeling:
+    <<: *app
+    image: datahub/modeling:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/modeling:/etc/datahub/services/modeling:ro
+      - /var/lib/datahub/modeling:/var/lib/datahub
+    networks:
+      default:
+        ipv4_address: 172.30.75.15
+
+  governance:
+    <<: *app
+    image: datahub/governance:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/governance:/etc/datahub/services/governance:ro
+      - /var/lib/datahub/governance:/var/lib/datahub
+    networks:
+      default:
+        ipv4_address: 172.30.75.16
+
+  supply:
+    <<: *app
+    image: datahub/supply:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/supply:/etc/datahub/services/supply:ro
+      - /var/lib/datahub/supply:/var/lib/datahub
+    networks:
+      default:
+        ipv4_address: 172.30.75.17
+
+  asset:
+    <<: *app
+    image: datahub/asset:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/asset:/etc/datahub/services/asset:ro
+      - /var/lib/datahub/asset:/var/lib/datahub
+    networks:
+      default:
+        ipv4_address: 172.30.75.18
+
+  gateway:
+    <<: *app
+    image: datahub/gateway:${RELEASE_TAG:?configure compose.env}
+    volumes:
+      - *common-config
+      - /etc/datahub/services/gateway:/etc/datahub/services/gateway:ro
+      - /var/lib/datahub/gateway:/var/lib/datahub
+
+  web:
+    image: datahub/web:${RELEASE_TAG:?configure compose.env}
+    restart: unless-stopped
+    depends_on: [gateway]
+    ports:
+      - "443:443"
+    volumes:
+      - /etc/datahub/https:/etc/datahub/https:ro
+    logging: {driver: local}
+
+networks:
+  default:
+    name: datahub
+    external: true
+
+volumes:
+  pg-data:
+  redis-data:
+  nacos-data:
+  nacos-logs:

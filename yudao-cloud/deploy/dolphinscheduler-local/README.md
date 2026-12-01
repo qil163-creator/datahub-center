@@ -72,6 +72,26 @@ PostgreSQL、MySQL 和 MariaDB 可手动向已有 Doris Duplicate Key 普通表�
 
    MySQL 周期目标需要 InnoDB 基表及唯一的完整非空匹配主键。原生写入器要复核 InnoDB 表身份，MySQL 8 的目标账号还需能够读取 `information_schema.INNODB_TABLES`，使用 `PROCESS` 权限。生产权限按目标环境的原生校验要求确定。
 
+### 生产部署和 DS 界面配置（3.4.2）
+
+DS 的「资源中心 → 文件管理」用于上传任务资源。自定义任务插件由服务进程从插件目录加载。以下步骤适用于从数据中台创建整库同步、由 DS 调度的部署方式。
+
+1. **分发插件与执行程序。** 按上方步骤构建两个制品。把同一份 `datahub-task-dbswitch-3.4.2.jar` 部署到每个 API、Master 和候选 DB Switch Worker 的 `$DOLPHINSCHEDULER_HOME/plugins/task-plugins/`。在每台候选 Worker 按下表准备文件。容器部署时将它们写入版本化镜像或持久化挂载，单独挂载插件文件，保留发行包自带的其他插件。等受影响 Worker 上的任务结束后，按部署拓扑滚动重启相关服务，确认 Worker 重新上线。独立版只需重启其单一实例。若生产 DS 使用其他版本，按该版本的任务 SPI 重新构建并验收。
+
+   | Worker 路径 | 部署内容 |
+   | --- | --- |
+   | `/opt/datahub/dbswitch/bin/run` | 本目录的 `dbswitch-run.sh`，赋予执行租户执行权限 |
+   | `/opt/datahub/dbswitch/lib/runner.jar` | Maven 产出的 `*-worker.jar` |
+   | `/opt/java25` | 与生产 Worker 架构匹配的 Java 25，供 Runner 使用 |
+   | `/opt/datahub/dbswitch/conf/connections.json` | 按生产 DataHub 数据库 ID 绑定源和目标。通过密钥文件只读挂载，确保任务租户可读 |
+
+2. **在 DS 配 Worker 分组。** 用管理员账号进入「安全中心 → Worker 分组管理 → 创建 Worker 分组」，名称填 `datahub-dbswitch`，从在线 Worker 地址列表选择已完成上一步的机器，点击「确定」。
+3. **在 DS 配执行环境。** 进入「安全中心 → 环境管理 → 创建环境」，名称填 `datahub-dbswitch-java25`，Worker 分组选择 `datahub-dbswitch`，在环境配置中填写 `export DBSWITCH_JAVA_HOME=/opt/java25` 并保存。在「安全中心 → 租户管理」确认该项目使用的执行租户可用。通过已认证的 DS 接口 `GET /dolphinscheduler/environment/query-environment-list`，按环境名称取得生产环境的 `code`。[DS 3.4.2 安全中心指南](https://github.com/apache/dolphinscheduler/blob/3.4.2/docs/docs/zh/guide/security/security.md#L110-L151)
+4. **将生产分组和连接登记到 DataForge。** 确认平台连接的是生产 DS 项目，调度账号有该项目的发布和运行权限。在 `dataforge.integration` 下，将分组追加到 `worker-groups` 和 `db-switch-plugin-worker-groups`，将本次绑定的源、目标 DataHub 数据库 ID 加入 `db-switch-database-ids`，并将 `engine-environment-codes[DBSWITCH]` 设为上一步查到的 `code`。按生产配置发布方式使其生效。
+5. **跑一笔验收任务。** 在数据中台「整库同步」新建任务，选择「DB Switch」、已绑定的源和目标、专用 Worker 分组，发布并手动执行一次。首次验收使用行数已知的源表和已建好的空目标表。在 DS「项目管理 → 对应项目 → 工作流 → 工作流实例」打开本次实例，查看每个 `DBSWITCH` 节点的状态和日志。核对执行 Worker 属于所选分组、工作流与节点均为 `SUCCESS`、读取及确认写入行数与目标表实查一致。
+
+**要在 DS 画布直接拖入 DB Switch**，还需定制标准「工作流定义」编辑器。将 `DBSWITCH` 登记到 API 的数据集成任务分类，在 UI 注册节点图标、参数表单及 `taskParams.job` 的保存与回显，随后发布配套的 API 与 UI。验收时在空白工作流中拖入节点、填写参数、保存、重开并执行。仅通过数据中台建任务时，完成上面五步即可。[任务分类](https://github.com/apache/dolphinscheduler/blob/3.4.2/dolphinscheduler-api/src/main/resources/task-type-config.yaml#L46-L49) · [画布菜单](https://github.com/apache/dolphinscheduler/blob/3.4.2/dolphinscheduler-ui/src/views/projects/workflow/components/dag/dag-sidebar.tsx#L44-L65) · [节点参数转换](https://github.com/apache/dolphinscheduler/blob/3.4.2/dolphinscheduler-ui/src/views/projects/task/components/node/format-data.ts)
+
 ## 整库同步的 SeaTunnel 执行环境
 
 每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管 JDBC 批任务。Worker 安装、连接绑定和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。

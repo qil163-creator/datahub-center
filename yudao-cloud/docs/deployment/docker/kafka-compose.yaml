@@ -1,0 +1,30 @@
+name: datahub-kafka
+x-image: &image apache/kafka:3.9.1@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed
+x-volumes: &volumes
+  - ./broker:/run/datahub-kafka:ro
+  - ./state:/data
+services:
+  kafka-format:
+    image: *image
+    profiles: [init]
+    user: "1000:1000"
+    network_mode: none
+    entrypoint: [/opt/kafka/bin/kafka-storage.sh]
+    command: [format, -t, "${KAFKA_CLUSTER_ID:?missing cluster ID}", -c, /run/datahub-kafka/server.properties]
+    volumes: *volumes
+  kafka:
+    image: *image
+    user: "1000:1000"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
+    entrypoint: [/opt/kafka/bin/kafka-server-start.sh]
+    command: [/run/datahub-kafka/server.properties]
+    environment:
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx1g
+    volumes: *volumes
+    logging: {driver: local}
+networks:
+  default:
+    name: ${DATAHUB_NETWORK:-datahub}
+    external: true

@@ -1,0 +1,91 @@
+name: datahub-ds
+x-runtime: &runtime
+  image: datahub/ds-dbswitch:3.4.2
+  restart: unless-stopped
+  networks: [ds, datahub]
+  environment: &base
+    TZ: Asia/Shanghai
+    DATABASE: postgresql
+    SPRING_PROFILES_ACTIVE: postgresql
+    REGISTRY_TYPE: zookeeper
+    REGISTRY_ZOOKEEPER_CONNECT_STRING: ds-zookeeper:2181
+    JAVA_OPTS: -Xms256m -Xmx1g
+  depends_on:
+    ds-zookeeper:
+      condition: service_healthy
+  volumes:
+    - ds-logs:/opt/dolphinscheduler/logs
+    - ds-resources:/tmp/dolphinscheduler
+x-meta-env: &meta
+  <<: *base
+  SPRING_DATASOURCE_URL: jdbc:postgresql://ds-meta:5432/dolphinscheduler
+  SPRING_DATASOURCE_USERNAME: dsmeta
+  SPRING_DATASOURCE_PASSWORD: ${DS_META_PASSWORD:?请先生成 .env}
+services:
+  ds-meta:
+    image: postgres:16
+    restart: unless-stopped
+    networks: [ds]
+    environment:
+      POSTGRES_PASSWORD: ${DS_PG_ADMIN_PASSWORD:?请先生成 .env}
+      DS_META_PASSWORD: ${DS_META_PASSWORD:?请先生成 .env}
+    volumes:
+      - ds-db:/var/lib/postgresql/data
+      - ./init-meta.sh:/docker-entrypoint-initdb.d/10-ds-meta.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U postgres -d postgres']
+      interval: 5s
+      timeout: 4s
+      retries: 40
+  ds-zookeeper:
+    image: zookeeper:3.9.3
+    restart: unless-stopped
+    networks: [ds]
+    volumes:
+      - ds-zk-data:/data
+      - ds-zk-log:/datalog
+    healthcheck:
+      test: [CMD, bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/2181']
+      interval: 5s
+      timeout: 4s
+      retries: 40
+  ds-schema:
+    image: datahub/ds-dbswitch:3.4.2
+    networks: [ds]
+    profiles: [init]
+    environment: *meta
+    command: [/bin/bash, /opt/dolphinscheduler/tools/bin/upgrade-schema.sh]
+    depends_on:
+      ds-meta:
+        condition: service_healthy
+  ds-api:
+    <<: *runtime
+    environment: *meta
+    command: [/bin/bash, /opt/dolphinscheduler/api-server/bin/start.sh]
+    ports: ['127.0.0.1:12345:12345']
+  ds-master:
+    <<: *runtime
+    environment: *meta
+    command: [/bin/bash, /opt/dolphinscheduler/master-server/bin/start.sh]
+  ds-alert:
+    <<: *runtime
+    environment: *meta
+    command: [/bin/bash, /opt/dolphinscheduler/alert-server/bin/start.sh]
+  ds-worker:
+    <<: *runtime
+    command: [/bin/bash, /opt/dolphinscheduler/worker-server/bin/start.sh]
+    volumes:
+      - ds-logs:/opt/dolphinscheduler/logs
+      - ds-resources:/tmp/dolphinscheduler
+      - ./worker-conf:/opt/datahub/dbswitch/conf:ro
+networks:
+  ds: {}
+  datahub:
+    external: true
+    name: datahub
+volumes:
+  ds-db: {}
+  ds-zk-data: {}
+  ds-zk-log: {}
+  ds-logs: {}
+  ds-resources: {}

@@ -7,6 +7,15 @@
 默认分支：`master-jdk25`  
 远程仓库：<https://gitee.com/code-sculptor/yudao-cloud>
 
+## 数据中台部署手册
+
+| 部署方式 | 从这里开始 | 数仓与调度 |
+| --- | --- | --- |
+| Ubuntu 24.04 原生服务 | [Linux 逐步安装与验收](docs/deployment/linux.md) | [Doris 原生部署](docs/deployment/doris.md) · [Kafka 原生部署](docs/deployment/kafka.md) · [DS、Worker、DB Switch 与 DataX](docs/deployment/dolphinscheduler.md) |
+| Linux 上运行 Docker Compose | [Docker 逐步安装与验收](docs/deployment/docker.md) | [Doris 容器部署](docs/deployment/doris-docker.md) · [Kafka 容器部署](docs/deployment/kafka-docker.md) · [DS、Worker、DB Switch 与 DataX](docs/deployment/dolphinscheduler.md) |
+
+上述手册覆盖当前的九个服务、生产配置及空库基线。`datahub-center.sql` 用于全新平台 PostgreSQL 库，Doris 承载业务数仓。服务间证书、首次登录、后台作业及整库同步状态查询见[平台配置与验收](docs/deployment/platform-config.md)。
+
 ## 技术栈
 
 | 项 | 说明 |
@@ -153,7 +162,7 @@ Flink / Spark 任务通过 DolphinScheduler 原生插件提交。匹配版本的
 yudao-cloud
 ├── script                       # docker-compose、IDEA HTTP Client 环境
 ├── sql
-│   └── postgresql               # ruoyi-vue-pro.sql（系统库）、quartz.sql、datahub.sql（dh_ 业务表）
+│   └── postgresql               # datahub-center.sql（全新平台库），migrations/（已有平台库增量）
 ├── yudao-dependencies
 ├── yudao-framework              # 含 dbswitch、etl、seatunnel、dolphinscheduler、quality 等能力组件
 ├── yudao-gateway
@@ -176,8 +185,9 @@ yudao-cloud
 - Maven 3.8+
 - Nacos
 - Redis
-- PostgreSQL（或项目指定的国产库）
-- 可选：XXL-Job（定时同步 / 周期任务）、DolphinScheduler（SQL 开发任务执行）、SeaTunnel Zeta（实时同步）
+- PostgreSQL（平台元数据库）、Apache Doris（业务数仓）、Kafka（消息接入）
+- 整库同步需要 DolphinScheduler、执行 Worker 和相应引擎。项目的部署手册包括 DB Switch 与 DataX 两条路径
+- XXL-Job 驱动业务后台作业。使用实时同步等能力时另按任务配置 SeaTunnel Zeta 或对应运行环境
 - 前端单独仓库所需的 Node.js
 
 ## Maven 构建
@@ -196,11 +206,11 @@ IDEA 的 Maven 设置中勾选 **Use settings from .mvn/maven.config**，将 **U
 
 ## 本地启动
 
-1. 导入 `sql/postgresql` 下的 `ruoyi-vue-pro.sql`（系统库）、`quartz.sql`，以及中台业务脚本 `datahub.sql`。
+1. 全新平台 PostgreSQL 数据库只导入一次 `sql/postgresql/datahub-center.sql`。已有库按已部署版本顺序应用 `sql/postgresql/migrations/` 中待执行的编号迁移。
 2. 启动 Nacos、Redis、数据库；用到 SQL 开发、实时同步时再起 DolphinScheduler、SeaTunnel。
 3. 配置各服务的 `application-local.yaml` 或 Nacos 配置（DolphinScheduler、SeaTunnel 地址在 dataforge 配置中），不要把密码提交进 Git。
 4. 建议启动顺序：gateway → system-server → infra-server → 其余业务服务。
-5. `gateway` 与 `bpm-server` 当前端口都是 48083，需要同时启动时先改开其中一个。
+5. 默认网关端口是 48083，BPM 端口是 48183。
 
 参考端口（以各模块 `application.yaml` 为准）：
 
@@ -209,7 +219,7 @@ IDEA 的 Maven 设置中勾选 **Use settings from .mvn/maven.config**，将 **U
 | gateway | 48083 |
 | system-server | 48081 |
 | infra-server | 49082 |
-| bpm-server | 48083（与网关冲突，同时启动需改开） |
+| bpm-server | 48183 |
 | report-server | 48084 |
 | ai-server | 48090 |
 | dataforge-server | 50024 |

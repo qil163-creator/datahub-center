@@ -1,0 +1,46 @@
+name: datahub-warehouse
+x-doris: &doris
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 120s
+  ulimits:
+    nofile: {soft: 655350, hard: 655350}
+  logging: {driver: local}
+
+services:
+  doris-fe:
+    <<: *doris
+    image: apache/doris:fe-4.0.8@sha256:390413325a93d9121768bda153ccaa3c7a8da4aa0fd2a466406cddc14a6399b2
+    entrypoint: [bash, /usr/local/bin/datahub-doris.sh, fe]
+    mem_limit: 8g
+    networks:
+      default:
+        ipv4_address: ${DORIS_FE_IP:?configure .env}
+    volumes:
+      - ./fe.conf:/opt/apache-doris/fe/conf/fe.conf:ro
+      - ./doris-start.sh:/usr/local/bin/datahub-doris.sh:ro
+      - fe-meta:/opt/apache-doris/fe/doris-meta
+      - fe-logs:/opt/apache-doris/fe/log
+
+  doris-be:
+    <<: *doris
+    image: apache/doris:be-4.0.8@sha256:d911ae3826491598be4e383cba83011a266091b8fdc6c34c036280220cc4fea9
+    entrypoint: [bash, /usr/local/bin/datahub-doris.sh, be]
+    mem_limit: 16g
+    networks:
+      default:
+        ipv4_address: ${DORIS_BE_IP:?configure .env}
+    volumes:
+      - ./be.conf:/opt/apache-doris/be/conf/be.conf:ro
+      - ./doris-start.sh:/usr/local/bin/datahub-doris.sh:ro
+      - be-storage:/opt/apache-doris/be/storage
+      - be-logs:/opt/apache-doris/be/log
+
+networks:
+  default: {external: true, name: datahub}
+
+volumes:
+  fe-meta:
+  fe-logs:
+  be-storage:
+  be-logs:
