@@ -24,6 +24,13 @@ public interface MetaTagRelMapper extends BaseMapperX<MetaTagRelDO> {
                 .eq(MetaTagRelDO::getObjectId, objectId));
     }
 
+    /** 对象退役时释放活动绑定，逻辑删除保留原关联记录。 */
+    default int retireBindings(Integer objectType, Long objectId) {
+        return delete(new LambdaQueryWrapperX<MetaTagRelDO>()
+                .eq(MetaTagRelDO::getObjectType, objectType)
+                .eq(MetaTagRelDO::getObjectId, objectId));
+    }
+
     /**
      * 按标签编号查询元数据标签关联数量。
      */

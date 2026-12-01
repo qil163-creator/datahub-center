@@ -2,6 +2,10 @@ package cn.iocoder.yudao.module.governance.service.metadata;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnConstraints;
+import cn.iocoder.yudao.framework.dbswitch.core.model.TableDescription;
+import cn.iocoder.yudao.framework.dbswitch.core.service.impl.MetaDataByDataSourceServiceImpl;
 import cn.iocoder.yudao.framework.mybatis.core.handler.DefaultDBFieldHandler;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaColumnUpdateBizReqVO;
@@ -11,6 +15,8 @@ import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.Me
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.tag.MetaTagBindReqVO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaColumnDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaTableDO;
+import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaCollectTaskDO;
+import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaCollectInstanceDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.standardelement.StandardElementDO;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.standardelement.*;
@@ -19,6 +25,9 @@ import cn.iocoder.yudao.module.governance.service.metadata.core.MetaDiffEngine;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectContext;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectLogger;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectedModel;
+import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectExecutor;
+import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectQueue;
+import cn.iocoder.yudao.module.governance.service.master.MasterDatabaseResolver;
 import cn.iocoder.yudao.module.governance.support.SingleTenantPostgreSqlFixture;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
@@ -77,7 +86,8 @@ class MetadataMaintenancePostgreSqlTest {
         SingleTenantPostgreSqlFixture.copyCurrentTables(control, schema, List.of(
                 "dh_governance_meta_db", "dh_governance_meta_table", "dh_governance_meta_column",
                 "dh_governance_meta_tag", "dh_governance_meta_tag_rel", "dh_governance_meta_change",
-                "dh_governance_meta_table_snapshot",
+                "dh_governance_meta_table_snapshot", "dh_governance_meta_collect_task",
+                "dh_governance_meta_collect_instance", "dh_governance_meta_collect_log",
                 "dh_governance_standard_element",
                 "dh_governance_standard_mapping"));
         var source = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?")
@@ -96,7 +106,8 @@ class MetadataMaintenancePostgreSqlTest {
         GlobalConfigUtils.getGlobalConfig(config).setMetaObjectHandler(new DefaultDBFieldHandler());
         for (Class<?> mapper : List.of(MetaDbMapper.class, MetaTableMapper.class, MetaColumnMapper.class,
                 MetaTagMapper.class, MetaTagRelMapper.class, MetaChangeMapper.class,
-                MetaTableSnapshotMapper.class,
+                MetaTableSnapshotMapper.class, MetaCollectTaskMapper.class,
+                MetaCollectInstanceMapper.class, MetaCollectLogMapper.class,
                 StandardElementMapper.class, StandardMappingMapper.class)) {
             config.addMapper(mapper);
         }
@@ -146,6 +157,55 @@ class MetadataMaintenancePostgreSqlTest {
         if (control != null && schema != null) {
             control.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
         }
+    }
+
+    @Test
+    void sourceConstraintsAreCollectedVersionedAndRemovedAsObserved() {
+        jdbc.execute("CREATE TABLE source_parent(a int, b int, PRIMARY KEY(a,b))");
+        jdbc.execute("""
+                CREATE TABLE source_child(id bigint PRIMARY KEY, a int, b int, code text, label text,
+                    CONSTRAINT fk_parent FOREIGN KEY (a,b) REFERENCES source_parent(a,b), UNIQUE (a,b))
+                """);
+        jdbc.execute("CREATE UNIQUE INDEX source_code ON source_child(code) INCLUDE(label)");
+        jdbc.execute("CREATE UNIQUE INDEX source_label ON source_child(label) WHERE label IS NOT NULL");
+        jdbc.execute("CREATE UNIQUE INDEX source_expression ON source_child(lower(label))");
+        var metadata = new MetaDataByDataSourceServiceImpl(jdbc.getDataSource(), ProductTypeEnum.POSTGRESQL);
+        var description = new TableDescription();
+        description.setTableName("source_child");
+        var ctx = context();
+        var db = session.getMapper(MetaDbMapper.class).selectById(1L);
+        var diff = engine();
+        Runnable collect = () -> {
+            MetaCollectedModel.CollectedTable table = ReflectionTestUtils.invokeMethod(new MetaCollectExecutor(),
+                    "readTable", metadata, schema, description);
+            diff.processTable(ctx, db, table);
+        };
+        collect.run();
+        long tableId = jdbc.queryForObject("SELECT id FROM dh_governance_meta_table WHERE table_name='source_child'", Long.class);
+        var columns = session.getMapper(MetaColumnMapper.class).selectListByTableIdForUpdate(tableId);
+        var flags = new java.util.HashMap<String, ColumnConstraints>();
+        columns.forEach(c -> flags.put(c.getColumnName(), new ColumnConstraints(c.getFkFlag() == 1, c.getUniqueFlag() == 1)));
+        assertEquals(new ColumnConstraints(false, true), flags.get("id"));
+        assertEquals(new ColumnConstraints(true, false), flags.get("a"));
+        assertEquals(new ColumnConstraints(true, false), flags.get("b"));
+        assertEquals(new ColumnConstraints(false, true), flags.get("code"));
+        assertEquals(new ColumnConstraints(false, false), flags.get("label"));
+        jdbc.execute("ALTER TABLE source_child DROP CONSTRAINT fk_parent");
+        jdbc.execute("DROP INDEX source_code");
+        collect.run();
+        collect.run();
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM dh_governance_meta_table_snapshot WHERE table_id=?",
+                Integer.class, tableId));
+        assertEquals(List.of(1, 0), jdbc.queryForList("""
+                SELECT (c->>'unique')::int FROM dh_governance_meta_table_snapshot s,
+                    jsonb_array_elements(s.snapshot->'columns') AS c
+                WHERE table_id=? AND c->>'columnName'='code' ORDER BY s.id
+                """, Integer.class, tableId));
+        assertEquals(List.of(1, 0), jdbc.queryForList("""
+                SELECT (c->>'fk')::int FROM dh_governance_meta_table_snapshot s,
+                    jsonb_array_elements(s.snapshot->'columns') AS c
+                WHERE table_id=? AND c->>'columnName'='a' ORDER BY s.id
+                """, Integer.class, tableId));
     }
 
     @Test
@@ -390,6 +450,7 @@ class MetadataMaintenancePostgreSqlTest {
         wire(engine, "dbMapper", MetaDbMapper.class);
         wire(engine, "snapshotMapper", MetaTableSnapshotMapper.class);
         wire(engine, "changeMapper", MetaChangeMapper.class);
+        wire(engine, "tagRelMapper", MetaTagRelMapper.class);
         ReflectionTestUtils.setField(engine, "env", "test");
         ReflectionTestUtils.setField(engine, "transactionTemplate", new TransactionTemplate(transactionManager));
         ReflectionTestUtils.setField(engine, "mappingCommandService", mappings);
@@ -459,6 +520,7 @@ class MetadataMaintenancePostgreSqlTest {
         var engine = engine();
         var db = session.getMapper(MetaDbMapper.class).selectById(1L);
         engine.processTable(context(), db, collected(false));
+        assertEquals(0L, session.getMapper(MetaTagRelMapper.class).selectCountByTagId(1L));
         assertEquals("REVOKED", session.getMapper(StandardMappingMapper.class).selectById(oldMapping).getMappingStatus());
         engine.processTable(context(), db, collected(true));
         var fresh = session.getMapper(MetaColumnMapper.class).selectByTableIdAndName(10L, "customer_name");
@@ -489,6 +551,27 @@ class MetadataMaintenancePostgreSqlTest {
                 "SELECT snapshot::text FROM dh_governance_meta_table_snapshot WHERE id=?", String.class, frozen));
         assertNotNull(mappings.confirm("METADATA_COLUMN", fresh.getResourceUrn(), 7, fresh.getId(),
                 "MANUAL", "新身份人工重新落标", fresh.getColumnName()));
+    }
+
+    @Test
+    void retiringDatabaseReleasesBindingsAtAllLevelsAndPreservesHistory() {
+        var request = tagRequest(0, List.of(1L));
+        tags.bindTags(request);
+        request.setObjectType(3);
+        request.setObjectId(100L);
+        tags.bindTags(request);
+        request.setObjectType(1);
+        request.setObjectId(1L);
+        tags.bindTags(request);
+        assertThrows(ServiceException.class, () -> tags.deleteTag(1L));
+        jdbc.update("UPDATE dh_governance_meta_db SET object_status=2 WHERE id=1");
+        objects.confirmDeleteDb(1L);
+        assertEquals(0L, session.getMapper(MetaTagRelMapper.class).selectCountByTagId(1L));
+        tags.deleteTag(1L);
+        assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM dh_governance_meta_tag_rel "
+                + "WHERE tag_id=1 AND deleted=1", Integer.class));
+        assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM dh_governance_meta_change "
+                + "WHERE property='TAGS'", Integer.class));
     }
 
     @Test
@@ -799,11 +882,89 @@ class MetadataMaintenancePostgreSqlTest {
         assertEquals(table.getStructVersion(), tables.selectById(10L).getStructVersion());
     }
 
+    @Test void expiredWorkerRescansSameStructureWithoutLosingChangesOrLeavingAnError() {
+        String sourceSchema = schema + "_source";
+        control.execute("CREATE SCHEMA " + sourceSchema);
+        try {
+            control.execute("CREATE TABLE " + sourceSchema + ".customer(customer_name varchar(20), new_field int)");
+            control.execute("CREATE TABLE " + sourceSchema + ".arrivals(id bigint)");
+            jdbc.update("UPDATE dh_governance_meta_db SET db_name=?, schema_name=? WHERE id=1", sourceSchema, sourceSchema);
+            jdbc.update("INSERT INTO dh_governance_meta_column(id,resource_urn,table_id,db_id,datasource_id,column_name)"
+                    + " VALUES (101,'urn:test:removed-field',10,1,1,'old_field')");
+            jdbc.update("INSERT INTO dh_governance_meta_table(id,resource_urn,db_id,datasource_id,table_name)"
+                    + " VALUES (11,'urn:test:removed-table',1,1,'obsolete')");
+            // 首次尝试完成逐表事务并写入最后的游标时令租约失效，从最终结算之前的真实提交点恢复。
+            jdbc.execute("""
+                    CREATE FUNCTION lose_worker() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                      IF NEW.attempt_count = 1 AND NEW.collect_cursor->>'currentDb' IS NULL
+                            AND jsonb_array_length(NEW.collect_cursor->'finishedDbs') > 0 THEN
+                        NEW.lease_until := CURRENT_TIMESTAMP - interval '1 minute';
+                      END IF;
+                      RETURN NEW;
+                    END $$""");
+            jdbc.execute("CREATE TRIGGER lose_worker BEFORE UPDATE OF collect_cursor ON dh_governance_meta_collect_instance"
+                    + " FOR EACH ROW EXECUTE FUNCTION lose_worker()");
+            var task = MetaCollectTaskDO.builder().name("租约恢复采集").datasourceId(1L).scopeType(2)
+                    .scopeConfig(JsonUtils.toJsonString(List.of(java.util.Map.of("db", sourceSchema, "tables", List.of()))))
+                    .collectType(1).executeStrategy("SERIAL_WAIT").enabled(1).scheduleEnabled(0).build();
+            var tasks = session.getMapper(MetaCollectTaskMapper.class);
+            tasks.insert(task);
+            var queue = new MetaCollectQueue();
+            var tx = new TransactionTemplate(transactionManager);
+            wire(queue, "tasks", MetaCollectTaskMapper.class); wire(queue, "instances", MetaCollectInstanceMapper.class);
+            wire(queue, "logs", MetaCollectLogMapper.class); ReflectionTestUtils.setField(queue, "transactions", tx);
+            var worker = new MetaCollectExecutor();
+            wire(worker, "instanceMapper", MetaCollectInstanceMapper.class); wire(worker, "taskMapper", MetaCollectTaskMapper.class);
+            wire(worker, "logMapper", MetaCollectLogMapper.class); ReflectionTestUtils.setField(worker, "queue", queue);
+            ReflectionTestUtils.setField(worker, "transactionTemplate", tx); ReflectionTestUtils.setField(worker, "diffEngine", engine());
+            var permissions = mock(cn.iocoder.yudao.module.system.api.permission.PermissionApi.class);
+            when(permissions.hasAnyPermissions(eq(9L), any(String.class))).thenReturn(cn.iocoder.yudao.framework.common.pojo.CommonResult.success(true));
+            ReflectionTestUtils.setField(worker, "permissions", permissions);
+            var resolver = mock(MasterDatabaseResolver.class);
+            var connection = new MasterDatabaseResolver.ConnectionInfo(); connection.setProductType(ProductTypeEnum.POSTGRESQL);
+            when(resolver.resolve(eq(1L), any())).thenReturn(connection);
+            when(resolver.createDataSource(connection)).thenAnswer(call -> {
+                var pool = new com.zaxxer.hikari.HikariDataSource();
+                pool.setDataSource(control.getDataSource());
+                return pool;
+            });
+            ReflectionTestUtils.setField(worker, "databaseResolver", resolver);
+
+            var instances = session.getMapper(MetaCollectInstanceMapper.class);
+            var id = queue.enqueue(task.getId(), MetaCollectInstanceDO.TRIGGER_MANUAL, 9L).getId();
+            var first = queue.claim();
+            ReflectionTestUtils.invokeMethod(worker, "execute", task.getId(), first.getTriggerType(), first, first.getExecutionToken());
+            assertEquals(MetaCollectInstanceDO.STATUS_RUNNING, instances.selectById(id).getStatus());
+            assertEquals(1, instances.selectStructureStatistics(id).getTableDelete());
+            queue.recoverExpired();
+            var second = queue.claim();
+            assertEquals(id, second.getId()); assertNotEquals(first.getExecutionToken(), second.getExecutionToken());
+            var oldLog = mock(MetaCollectLogger.class);
+            ReflectionTestUtils.invokeMethod(worker, "finishFail", first, "WRITE", "PARSE", oldLog, new RuntimeException());
+            assertNull(tasks.selectById(task.getId()).getLastRunTime()); verifyNoInteractions(oldLog);
+            ReflectionTestUtils.invokeMethod(worker, "execute", task.getId(), second.getTriggerType(), second, second.getExecutionToken());
+            var result = instances.selectById(id);
+            assertEquals(MetaCollectInstanceDO.STATUS_SUCCESS, result.getStatus());
+            assertEquals(2, result.getAttemptCount());
+            assertNull(result.getErrorType()); assertNull(result.getRemark()); assertNull(result.getFailDetail());
+            assertEquals(List.of(1, 1, 1, 2, 1, 1), List.of(result.getTableAdd(), result.getTableUpdate(), result.getTableDelete(),
+                    result.getColumnAdd(), result.getColumnUpdate(), result.getColumnDelete()));
+            assertEquals(java.util.Map.of("tableAdd", 1, "tableUpdate", 1, "tableDelete", 1, "columnAdd", 2,
+                    "columnUpdate", 1, "columnDelete", 1, "failCount", 0), JsonUtils.parseObject(result.getReport(), java.util.Map.class));
+            assertTrue(session.getMapper(MetaCollectLogMapper.class).selectListByInstanceId(id).stream()
+                    .anyMatch(log -> log.getContent().contains("WORKER_LOST")));
+        } finally {
+            control.execute("DROP SCHEMA " + sourceSchema + " CASCADE");
+        }
+    }
+
     private MetaDiffEngine engine() {
         var engine = new MetaDiffEngine();
         wire(engine, "tableMapper", MetaTableMapper.class); wire(engine, "dbMapper", MetaDbMapper.class);
         wire(engine, "columnMapper", MetaColumnMapper.class); wire(engine, "snapshotMapper", MetaTableSnapshotMapper.class);
         wire(engine, "changeMapper", MetaChangeMapper.class);
+        wire(engine, "tagRelMapper", MetaTagRelMapper.class);
         ReflectionTestUtils.setField(engine, "env", "test");
         ReflectionTestUtils.setField(engine, "transactionTemplate", new TransactionTemplate(transactionManager));
         ReflectionTestUtils.setField(engine, "mappingCommandService", mappings);

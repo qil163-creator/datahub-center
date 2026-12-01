@@ -98,9 +98,16 @@ public final class MetaSnapshotViews {
         target.setNullableFlag(integer(source.get("nullable")));
         target.setDefaultValue(string(source.get("defaultValue")));
         target.setPkFlag(integer(source.get("pk")));
+        applyColumnConstraints(target, source);
         target.setAutoIncrementFlag(integer(source.get("autoIncrement")));
         target.setRevision(null);
         target.setReadOnly(true);
+    }
+
+    /** 只从选定物理版本投影采集证据。旧快照缺失键时返回未知。 */
+    public static void applyColumnConstraints(MetaColumnRespVO target, Map<String, Object> source) {
+        target.setFkFlag(integer(source.get("fk")));
+        target.setUniqueFlag(integer(source.get("unique")));
     }
 
     /**

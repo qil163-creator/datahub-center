@@ -30,15 +30,16 @@ public interface MetaCollectTaskMapper extends BaseMapperX<MetaCollectTaskDO> {
      * 查询元数据采集任务分页。
      */
     default PageResult<MetaCollectTaskDO> selectPage(MetaCollectTaskPageReqVO reqVO) {
-        return selectPage(reqVO, new LambdaQueryWrapperX<MetaCollectTaskDO>()
+        var query = new LambdaQueryWrapperX<MetaCollectTaskDO>()
                 .likeIfPresent(MetaCollectTaskDO::getName, reqVO.getName())
                 .eqIfPresent(MetaCollectTaskDO::getCollectType, reqVO.getCollectType())
                 .eqIfPresent(MetaCollectTaskDO::getScheduleEnabled, reqVO.getScheduleEnabled())
                 .eqIfPresent(MetaCollectTaskDO::getDatasourceId, reqVO.getDatasourceId())
                 .eqIfPresent(MetaCollectTaskDO::getSourceSystemId, reqVO.getSourceSystemId())
                 .eqIfPresent(MetaCollectTaskDO::getEnabled, reqVO.getEnabled())
-                .betweenIfPresent(MetaCollectTaskDO::getCreateTime, reqVO.getCreateTime())
-                .orderByDesc(MetaCollectTaskDO::getId));
+                .orderByDesc(MetaCollectTaskDO::getId);
+        MetaCollectCreateTimeFilter.apply(query, MetaCollectTaskDO::getCreateTime, reqVO.getCreateTime(), reqVO.getCreateTimeByDay());
+        return selectPage(reqVO, query);
     }
 
     /**

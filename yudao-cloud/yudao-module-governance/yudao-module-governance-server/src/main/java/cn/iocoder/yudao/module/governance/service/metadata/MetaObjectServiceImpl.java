@@ -713,7 +713,7 @@ public class MetaObjectServiceImpl implements MetaObjectService {
     public PageResult<MetaTableRespVO> getFinalizedTablePage(MetaTablePageReqVO request) {
         request.setFinalized(true);
         PageResult<MetaTableDO> page = tableMapper.selectPage(request);
-        List<MetaTableRespVO> rows = page.getList().stream().map(table -> readFrozen(table).getTable()).toList();
+        List<MetaTableRespVO> rows = page.getList().stream().map(table -> readFrozen(table, false).getTable()).toList();
         return new PageResult<>(rows, page.getTotal());
     }
 
@@ -722,13 +722,13 @@ public class MetaObjectServiceImpl implements MetaObjectService {
      */
     @Override
     public MetaFinalizedDetailRespVO getFinalizedTableDetail(Long tableId) {
-        return readFrozen(validateTableExists(tableId));
+        return readFrozen(validateTableExists(tableId), true);
     }
 
     /**
      * 读取已定版元数据的冻结快照，避免混入后续工作副本内容。
      */
-    private MetaFinalizedDetailRespVO readFrozen(MetaTableDO table) {
+    private MetaFinalizedDetailRespVO readFrozen(MetaTableDO table, boolean includeColumns) {
         if (table.getPublishedSnapshotId() == null || StrUtil.isBlank(table.getFinalizedSnapshot())) {
             throw exception(META_TABLE_NOT_FINALIZED);
         }
@@ -742,10 +742,35 @@ public class MetaObjectServiceImpl implements MetaObjectService {
                 || !Objects.equals(frozen.getTable().getId(), table.getId())) {
             throw exception(META_SNAPSHOT_INVALID);
         }
+        if (includeColumns && Objects.equals(frozen.getTable().getOrigin() == null
+                ? table.getOrigin() : frozen.getTable().getOrigin(), MetaDbDO.ORIGIN_COLLECT)) {
+            restoreFrozenConstraints(frozen);
+        }
         // 状态元信息取最新值，以便撤销/CAS；冻结业务和技术内容绝不从当前态补值。
         fillState(frozen.getTable(), table);
         frozen.getTable().setReadOnly(true);
         return frozen;
+    }
+
+    /** 旧采集定版可能复制了工作副本中预设的约束标志，按定版自带的物理快照恢复展示。 */
+    private void restoreFrozenConstraints(MetaFinalizedDetailRespVO frozen) {
+        Map<Long, Map<String, Object>> structure = new HashMap<>();
+        var snapshot = frozen.getSnapshot();
+        if (snapshot != null && StrUtil.isNotBlank(snapshot.getSnapshot())) {
+            var body = MetaSnapshotViews.body(MetaTableSnapshotDO.builder().snapshot(snapshot.getSnapshot()).build());
+            if ("qdata".equals(body.get("source"))) {
+                return;
+            }
+            for (var node : MetaSnapshotViews.columns(body)) {
+                Long id = MetaSnapshotViews.number(node.get("id"));
+                if (id != null) {
+                    structure.put(id, node);
+                }
+            }
+        }
+        for (var column : frozen.getColumns()) {
+            MetaSnapshotViews.applyColumnConstraints(column, structure.getOrDefault(column.getId(), Map.of()));
+        }
     }
 
     /**
@@ -861,6 +886,7 @@ public class MetaObjectServiceImpl implements MetaObjectService {
         update.setId(db.getId());
         update.setObjectStatus(MetaDbDO.OBJECT_STATUS_DELETED);
         dbMapper.updateById(update);
+        tagRelMapper.retireBindings(MetaChangeDO.OBJECT_TYPE_DB, db.getId());
         changeMapper.insert(buildStatusChange(MetaChangeDO.OBJECT_TYPE_DB, db.getId(), null, db.getId(),
                 db.getObjectStatus()));
         // 级联：库下未删除的表（源端随库一并消失）
@@ -895,6 +921,7 @@ public class MetaObjectServiceImpl implements MetaObjectService {
         if (updated != 1) {
             throw exception(META_BIZ_CONCURRENT_CHANGED);
         }
+        tagRelMapper.retireBindings(MetaChangeDO.OBJECT_TYPE_TABLE, table.getId());
         for (MetaColumnDO column : columnMapper.selectListByTableIdForUpdate(table.getId())) {
             int retired = columnMapper.update(null, Wrappers.lambdaUpdate(MetaColumnDO.class)
                     .set(MetaColumnDO::getObjectStatus, MetaDbDO.OBJECT_STATUS_DELETED)
@@ -903,6 +930,7 @@ public class MetaObjectServiceImpl implements MetaObjectService {
             if (retired != 1) {
                 throw exception(META_BIZ_CONCURRENT_CHANGED);
             }
+            tagRelMapper.retireBindings(MetaChangeDO.OBJECT_TYPE_COLUMN, column.getId());
             mappingCommandService.revokeForRetiredColumn(column.getId(),
                     "所属元数据已确认删除，撤销原字段身份的落标执行资格");
         }

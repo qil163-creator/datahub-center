@@ -1,11 +1,8 @@
 package cn.iocoder.yudao.module.governance.job.metadata;
 
-import cn.hutool.core.util.StrUtil;
-import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaCollectInstanceDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaCollectTaskDO;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaCollectTaskMapper;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectExecutor;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.xxl.job.core.context.XxlJobHelper;
 import com.xxl.job.core.handler.annotation.XxlJob;
 import jakarta.annotation.Resource;
@@ -14,14 +11,14 @@ import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * 元数据采集定时调度 Job
  *
  * 建议在 XXL-Job 控制台按每分钟执行配置：扫描已上线且调度开启的采集任务，
- * 到达下次执行时间的先推进 next_run_time（CAS 防重复触发），再提交执行；
- * 调度选型见设计文档 3.3：默认 XXL-Job，DolphinScheduler 为预留适配位
+ * 在同一事务内核对并推进计划时间、记录排队或丢弃的实例。扫描完成后统一派发并回报各类结果。
  *
  * @author Li
  */
@@ -41,34 +38,50 @@ public class MetaCollectTaskJob {
     @XxlJob("metaCollectTaskJob")
     public void execute() {
         LocalDateTime now = LocalDateTime.now();
-        collectExecutor.recoverAndDispatch();
+        List<String> failures = new ArrayList<>();
+        try {
+            collectExecutor.recoverAndDispatch();
+        } catch (RuntimeException ex) {
+            failures.add("租约恢复或派发");
+            log.warn("[execute][恢复采集队列失败，继续扫描，异常类型={}]", ex.getClass().getSimpleName());
+        }
         List<MetaCollectTaskDO> dueList = taskMapper.selectDueList(now);
-        int triggered = 0;
+        int queued = 0, discarded = 0, changed = 0;
+        List<Long> failedTasks = new ArrayList<>();
         for (MetaCollectTaskDO task : dueList) {
-            // 推进 next_run_time 与持久入队在同一事务内提交，避免崩溃后漏触发
-            LocalDateTime next = calculateNext(task.getCron(), now);
             try {
-                if (collectExecutor.submitScheduled(task.getId(), task.getNextRunTime(), next)) {
-                    triggered++;
-                } else {
-                    log.info("[execute][采集任务({}) 上一次执行尚未结束，本次跳过]", task.getId());
+                LocalDateTime next = CronExpression.parse(task.getCron()).next(now);
+                if (next == null) {
+                    throw new IllegalArgumentException("表达式没有下一次触发时间");
+                }
+                switch (collectExecutor.submitScheduled(task.getId(), task.getNextRunTime(), next)) {
+                    case ENQUEUED -> queued++;
+                    case DISCARDED -> discarded++;
+                    case SCHEDULE_CHANGED -> changed++;
                 }
             } catch (RuntimeException ex) {
-                log.warn("[execute][采集任务({}) 提交失败，其余任务继续]", task.getId());
+                failedTasks.add(task.getId());
+                log.warn("[execute][采集任务({}) 提交失败，异常类型={}]", task.getId(), ex.getClass().getSimpleName());
             }
         }
-        XxlJobHelper.handleSuccess(String.format("扫描到 %s 个到期采集任务，触发执行 %s 个",
-                dueList.size(), triggered));
-    }
-
-    /**
-     * 计算下一个。
-     */
-    private LocalDateTime calculateNext(String cron, LocalDateTime now) {
-        if (StrUtil.isBlank(cron) || !CronExpression.isValidExpression(cron)) {
-            return null;
+        if (queued > 0) {
+            try {
+                collectExecutor.dispatchQueued();
+            } catch (RuntimeException ex) {
+                failures.add("已入队请求派发");
+                log.warn("[execute][派发采集队列失败，异常类型={}]", ex.getClass().getSimpleName());
+            }
         }
-        return CronExpression.parse(cron).next(now);
+        String summary = String.format("扫描到期 %d 个，已入队 %d 个，策略丢弃 %d 个，调度已变化 %d 个，提交失败 %d 个",
+                dueList.size(), queued, discarded, changed, failedTasks.size());
+        if (!failedTasks.isEmpty()) {
+            failures.add("失败任务 " + failedTasks);
+        }
+        if (failures.isEmpty()) {
+            XxlJobHelper.handleSuccess(summary);
+        } else {
+            XxlJobHelper.handleFail(summary + "。" + String.join("，", failures));
+        }
     }
 
 }

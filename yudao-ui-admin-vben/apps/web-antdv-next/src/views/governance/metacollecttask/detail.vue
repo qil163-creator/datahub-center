@@ -116,12 +116,10 @@ const scopeLabel = computed(() => {
   try {
     const rows = JSON.parse(detail.value.scopeConfig || '[]') as Api.Scope[];
     return rows
-      .map(
-        (item) =>
-          item.db +
-          (item.tables.length > 0
-            ? '：' + item.tables.join('、')
-            : '（全部表）'),
+      .map((item) =>
+        item.tables.length > 0
+          ? `${item.db}：${item.tables.join('、')}`
+          : `${item.db}（全部表）`,
       )
       .join('；');
   } catch {
@@ -176,7 +174,11 @@ watch(
           </DescriptionsItem>
           <DescriptionsItem label="最近执行时间">
             {{ metadataTime(detail?.lastRunTime) }}
-</DescriptionsItem><DescriptionsItem label="下次执行时间">
+          </DescriptionsItem>
+          <DescriptionsItem
+            v-if="detail?.enabled === 1 && detail.scheduleEnabled === 1"
+            label="下次执行时间"
+          >
             {{ metadataTime(detail?.nextRunTime) }}
           </DescriptionsItem>
         </Descriptions>

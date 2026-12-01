@@ -109,6 +109,7 @@ const { Grid, gridApi, load, selected } =
       getMetaCollectInstancePage({
         ...page,
         ...filters,
+        createTimeByDay: true,
         taskId: route.query.taskId || undefined,
       }),
     {
@@ -180,7 +181,7 @@ function showLog(row: Api.CollectInstance) {
 async function download(row: Api.CollectInstance) {
   if (row.id === undefined || downloadIds.value.has(String(row.id))) return;
   const id = row.id;
-  const current = operations.begin();
+  const current = operations.capture();
   downloadIds.value.add(String(id));
   try {
     const blob = await downloadMetaCollectInstanceLog(id);
@@ -190,7 +191,7 @@ async function download(row: Api.CollectInstance) {
         fileName: `meta-collect-instance-${id}.log`,
       });
   } finally {
-    downloadIds.value.delete(String(id));
+    if (current()) downloadIds.value.delete(String(id));
   }
 }
 async function remove() {

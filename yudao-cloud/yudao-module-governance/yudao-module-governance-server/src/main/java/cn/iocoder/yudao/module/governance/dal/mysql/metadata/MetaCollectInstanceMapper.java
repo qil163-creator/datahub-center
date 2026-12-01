@@ -21,6 +21,30 @@ public interface MetaCollectInstanceMapper extends BaseMapperX<MetaCollectInstan
     @org.apache.ibatis.annotations.Select("SELECT 1 FROM pg_advisory_xact_lock(1900002102)")
     Integer lockQueue();
 
+    /** 按实例已提交的版本快照结算表与字段差异，表级待删除事件没有新快照。 */
+    @org.apache.ibatis.annotations.Select("""
+            WITH changes AS (
+                SELECT table_id, version_to, object_type, change_type
+                FROM dh_governance_meta_change WHERE instance_id = #{id} AND deleted = 0
+            ), versions AS (
+                SELECT table_id, version_to, bool_or(object_type = 2 AND change_type = 1) AS added
+                FROM changes
+                WHERE table_id IS NOT NULL AND version_to IS NOT NULL
+                  AND NOT (object_type = 2 AND change_type = 3)
+                GROUP BY table_id, version_to
+            )
+            SELECT count(*) FILTER (WHERE v.added) AS table_add,
+                   count(*) FILTER (WHERE NOT v.added) AS table_update,
+                   (SELECT count(*) FROM changes WHERE object_type = 2 AND change_type = 3) AS table_delete,
+                   coalesce(sum((s.change_summary->>'colAdd')::integer), 0) AS column_add,
+                   coalesce(sum((s.change_summary->>'colUpdate')::integer), 0) AS column_update,
+                   coalesce(sum((s.change_summary->>'colDelete')::integer), 0) AS column_delete
+            FROM versions v JOIN dh_governance_meta_table_snapshot s
+              ON s.table_id = v.table_id AND s.struct_version = v.version_to
+             AND s.instance_id = #{id} AND s.deleted = 0
+            """)
+    MetaCollectInstanceDO selectStructureStatistics(@org.apache.ibatis.annotations.Param("id") Long id);
+
     /**
      * 按指定条件读取并锁定元数据采集实例记录，供事务内一致性校验或修改使用。
      */
@@ -38,7 +62,7 @@ public interface MetaCollectInstanceMapper extends BaseMapperX<MetaCollectInstan
      * 查询元数据采集实例分页。
      */
     default PageResult<MetaCollectInstanceDO> selectPage(MetaCollectInstancePageReqVO reqVO) {
-        return selectPage(reqVO, new LambdaQueryWrapperX<MetaCollectInstanceDO>()
+        var query = new LambdaQueryWrapperX<MetaCollectInstanceDO>()
                 .eqIfPresent(MetaCollectInstanceDO::getTaskId, reqVO.getTaskId())
                 .likeIfPresent(MetaCollectInstanceDO::getTaskName, reqVO.getName())
                 .eqIfPresent(MetaCollectInstanceDO::getDatasourceId, reqVO.getDatasourceId())
@@ -47,8 +71,9 @@ public interface MetaCollectInstanceMapper extends BaseMapperX<MetaCollectInstan
                 .betweenIfPresent(MetaCollectInstanceDO::getStartTime, reqVO.getStartTime())
                 .eqIfPresent(MetaCollectInstanceDO::getStatus, reqVO.getStatus())
                 .eqIfPresent(MetaCollectInstanceDO::getTriggerType, reqVO.getTriggerType())
-                .betweenIfPresent(MetaCollectInstanceDO::getCreateTime, reqVO.getCreateTime())
-                .orderByDesc(MetaCollectInstanceDO::getId));
+                .orderByDesc(MetaCollectInstanceDO::getId);
+        MetaCollectCreateTimeFilter.apply(query, MetaCollectInstanceDO::getCreateTime, reqVO.getCreateTime(), reqVO.getCreateTimeByDay());
+        return selectPage(reqVO, query);
     }
 
     /**

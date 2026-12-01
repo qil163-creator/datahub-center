@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.collect;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -80,5 +82,23 @@ public class MetaCollectTaskSaveReqVO {
     @Schema(description = "备注")
     @Size(max = 256)
     private String remark;
+
+    @JsonIgnore
+    private boolean ownerDeptSpecified;
+
+    @JsonSetter("ownerDeptId")
+    public void setOwnerDeptId(Long ownerDeptId) {
+        this.ownerDeptId = ownerDeptId;
+        this.ownerDeptSpecified = true;
+    }
+
+    @JsonIgnore
+    private boolean remarkSpecified;
+
+    @JsonSetter("remark")
+    public void setRemark(String remark) {
+        this.remark = remark;
+        this.remarkSpecified = true;
+    }
 
 }

@@ -271,6 +271,24 @@ describe('元数据详情统一项目分页', () => {
     }
   });
 
+  it('分别显示字段外键和单列唯一的已知、未知状态', async () => {
+    const [first, second] = fields(2);
+    vi.mocked(getMetaColumnList).mockResolvedValue([
+      { ...first, fkFlag: 0, uniqueFlag: 1 },
+      { ...second, fkFlag: null },
+    ]);
+    await open();
+    const headings = [...activePanel().querySelectorAll('.ant-table-thead th')];
+    const values = (title: string) => {
+      const index = headings.findIndex((node) => node.textContent === title);
+      return rows().map((row) =>
+        row.querySelectorAll('td')[index]?.textContent?.trim(),
+      );
+    };
+    expect(values('是否外键')).toEqual(['否', '未知']);
+    expect(values('单列唯一')).toEqual(['是', '未知']);
+  });
+
   it('两表独立翻页及切换容量，每页显示对应真实行且保留无损 ID', async () => {
     vi.mocked(getMetaColumnList).mockResolvedValue(fields(25));
     vi.mocked(getMetaSnapshotList).mockResolvedValue(snapshots(25));
@@ -378,7 +396,15 @@ describe('元数据详情统一项目分页', () => {
       [...activePanel().querySelectorAll('.ant-table-thead th')].map((node) =>
         node.textContent?.trim(),
       ),
-    ).toEqual(['字段名称', '字段注释', '数据类型', '是否必填', '默认值']);
+    ).toEqual([
+      '字段名称',
+      '字段注释',
+      '数据类型',
+      '是否必填',
+      '是否外键',
+      '单列唯一',
+      '默认值',
+    ]);
     expect(activePanel().querySelector('.metadata-link')).toBeNull();
     await nextPage();
     expect(pager().dataset.current).toBe('2');

@@ -5,11 +5,16 @@ import cn.iocoder.yudao.framework.mybatis.core.handler.DefaultDBFieldHandler;
 import cn.iocoder.yudao.module.dataforge.api.metadata.MetadataCollectionApi;
 import cn.iocoder.yudao.module.dataforge.api.metadata.dto.MetadataFileEntryDTO;
 import cn.iocoder.yudao.module.dataforge.api.metadata.dto.MetadataSourceOptionsDTO;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.collect.MetaCollectInstancePageReqVO;
+import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.collect.MetaCollectTaskPageReqVO;
+import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.collect.MetaCollectTaskSaveReqVO;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.file.MetaFilePageReqVO;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.file.MetaFileUpdateBizReqVO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.*;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectQueue;
+import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectExecutor;
 import cn.iocoder.yudao.module.governance.support.SingleTenantPostgreSqlFixture;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -71,6 +76,7 @@ class MetadataCollectionPostgreSqlTest {
         new cn.hutool.extra.spring.SpringUtil().postProcessBeanFactory(beans);
         var tx=new TransactionTemplate(new DataSourceTransactionManager(ds)); transactions=tx;
         queue=new MetaCollectQueue(); ReflectionTestUtils.setField(queue,"tasks",tasks); ReflectionTestUtils.setField(queue,"instances",instances); ReflectionTestUtils.setField(queue,"transactions",tx);
+        ReflectionTestUtils.setField(queue,"logs",logs);
         provider=mock(MetadataCollectionApi.class); files=new MetaFileService();
         var options=new MetadataSourceOptionsDTO(); options.setConnections(List.of()); options.setSystems(List.of());
         when(provider.options(any())).thenReturn(CommonResult.success(options));
@@ -135,6 +141,22 @@ class MetadataCollectionPostgreSqlTest {
         jdbc.update("UPDATE dh_governance_meta_collect_task SET schedule_enabled=1,next_run_time=? WHERE id=?",expected,task.getId());
         assertNotNull(queue.enqueue(task.getId(),1,null,expected,next)); assertNull(queue.enqueue(task.getId(),1,null,expected,next));
         assertEquals(1L,instances.selectCount(null)); assertEquals(next,tasks.selectById(task.getId()).getNextRunTime());
+    }
+
+    @Test void scheduleReceiptDistinguishesAQueuedInstanceDiscardAndChangedSchedule() {
+        var task = task("SERIAL_DISCARD");
+        var expected = LocalDateTime.now().minusMinutes(1).withNano(0);
+        var next = expected.plusMinutes(2);
+        jdbc.update("UPDATE dh_governance_meta_collect_task SET schedule_enabled=1,next_run_time=? WHERE id=?",
+                expected, task.getId());
+        var submitter = new MetaCollectExecutor();
+        ReflectionTestUtils.setField(submitter, "queue", queue);
+        assertEquals(MetaCollectExecutor.ScheduledSubmission.ENQUEUED, submitter.submitScheduled(task.getId(), expected, next));
+        assertEquals(MetaCollectExecutor.ScheduledSubmission.SCHEDULE_CHANGED, submitter.submitScheduled(task.getId(), expected, next));
+        assertEquals(MetaCollectExecutor.ScheduledSubmission.DISCARDED, submitter.submitScheduled(task.getId(), next, next.plusMinutes(2)));
+        assertEquals(2, instances.selectCount(null));
+        assertEquals(MetaCollectInstanceDO.STATUS_DISCARDED, instances.selectById(tasks.selectById(task.getId()).getLastInstanceId()).getStatus());
+        assertEquals(next.plusMinutes(2), tasks.selectById(task.getId()).getNextRunTime());
     }
     @Test void technicalCollectionPreservesBusinessRevisionAndOnlyMarksItsScope() {
         var task=task("SERIAL_WAIT"); var instance=queue.enqueue(task.getId(),2,9L);
@@ -203,6 +225,68 @@ class MetadataCollectionPostgreSqlTest {
         assertEquals(3,result.getStatus()); verify(provider,never()).fileManifest(anyLong(),anyString(),anyLong());
         assertEquals(0L,fileMapper.selectCount(null));
     }
+    @Test
+    void taskAndInstanceDateFiltersIncludeLastDayFractionsAndExcludeNextMidnight() {
+        var day = LocalDateTime.of(2026, 12, 1, 0, 0);
+        var times = List.of(day.minusDays(1), day, day.plusHours(12),
+                day.plusDays(1).minusNanos(1000), day.plusDays(1));
+        for (int i = 0; i < times.size(); i++) {
+            var task = task("SERIAL_WAIT");
+            var instance = queue.enqueue(task.getId(), 2, 9L);
+            jdbc.update("UPDATE dh_governance_meta_collect_task SET name = ?, create_time = ? WHERE id = ?",
+                    "自然日-" + i, times.get(i), task.getId());
+            jdbc.update("UPDATE dh_governance_meta_collect_instance SET create_time = ? WHERE id = ?", times.get(i), instance.getId());
+        }
+        assertCreatedCount(3L, true, day, day);
+        assertCreatedCount(3L, null, day, day);
+        assertCreatedCount(1L, false, day, day);
+        assertCreatedCount(4L, true, day.minusDays(1), day);
+        assertCreatedCount(1L, null, day.plusHours(1), day.plusHours(12));
+        assertCreatedCount(2L, null, null, day);
+        assertCreatedCount(5L, true);
+    }
+
+    private void assertCreatedCount(long expected, Boolean byDay, LocalDateTime... range) {
+        var taskPage = new MetaCollectTaskPageReqVO();
+        taskPage.setCreateTime(range);
+        taskPage.setCreateTimeByDay(byDay);
+        assertEquals(expected, tasks.selectPage(taskPage).getTotal(), "采集任务");
+        var instancePage = new MetaCollectInstancePageReqVO();
+        instancePage.setCreateTime(range);
+        instancePage.setCreateTimeByDay(byDay);
+        assertEquals(expected, instances.selectPage(instancePage).getTotal(), "采集实例");
+    }
+
+    @Test
+    void renamingPreservesUneditedDepartmentAndRemarkWhileExplicitNullClearsThem() {
+        var task = task("SERIAL_WAIT");
+        jdbc.update("UPDATE dh_governance_meta_collect_task SET owner_dept_id = ?, remark = ? WHERE id = ?",
+                321L, "保留备注", task.getId());
+        var service = new MetaCollectTaskServiceImpl();
+        ReflectionTestUtils.setField(service, "taskMapper", tasks);
+        ReflectionTestUtils.setField(service, "transactions", transactions);
+        ReflectionTestUtils.setField(service, "sources", mock(cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectSources.class));
+        ReflectionTestUtils.setField(service, "collectExecutor", mock(cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectExecutor.class));
+        String fields = """
+                {"id":%d,"name":"仅改名","datasourceId":7,"scopeType":1,"collectType":2,"filePath":"/a","executeStrategy":"SERIAL_WAIT"%s}
+                """;
+        service.updateTask(JsonUtils.parseObject(fields.formatted(task.getId(), ""), MetaCollectTaskSaveReqVO.class));
+        var renamed = tasks.selectById(task.getId());
+        assertEquals("仅改名", renamed.getName());
+        assertEquals(321L, renamed.getOwnerDeptId());
+        assertEquals("保留备注", renamed.getRemark());
+
+        service.updateTask(JsonUtils.parseObject(fields.formatted(task.getId(), ",\"remark\":null"), MetaCollectTaskSaveReqVO.class));
+        var clearedRemark = tasks.selectById(task.getId());
+        assertNull(clearedRemark.getRemark());
+        assertEquals(321L, clearedRemark.getOwnerDeptId());
+
+        service.updateTask(JsonUtils.parseObject(fields.formatted(task.getId(), ",\"ownerDeptId\":null,\"remark\":\"新备注\""), MetaCollectTaskSaveReqVO.class));
+        var clearedDept = tasks.selectById(task.getId());
+        assertNull(clearedDept.getOwnerDeptId());
+        assertEquals("新备注", clearedDept.getRemark());
+    }
+
     @Test void taskCronValidationUsesLockedScheduleStateAndSwitchesStayIndependent() {
         var task=task("SERIAL_WAIT"); jdbc.update("UPDATE dh_governance_meta_collect_task SET cron='0 * * * * *' WHERE id=?",task.getId());
         var service=new MetaCollectTaskServiceImpl(); var source=mock(cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectSources.class);
@@ -215,7 +299,16 @@ class MetadataCollectionPostgreSqlTest {
         doAnswer(call->{service.updateScheduleEnabled(task.getId(),1);return null;}).when(source).validateAndEnrich(any(),any());
         assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,()->service.updateTask(req));
         assertEquals("0 * * * * *",tasks.selectById(task.getId()).getCron());
+        assertNotNull(tasks.selectById(task.getId()).getNextRunTime());
         service.updateEnabled(task.getId(),0); assertEquals(1,tasks.selectById(task.getId()).getScheduleEnabled());
+        assertNull(tasks.selectById(task.getId()).getNextRunTime());
+        service.updateScheduleEnabled(task.getId(),1);
+        assertNull(tasks.selectById(task.getId()).getNextRunTime());
+        service.updateEnabled(task.getId(),1);
+        assertNotNull(tasks.selectById(task.getId()).getNextRunTime());
+        service.updateScheduleEnabled(task.getId(),0);
+        assertNull(tasks.selectById(task.getId()).getNextRunTime());
+        service.updateEnabled(task.getId(),0);
         service.updateScheduleEnabled(task.getId(),0); assertEquals(0,tasks.selectById(task.getId()).getEnabled());
         assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,()->service.updateEnabled(task.getId(),2));
     }

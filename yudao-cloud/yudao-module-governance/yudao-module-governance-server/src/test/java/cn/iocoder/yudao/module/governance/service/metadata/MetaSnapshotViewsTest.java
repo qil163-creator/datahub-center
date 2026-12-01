@@ -1,18 +1,49 @@
 package cn.iocoder.yudao.module.governance.service.metadata;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaColumnRespVO;
+import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaFinalizedDetailRespVO;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaSnapshotCompareRespVO.ColumnChange;
+import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaDbDO;
+import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaTableDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaTableSnapshotDO;
+import org.springframework.test.util.ReflectionTestUtils;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaSnapshotViews;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MetaSnapshotViewsTest {
+
+    @Test
+    void frozenCollectedFlagsUsePhysicalEvidenceAndPreserveImportedArchives() {
+        String physical = snapshot(1, """
+                [{"id":100,"columnName":"legacy"},{"id":101,"columnName":"modern","fk":1,"unique":0}]
+                """).getSnapshot();
+        String archive = JsonUtils.toJsonString(Map.of("table", Map.of("id", 10),
+                "columns", List.of(Map.of("id", 100, "fkFlag", 0, "uniqueFlag", 0),
+                                   Map.of("id", 101, "fkFlag", 0, "uniqueFlag", 1)),
+                "snapshot", Map.of("snapshot", physical)));
+        var table = MetaTableDO.builder().id(10L).origin(MetaDbDO.ORIGIN_COLLECT)
+                .publishedSnapshotId(1L).finalizedSnapshot(archive).build();
+        var service = new MetaObjectServiceImpl();
+        MetaFinalizedDetailRespVO collected = ReflectionTestUtils.invokeMethod(service, "readFrozen", table, true);
+        assertThat(collected.getColumns().getFirst().getFkFlag()).isNull();
+        assertThat(collected.getColumns().getFirst().getUniqueFlag()).isNull();
+        assertThat(collected.getColumns().getLast().getFkFlag()).isOne();
+        assertThat(collected.getColumns().getLast().getUniqueFlag()).isZero();
+        table.setOrigin(3); // 旧系统导入
+        MetaFinalizedDetailRespVO imported = ReflectionTestUtils.invokeMethod(service, "readFrozen", table, true);
+        assertThat(imported.getColumns().getFirst().getFkFlag()).isZero();
+        assertThat(imported.getColumns().getLast().getUniqueFlag()).isOne();
+        assertThat(table.getFinalizedSnapshot()).isEqualTo(archive);
+        assertThat(table.getPublishedSnapshotId()).isOne();
+    }
 
     @Test
     void arbitraryVersionsReportAddRemoveModifyAndStableColumns() {

@@ -10,6 +10,7 @@ import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaCollectTas
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaCollectTaskMapper;
 import cn.iocoder.yudao.module.governance.service.master.MasterDatabaseResolver;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectExecutor;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.support.CronExpression;
@@ -85,7 +86,8 @@ public class MetaCollectTaskServiceImpl implements MetaCollectTaskService {
             if (isOn(task.getScheduleEnabled()) && StrUtil.isBlank(update.getCron())) {
                 throw exception(META_COLLECT_TASK_CRON_INVALID);
             }
-            if (isOn(task.getScheduleEnabled()) && !java.util.Objects.equals(update.getCron(), task.getCron())) {
+            if (isOn(task.getEnabled()) && isOn(task.getScheduleEnabled())
+                    && !java.util.Objects.equals(update.getCron(), task.getCron())) {
                 update.setNextRunTime(CronExpression.parse(update.getCron()).next(LocalDateTime.now()));
             }
             taskMapper.updateById(update);
@@ -106,13 +108,13 @@ public class MetaCollectTaskServiceImpl implements MetaCollectTaskService {
                     .set(MetaCollectTaskDO::getFilePath, update.getFilePath())
                     .set(MetaCollectTaskDO::getCron, update.getCron())
                     .set(MetaCollectTaskDO::getDescription, update.getDescription())
-                    .set(MetaCollectTaskDO::getRemark, update.getRemark())
+                    .set(updateReqVO.isRemarkSpecified(), MetaCollectTaskDO::getRemark, update.getRemark())
                     .set(MetaCollectTaskDO::getSourceSystemId, update.getSourceSystemId())
                     .set(MetaCollectTaskDO::getSourceSystemName, update.getSourceSystemName())
                     .set(MetaCollectTaskDO::getOwnerUserId, update.getOwnerUserId())
                     .set(MetaCollectTaskDO::getOwnerName, update.getOwnerName())
                     .set(MetaCollectTaskDO::getOwnerPhone, update.getOwnerPhone())
-                    .set(MetaCollectTaskDO::getOwnerDeptId, update.getOwnerDeptId()));
+                    .set(updateReqVO.isOwnerDeptSpecified(), MetaCollectTaskDO::getOwnerDeptId, update.getOwnerDeptId()));
         });
     }
 
@@ -176,16 +178,11 @@ public class MetaCollectTaskServiceImpl implements MetaCollectTaskService {
             if (task == null) {
                 throw exception(META_COLLECT_TASK_NOT_EXISTS);
             }
-            MetaCollectTaskDO update = new MetaCollectTaskDO();
-            update.setId(id);
-            update.setEnabled(enabled);
-            if (isOn(enabled) && isOn(task.getScheduleEnabled())) {
-                if (StrUtil.isBlank(task.getCron()) || !CronExpression.isValidExpression(task.getCron())) {
-                    throw exception(META_COLLECT_TASK_CRON_INVALID);
-                }
-                update.setNextRunTime(CronExpression.parse(task.getCron()).next(LocalDateTime.now()));
-            }
-            taskMapper.updateById(update);
+            LocalDateTime next = nextRunTime(enabled, task.getScheduleEnabled(), task.getCron());
+            taskMapper.update(null, Wrappers.lambdaUpdate(MetaCollectTaskDO.class)
+                    .eq(MetaCollectTaskDO::getId, id)
+                    .set(MetaCollectTaskDO::getEnabled, enabled)
+                    .set(MetaCollectTaskDO::getNextRunTime, next));
         });
     }
 
@@ -200,17 +197,28 @@ public class MetaCollectTaskServiceImpl implements MetaCollectTaskService {
             if (task == null) {
                 throw exception(META_COLLECT_TASK_NOT_EXISTS);
             }
-            MetaCollectTaskDO update = new MetaCollectTaskDO();
-            update.setId(id);
-            update.setScheduleEnabled(scheduleEnabled);
-            if (isOn(scheduleEnabled)) {
-                if (StrUtil.isBlank(task.getCron()) || !CronExpression.isValidExpression(task.getCron())) {
-                    throw exception(META_COLLECT_TASK_CRON_INVALID);
-                }
-                update.setNextRunTime(CronExpression.parse(task.getCron()).next(LocalDateTime.now()));
+            if (isOn(scheduleEnabled) && StrUtil.isBlank(task.getCron())) {
+                throw exception(META_COLLECT_TASK_CRON_INVALID);
             }
-            taskMapper.updateById(update);
+            if (isOn(scheduleEnabled)) {
+                validateCron(task.getCron());
+            }
+            LocalDateTime next = nextRunTime(task.getEnabled(), scheduleEnabled, task.getCron());
+            taskMapper.update(null, Wrappers.lambdaUpdate(MetaCollectTaskDO.class)
+                    .eq(MetaCollectTaskDO::getId, id)
+                    .set(MetaCollectTaskDO::getScheduleEnabled, scheduleEnabled)
+                    .set(MetaCollectTaskDO::getNextRunTime, next));
         });
+    }
+
+    private LocalDateTime nextRunTime(Integer enabled, Integer scheduleEnabled, String cron) {
+        if (!isOn(enabled) || !isOn(scheduleEnabled)) {
+            return null;
+        }
+        if (StrUtil.isBlank(cron) || !CronExpression.isValidExpression(cron)) {
+            throw exception(META_COLLECT_TASK_CRON_INVALID);
+        }
+        return CronExpression.parse(cron).next(LocalDateTime.now());
     }
 
     /**

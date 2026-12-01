@@ -39,7 +39,7 @@ import { useObjectRequest } from '#/hooks/use-object-request';
 import { metadataTime } from '../metadata-common/helpers';
 import { metadataIcon } from '../metadata-common/icons';
 import ProfileTab from '../profile/components/profile-tab.vue';
-import { displayComment, formatSize, formatTime } from './data';
+import { constraintFlag, displayComment, formatSize, formatTime } from './data';
 import ColumnBizForm from './modules/column-biz-form.vue';
 import LineageTab from './modules/lineage-tab.vue';
 
@@ -245,6 +245,8 @@ const fieldColumns = computed(() =>
         { title: '字段注释', key: 'comment', width: 280 },
         { title: '数据类型', dataIndex: 'dataType', width: 180 },
         { title: '是否必填', key: 'required', width: 150 },
+        { title: '是否外键', key: 'foreign', dataIndex: 'fkFlag', width: 90 },
+        { title: '单列唯一', key: 'unique', dataIndex: 'uniqueFlag', width: 90 },
         { title: '默认值', dataIndex: 'defaultValue', width: 200 },
       ]
     : [
@@ -257,7 +259,8 @@ const fieldColumns = computed(() =>
         { title: '字段小数', dataIndex: 'dataScale', width: 95 },
         { title: '是否必填', key: 'required', width: 90 },
         { title: '是否主键', key: 'primary', width: 90 },
-        { title: '是否外键', key: 'foreign', width: 90 },
+        { title: '是否外键', key: 'foreign', dataIndex: 'fkFlag', width: 90 },
+        { title: '单列唯一', key: 'unique', dataIndex: 'uniqueFlag', width: 90 },
         { title: '更新人', dataIndex: 'updaterName', width: 100 },
         { title: '更新时间', dataIndex: 'updateTime', width: 155 },
         { title: '创建人', dataIndex: 'creatorName', width: 130 },
@@ -286,7 +289,8 @@ const technicalFields = computed(() =>
         ['是否必填', required(selectedField.value.nullableFlag)],
         ['默认值', selectedField.value.defaultValue],
         ['是否主键', yes(selectedField.value.pkFlag)],
-        ['是否外键', yes(selectedField.value.fkFlag)],
+        ['是否外键', constraintFlag(selectedField.value.fkFlag)],
+        ['单列唯一', constraintFlag(selectedField.value.uniqueFlag)],
         ['关联数据元', selectedField.value.standardElementName],
         ['创建人', selectedField.value.creatorName],
         ['创建时间', formatTime(selectedField.value.createTime)],
@@ -383,7 +387,7 @@ const technicalFields = computed(() =>
                     </template>
                     <template
                       v-else-if="
-                        ['required', 'primary', 'foreign'].includes(
+                        ['required', 'primary', 'foreign', 'unique'].includes(
                           String(column.key ?? ''),
                         )
                       "
@@ -396,11 +400,9 @@ const technicalFields = computed(() =>
                         {{
                           column.key === 'required'
                             ? required(record.nullableFlag)
-                            : yes(
-                                column.key === 'primary'
-                                  ? record.pkFlag
-                                  : record.fkFlag,
-                              )
+                            : column.key === 'primary'
+                              ? yes(record.pkFlag)
+                              : constraintFlag(text)
                         }}
                       </span>
                     </template>

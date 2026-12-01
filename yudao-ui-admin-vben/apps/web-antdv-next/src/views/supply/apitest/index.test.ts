@@ -329,6 +329,30 @@ describe('接口测试工作台', () => {
     await click('发送');
     expect(sendApiTest).not.toHaveBeenCalled();
   });
+  it('登记接口定义失败后在原标签重试，重复选择不重复加载，成功后由用户发送', async () => {
+    const retry = deferred<SupplyApiTestApi.Detail>();
+    vi.mocked(getApiTestDetail)
+      .mockRejectedValueOnce(new Error('读取定义超时'))
+      .mockReturnValueOnce(retry.promise);
+    await mount();
+    await click('选择 测试接口');
+    expect(button('发送').disabled).toBe(true);
+    await click('重试加载接口定义');
+    await click('选择 测试接口');
+    expect(getApiTestDetail).toHaveBeenCalledTimes(2);
+    expect(host.querySelectorAll('button[role="tab"]')).toHaveLength(2);
+    retry.resolve(detail);
+    await flush();
+    expect(sendApiTest).not.toHaveBeenCalled();
+    expect(button('发送').disabled).toBe(false);
+    await click('发送');
+    expect(sendApiTest).toHaveBeenCalledWith(
+      expect.objectContaining({ apiId, mode: 'REGISTERED', query: [
+        { name: 'afterRow', value: '9223372036854775806' },
+      ] }),
+      expect.any(AbortSignal),
+    );
+  });
   it('不同原文模式切换分别保留内容，发送使用当前模式的请求体', async () => {
     await mount();
     await input('接口地址', 'https://example.test/echo');

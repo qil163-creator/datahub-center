@@ -2,6 +2,7 @@ package cn.iocoder.yudao.framework.dbswitch.core.service;
 
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
+import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnConstraints;
 import cn.iocoder.yudao.framework.dbswitch.core.model.IndexDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableData;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableMeta;
@@ -10,6 +11,7 @@ import cn.iocoder.yudao.framework.dbswitch.core.model.TableDescription;
 import javax.sql.DataSource;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 public interface IMetaDataByDatasourceService {
 
@@ -106,6 +108,11 @@ public interface IMetaDataByDatasourceService {
      * @return
      */
     List<String> queryTablePrimaryKeys(String schemaName, String tableName);
+
+    /** 按精确列名读取源目录约束。未实现的产品返回 empty，执行失败则抛出异常。 */
+    default Optional<Map<String, ColumnConstraints>> queryTableColumnConstraints(String schemaName, String tableName) {
+        return Optional.empty();
+    }
 
     /**
      * 获取表的索引列表（移植自 dbswitch 2.0.2），语义见 {@code IDatabaseInterface#queryTableIndexes}

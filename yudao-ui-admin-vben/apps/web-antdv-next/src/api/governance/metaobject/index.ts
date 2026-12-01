@@ -116,8 +116,8 @@ export namespace GovernanceMetaObjectApi {
     nullableFlag?: number;
     defaultValue?: string;
     pkFlag?: number;
-    fkFlag?: number;
-    uniqueFlag?: number;
+    fkFlag?: null | number;
+    uniqueFlag?: null | number;
     autoIncrementFlag?: number;
     businessDefinition?: string;
     measuringUnit?: string;

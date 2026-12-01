@@ -131,12 +131,12 @@ public class MetaColumnDO extends BaseDO {
     private Integer pkFlag;
 
     /**
-     * 是否外键：0-否 1-是
+     * 是否参与外键：0-否 1-是，空值表示未知
      */
     private Integer fkFlag;
 
     /**
-     * 是否唯一：0-否 1-是
+     * 是否单列唯一：0-否 1-是，空值表示未知
      */
     private Integer uniqueFlag;
 

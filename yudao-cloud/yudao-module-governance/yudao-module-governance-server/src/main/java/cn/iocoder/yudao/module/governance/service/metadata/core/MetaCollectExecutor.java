@@ -18,6 +18,7 @@ import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaCollectTaskMapp
 import cn.iocoder.yudao.module.governance.service.master.MasterDatabaseResolver;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectedModel.CollectedColumn;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectedModel.CollectedTable;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -126,13 +127,16 @@ public class MetaCollectExecutor {
         return true;
     }
 
-    /**
-     * 提交定时。
-     */
-    public boolean submitScheduled(Long taskId, LocalDateTime expected, LocalDateTime next) {
+    public enum ScheduledSubmission { ENQUEUED, DISCARDED, SCHEDULE_CHANGED }
+
+    /** 提交单次定时触发，扫描结束后统一派发已持久化的请求。 */
+    public ScheduledSubmission submitScheduled(Long taskId, LocalDateTime expected, LocalDateTime next) {
         var created = queue.enqueue(taskId, MetaCollectInstanceDO.TRIGGER_SCHEDULE, null, expected, next);
-        dispatchQueued();
-        return created != null;
+        if (created == null) {
+            return ScheduledSubmission.SCHEDULE_CHANGED;
+        }
+        return Objects.equals(created.getStatus(), MetaCollectInstanceDO.STATUS_DISCARDED)
+                ? ScheduledSubmission.DISCARDED : ScheduledSubmission.ENQUEUED;
     }
 
     /**
@@ -219,11 +223,7 @@ public class MetaCollectExecutor {
             logger.info(MetaCollectInstanceDO.STAGE_CONNECT, null, "任务开始执行，准备数据源连接");
             if (Objects.equals(task.getCollectType(), 2)) {
                 updateStage(instance, MetaCollectInstanceDO.STAGE_READ);
-                var result = files.collect(task, instance, ctx.getWriteFence());
-                instance.setFileCount(result.count());
-                ctx.getTableAdd().set(result.added());
-                ctx.getTableUpdate().set(result.updated());
-                ctx.getTableDelete().set(result.missing());
+                files.collect(task, instance, ctx.getWriteFence());
                 transactionTemplate.executeWithoutResult(tx -> {
                     assertLease(instance.getId(), token);
                     finishInstance(instance, task, ctx, failDetail, logger, startTime);
@@ -236,7 +236,7 @@ public class MetaCollectExecutor {
                 conn = databaseResolver.resolve(task.getDatasourceId(), META_COLLECT_TASK_DATASOURCE_NOT_EXISTS);
                 dataSource = databaseResolver.createDataSource(conn);
             } catch (Exception ex) {
-                finishFail(instance, task, MetaCollectInstanceDO.STAGE_CONNECT, classifyError(ex, true),
+                finishFail(instance, MetaCollectInstanceDO.STAGE_CONNECT, classifyError(ex, true),
                         logger, ex);
                 return;
             }
@@ -252,7 +252,7 @@ public class MetaCollectExecutor {
             try {
                 schemas = metaService.querySchemaList();
             } catch (Exception ex) {
-                finishFail(instance, task, MetaCollectInstanceDO.STAGE_READ, classifyError(ex, false),
+                finishFail(instance, MetaCollectInstanceDO.STAGE_READ, classifyError(ex, false),
                         logger, ex);
                 return;
             }
@@ -269,6 +269,9 @@ public class MetaCollectExecutor {
                 }
                 targetDbs.add(schema);
             }
+            if (scopeMap != null) {
+                recordMissingSchemas(scopeMap, new HashSet<>(schemas), blacklist, logger, failDetail);
+            }
             logger.info(MetaCollectInstanceDO.STAGE_READ, null,
                     String.format("库范围解析完成，共需处理数据库数量：%s", targetDbs.size()));
 
@@ -280,6 +283,8 @@ public class MetaCollectExecutor {
                 try {
                     processSchema(ctx, metaService, task, dbName, scopeMap, blacklist, failDetail);
                     finishedDbs.add(dbName);
+                } catch (LeaseLostException lost) {
+                    throw lost;
                 } catch (Exception ex) {
                     anySchemaReadFail = true;
                     failDetail.add(Map.of("db", dbName,
@@ -303,9 +308,11 @@ public class MetaCollectExecutor {
                 assertLease(instance.getId(), token);
                 finishInstance(instance, task, ctx, failDetail, logger, startTime);
             });
+        } catch (LeaseLostException lost) {
+            log.info("[execute][采集实例({}) 的旧工作线程已停止]", instance.getId());
         } catch (Throwable ex) {
             log.error("[execute][采集任务({}) 执行异常：{}]", taskId, ex.getClass().getSimpleName());
-            finishFail(instance, task, instance.getStage(), classifyError(ex, false), logger, ex);
+            finishFail(instance, instance.getStage(), classifyError(ex, false), logger, ex);
         } finally {
             if (dataSource != null) {
                 dataSource.close();
@@ -319,11 +326,35 @@ public class MetaCollectExecutor {
      */
     private void assertLease(Long instanceId, String token) {
         MetaCollectInstanceDO current = instanceMapper.lockInstance(instanceId);
-        if (current == null || !Objects.equals(current.getStatus(), 1) || !Objects.equals(current.getExecutionToken(),
-                token)
-                || current.getLeaseUntil() == null || !current.getLeaseUntil().isAfter(LocalDateTime.now())) {
-            throw new IllegalStateException("采集租约已失效，拒绝旧实例写入");
+        if (!holdsLease(current, token)) {
+            throw new LeaseLostException();
         }
+    }
+
+    private static final class LeaseLostException extends IllegalStateException {
+        private LeaseLostException() {
+            super("采集租约已失效，拒绝旧实例写入");
+        }
+    }
+
+    private boolean holdsLease(MetaCollectInstanceDO current, String token) {
+        return current != null && Objects.equals(current.getStatus(), MetaCollectInstanceDO.STATUS_RUNNING)
+                && token != null && token.equals(current.getExecutionToken()) && current.getLeaseUntil() != null
+                && current.getLeaseUntil().isAfter(LocalDateTime.now());
+    }
+
+    /** 自定义范围内未枚举到的库有可能已删除或不再可见，单独报告而不推断删除。 */
+    private void recordMissingSchemas(Map<String, Set<String>> scope, Set<String> schemas, List<String> blacklist,
+            MetaCollectLogger logger, List<Map<String, String>> failDetail) {
+        scope.forEach((db, tables) -> {
+            if (schemas.contains(db) || matchBlacklist(blacklist, db, null)
+                    || (!tables.isEmpty() && tables.stream().allMatch(name -> matchBlacklist(blacklist, db, name)))) {
+                return;
+            }
+            String message = "源端未枚举到指定数据库，请确认名称及访问权限";
+            failDetail.add(Map.of("db", db, "error", message));
+            logger.error(MetaCollectInstanceDO.STAGE_READ, "[DB] " + db, message);
+        });
     }
 
     /**
@@ -370,6 +401,8 @@ public class MetaCollectExecutor {
                 // DIFF/WRITE：单表独立事务，失败不回滚整库
                 diffEngine.processTable(ctx, db, collected);
                 processed++;
+            } catch (LeaseLostException lost) {
+                throw lost;
             } catch (Exception ex) {
                 failDetail.add(Map.of("db", dbName, "table", tableName,
                         "error", StrUtil.maxLength(safeError(ex), 500)));
@@ -383,6 +416,14 @@ public class MetaCollectExecutor {
         // 整库范围时识别源端已消失的表（自定义表清单范围不做删除识别）
         if (wholeDb) {
             diffEngine.markMissingTables(ctx, db, enumeratedNames);
+        } else {
+            for (String name : scopeTables) {
+                if (!enumeratedNames.contains(name) && !matchBlacklist(blacklist, dbName, name)) {
+                    String message = "源端未枚举到指定表，请确认名称及访问权限";
+                    failDetail.add(Map.of("db", dbName, "table", name, "error", message));
+                    logger.error(MetaCollectInstanceDO.STAGE_READ, "[TABLE] " + dbName + "." + name, message);
+                }
+            }
         }
         transactionTemplate.executeWithoutResult(tx -> {
             ctx.getWriteFence().run();
@@ -399,12 +440,12 @@ public class MetaCollectExecutor {
             TableDescription td) {
         List<ColumnDescription> columnDescriptions =
                 metaService.queryTableColumnMeta(dbName, td.getTableName());
-        List<String> primaryKeys;
-        try {
-            primaryKeys = metaService.queryTablePrimaryKeys(dbName, td.getTableName());
-        } catch (Exception ex) {
-            // 部分数据库/视图不支持主键查询，降级为空
-            primaryKeys = new ArrayList<>();
+        // 查询失败必须由上层按单表记录失败，避免将已有主键误判为移除。
+        List<String> primaryKeys = metaService.queryTablePrimaryKeys(dbName, td.getTableName());
+        var constraints = metaService.queryTableColumnConstraints(dbName, td.getTableName());
+        if (constraints.isPresent() && (constraints.get().size() != columnDescriptions.size()
+                || columnDescriptions.stream().anyMatch(column -> !constraints.get().containsKey(column.getFieldName())))) {
+            throw new IllegalStateException("读取期间字段集合发生变化，请重试");
         }
         Set<String> pkSet = new HashSet<>(primaryKeys);
         List<CollectedColumn> columns = new ArrayList<>(columnDescriptions.size());
@@ -417,6 +458,7 @@ public class MetaCollectExecutor {
             }
             Integer precision = cd.getPrecisionSize() > 0 ? cd.getPrecisionSize() : null;
             Integer scale = precision != null ? cd.getScaleSize() : null;
+            var flags = constraints.map(byName -> byName.get(cd.getFieldName())).orElse(null);
             columns.add(CollectedColumn.builder()
                     .columnName(cd.getFieldName())
                     .ordinalPosition(ordinal)
@@ -428,6 +470,8 @@ public class MetaCollectExecutor {
                     .nullableFlag(cd.isNullable() ? 1 : 0)
                     .defaultValue(cd.getDefaultValue())
                     .pkFlag(pkSet.contains(cd.getFieldName()) || cd.isPk() ? 1 : 0)
+                    .fkFlag(flags == null ? null : (flags.foreignKey() ? 1 : 0))
+                    .uniqueFlag(flags == null ? null : (flags.unique() ? 1 : 0))
                     .autoIncrementFlag(cd.isAutoIncrement() ? 1 : 0)
                     .build());
         }
@@ -511,11 +555,7 @@ public class MetaCollectExecutor {
         MetaCollectInstanceDO update = new MetaCollectInstanceDO();
         update.setId(instance.getId());
         update.setStage(stage);
-        instanceMapper.update(update,
-                new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<MetaCollectInstanceDO>()
-                        .eq(MetaCollectInstanceDO::getId, instance.getId())
-                        .eq(MetaCollectInstanceDO::getStatus, MetaCollectInstanceDO.STATUS_RUNNING)
-                        .eq(MetaCollectInstanceDO::getExecutionToken, instance.getExecutionToken()));
+        updateProgress(instance, update);
     }
 
     /**
@@ -530,11 +570,18 @@ public class MetaCollectExecutor {
         instance.setCollectCursor(JsonUtils.toJsonString(cursor));
         update.setCollectCursor(instance.getCollectCursor());
         update.setStage(MetaCollectInstanceDO.STAGE_DIFF);
-        instanceMapper.update(update,
-                new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<MetaCollectInstanceDO>()
-                        .eq(MetaCollectInstanceDO::getId, instance.getId())
-                        .eq(MetaCollectInstanceDO::getStatus, MetaCollectInstanceDO.STATUS_RUNNING)
-                        .eq(MetaCollectInstanceDO::getExecutionToken, instance.getExecutionToken()));
+        updateProgress(instance, update);
+    }
+
+    private void updateProgress(MetaCollectInstanceDO instance, MetaCollectInstanceDO update) {
+        int changed = instanceMapper.update(update, Wrappers.lambdaUpdate(MetaCollectInstanceDO.class)
+                .eq(MetaCollectInstanceDO::getId, instance.getId())
+                .eq(MetaCollectInstanceDO::getStatus, MetaCollectInstanceDO.STATUS_RUNNING)
+                .eq(MetaCollectInstanceDO::getExecutionToken, instance.getExecutionToken())
+                .gt(MetaCollectInstanceDO::getLeaseUntil, LocalDateTime.now()));
+        if (changed == 0) {
+            throw new LeaseLostException();
+        }
     }
 
     /**
@@ -544,18 +591,10 @@ public class MetaCollectExecutor {
             MetaCollectContext ctx, List<Map<String, String>> failDetail,
             MetaCollectLogger logger, LocalDateTime startTime) {
         LocalDateTime endTime = LocalDateTime.now();
-        MetaCollectInstanceDO update = new MetaCollectInstanceDO();
-        update.setId(instance.getId());
-        update.setFileCount(Objects.requireNonNullElse(instance.getFileCount(), 0));
+        MetaCollectInstanceDO update = queue.committedStatistics(instance, failDetail.size());
         update.setTableCount(ctx.getTableProcessed().get());
         update.setColumnCount(ctx.getColumnProcessed().get());
         update.setDbCount(instanceDbCount(instance));
-        update.setTableAdd(ctx.getTableAdd().get());
-        update.setTableUpdate(ctx.getTableUpdate().get());
-        update.setTableDelete(ctx.getTableDelete().get());
-        update.setColumnAdd(ctx.getColumnAdd().get());
-        update.setColumnUpdate(ctx.getColumnUpdate().get());
-        update.setColumnDelete(ctx.getColumnDelete().get());
         update.setEndTime(endTime);
         update.setDurationMs(Duration.between(startTime, endTime).toMillis());
         boolean hasFail = !failDetail.isEmpty();
@@ -573,30 +612,9 @@ public class MetaCollectExecutor {
             update.setErrorType(MetaCollectInstanceDO.ERROR_PARTIAL);
             update.setFailDetail(JsonUtils.toJsonString(failDetail));
         }
-        Map<String, Object> report = new LinkedHashMap<>();
-        report.put("tableAdd", ctx.getTableAdd().get());
-        report.put("tableUpdate", ctx.getTableUpdate().get());
-        report.put("tableDelete", ctx.getTableDelete().get());
-        report.put("columnAdd", ctx.getColumnAdd().get());
-        report.put("columnUpdate", ctx.getColumnUpdate().get());
-        report.put("columnDelete", ctx.getColumnDelete().get());
-        report.put("failCount", failDetail.size());
-        update.setReport(JsonUtils.toJsonString(report));
-        instanceMapper.update(update,
-                new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<MetaCollectInstanceDO>()
-                        .eq(MetaCollectInstanceDO::getId, instance.getId())
-                        .eq(MetaCollectInstanceDO::getStatus, MetaCollectInstanceDO.STATUS_RUNNING)
-                        .eq(MetaCollectInstanceDO::getExecutionToken, instance.getExecutionToken()));
-
-        MetaCollectTaskDO taskUpdate = new MetaCollectTaskDO();
-        taskUpdate.setId(task.getId());
-        taskUpdate.setLastRunTime(startTime);
-        taskUpdate.setLastInstanceId(instance.getId());
-        taskMapper.update(taskUpdate,
-                new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<MetaCollectTaskDO>()
-                        .eq(MetaCollectTaskDO::getId, task.getId())
-                        .and(w -> w.isNull(MetaCollectTaskDO::getLastInstanceId).or()
-                                .le(MetaCollectTaskDO::getLastInstanceId, instance.getId())));
+        if (!complete(instance, update)) {
+            return;
+        }
 
         // TODO P1b：接入平台统一事件（Outbox）后，在此发布 MetadataCollected.v1
         //  载荷：instanceId、datasourceId、report 摘要、changes[]（urn/objectType/changeType/breaking/versionFrom/To）；
@@ -605,13 +623,12 @@ public class MetaCollectExecutor {
         if (Objects.equals(task.getCollectType(), 2)) {
             logger.info(MetaCollectInstanceDO.STAGE_DONE, null, String.format(
                     "任务执行完成：文件数=%s，文件新增=%s 物理变更=%s 源端缺失=%s",
-                    instance.getFileCount(), ctx.getTableAdd().get(), ctx.getTableUpdate().get(),
-                    ctx.getTableDelete().get()));
+                    update.getFileCount(), update.getTableAdd(), update.getTableUpdate(), update.getTableDelete()));
         } else {
             logger.info(MetaCollectInstanceDO.STAGE_DONE, null, String.format(
                     "任务执行完成：表新增=%s 变更=%s 待删除=%s，字段新增=%s 变更=%s 删除=%s，失败对象=%s",
-                    ctx.getTableAdd().get(), ctx.getTableUpdate().get(), ctx.getTableDelete().get(),
-                    ctx.getColumnAdd().get(), ctx.getColumnUpdate().get(), ctx.getColumnDelete().get(),
+                    update.getTableAdd(), update.getTableUpdate(), update.getTableDelete(),
+                    update.getColumnAdd(), update.getColumnUpdate(), update.getColumnDelete(),
                     failDetail.size()));
         }
     }
@@ -619,40 +636,55 @@ public class MetaCollectExecutor {
     /**
      * 结束失败。
      */
-    private void finishFail(MetaCollectInstanceDO instance, MetaCollectTaskDO task, String stage,
+    private void finishFail(MetaCollectInstanceDO instance, String stage,
             String errorType, MetaCollectLogger logger, Throwable ex) {
-        LocalDateTime endTime = LocalDateTime.now();
-        MetaCollectInstanceDO update = new MetaCollectInstanceDO();
-        update.setId(instance.getId());
-        update.setStatus(MetaCollectInstanceDO.STATUS_FAIL);
-        update.setStage(stage);
-        update.setErrorType(errorType);
-        update.setEndTime(endTime);
-        if (instance.getStartTime() != null) {
-            update.setDurationMs(Duration.between(instance.getStartTime(), endTime).toMillis());
+        boolean completed = Boolean.TRUE.equals(transactionTemplate.execute(tx -> {
+            if (!holdsLease(instanceMapper.lockInstance(instance.getId()), instance.getExecutionToken())) {
+                return false;
+            }
+            LocalDateTime endTime = LocalDateTime.now();
+            var update = queue.committedStatistics(instance, 1);
+            update.setStatus(MetaCollectInstanceDO.STATUS_FAIL);
+            update.setStage(stage);
+            update.setErrorType(errorType);
+            update.setEndTime(endTime);
+            if (instance.getStartTime() != null) {
+                update.setDurationMs(Duration.between(instance.getStartTime(), endTime).toMillis());
+            }
+            update.setFailDetail(JsonUtils.toJsonString(List.of(Map.of(
+                    "error", StrUtil.maxLength(safeError(ex), 1000)))));
+            return complete(instance, update);
+        }));
+        if (!completed) {
+            return;
         }
-        update.setFailDetail(JsonUtils.toJsonString(List.of(Map.of(
-                "error", StrUtil.maxLength(safeError(ex), 1000)))));
-        instanceMapper.update(update,
-                new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<MetaCollectInstanceDO>()
-                        .eq(MetaCollectInstanceDO::getId, instance.getId())
-                        .eq(MetaCollectInstanceDO::getStatus, MetaCollectInstanceDO.STATUS_RUNNING)
-                        .eq(MetaCollectInstanceDO::getExecutionToken, instance.getExecutionToken()));
-
-        MetaCollectTaskDO taskUpdate = new MetaCollectTaskDO();
-        taskUpdate.setId(task.getId());
-        taskUpdate.setLastRunTime(instance.getStartTime());
-        taskUpdate.setLastInstanceId(instance.getId());
-        taskMapper.update(taskUpdate,
-                new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<MetaCollectTaskDO>()
-                        .eq(MetaCollectTaskDO::getId, task.getId())
-                        .and(w -> w.isNull(MetaCollectTaskDO::getLastInstanceId).or()
-                                .le(MetaCollectTaskDO::getLastInstanceId, instance.getId())));
 
         logger.error(stage, null, String.format("任务执行失败（%s）：%s",
                 errorType, safeError(ex)));
         log.error("[finishFail][采集实例({}) 执行失败，阶段={}，分类={}]",
                 instance.getId(), stage, errorType);
+    }
+
+    /** 在锁定的实例事务中提交终态及任务指针，旧令牌不能写入本次结果。 */
+    private boolean complete(MetaCollectInstanceDO instance, MetaCollectInstanceDO update) {
+        int changed = instanceMapper.update(update, Wrappers.lambdaUpdate(MetaCollectInstanceDO.class)
+                .eq(MetaCollectInstanceDO::getId, instance.getId())
+                .eq(MetaCollectInstanceDO::getStatus, MetaCollectInstanceDO.STATUS_RUNNING)
+                .eq(MetaCollectInstanceDO::getExecutionToken, instance.getExecutionToken())
+                .set(update.getErrorType() == null, MetaCollectInstanceDO::getErrorType, null)
+                .set(update.getFailDetail() == null, MetaCollectInstanceDO::getFailDetail, null)
+                .set(MetaCollectInstanceDO::getRemark, null)
+                .set(MetaCollectInstanceDO::getLeaseUntil, null)
+                .set(MetaCollectInstanceDO::getExecutionToken, null));
+        if (changed == 0) {
+            return false;
+        }
+        taskMapper.update(MetaCollectTaskDO.builder().lastRunTime(instance.getStartTime())
+                        .lastInstanceId(instance.getId()).build(),
+                Wrappers.lambdaUpdate(MetaCollectTaskDO.class).eq(MetaCollectTaskDO::getId, instance.getTaskId())
+                        .and(w -> w.isNull(MetaCollectTaskDO::getLastInstanceId).or()
+                                .le(MetaCollectTaskDO::getLastInstanceId, instance.getId())));
+        return true;
     }
 
     /**

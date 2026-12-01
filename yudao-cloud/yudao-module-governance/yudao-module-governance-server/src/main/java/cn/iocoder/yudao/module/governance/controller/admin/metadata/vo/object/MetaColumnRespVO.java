@@ -88,10 +88,10 @@ public class MetaColumnRespVO {
     @Schema(description = "是否主键：0-否 1-是", example = "0")
     private Integer pkFlag;
 
-    @Schema(description = "是否外键：0-否 1-是", example = "0")
+    @Schema(description = "是否参与外键：0-否 1-是，空值表示未知", example = "0")
     private Integer fkFlag;
 
-    @Schema(description = "是否唯一：0-否 1-是", example = "0")
+    @Schema(description = "是否单列唯一：0-否 1-是，空值表示未知", example = "0")
     private Integer uniqueFlag;
 
     @Schema(description = "是否自增：0-否 1-是", example = "0")

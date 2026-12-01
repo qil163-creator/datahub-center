@@ -55,6 +55,10 @@ public class MetaDiffEngine {
 
     public static final String PROP_PK = "PK";
 
+    public static final String PROP_FK = "FK";
+
+    public static final String PROP_UNIQUE = "UNIQUE";
+
     public static final String PROP_AUTO_INCREMENT = "AUTO_INCREMENT";
 
     public static final String PROP_ORDINAL = "ORDINAL";
@@ -82,6 +86,9 @@ public class MetaDiffEngine {
 
     @Resource
     private MetaTableSnapshotMapper snapshotMapper;
+
+    @Resource
+    private MetaTagRelMapper tagRelMapper;
 
     @Resource
     private MetaChangeMapper changeMapper;
@@ -409,6 +416,8 @@ public class MetaDiffEngine {
                     .eq(MetaColumnDO::getId, old.getId())
                     .set(MetaColumnDO::getSourceComment, old.getSourceComment())
                     .set(MetaColumnDO::getDefaultValue, old.getDefaultValue())
+                    .set(MetaColumnDO::getFkFlag, old.getFkFlag())
+                    .set(MetaColumnDO::getUniqueFlag, old.getUniqueFlag())
                     .set(MetaColumnDO::getDataType, old.getDataType())
                     .set(MetaColumnDO::getDataLength, old.getDataLength())
                     .set(MetaColumnDO::getDataPrecision, old.getDataPrecision())
@@ -426,6 +435,7 @@ public class MetaDiffEngine {
             update.setObjectStatus(MetaDbDO.OBJECT_STATUS_DELETED);
             update.setRevision(missing.getRevision() + 1);
             columnMapper.updateById(update);
+            tagRelMapper.retireBindings(MetaChangeDO.OBJECT_TYPE_COLUMN, missing.getId());
             mappingCommandService.revokeForRetiredColumn(missing.getId(), "源端字段已消失，撤销原身份的落标执行资格");
             changes.add(newChange(ctx, MetaChangeDO.OBJECT_TYPE_COLUMN, missing.getId(), table.getId(),
                     db.getId(), MetaChangeDO.TYPE_DELETE, null, missing.getColumnName(), null));
@@ -566,6 +576,16 @@ public class MetaDiffEngine {
             old.setPkFlag(cc.getPkFlag());
             level = MetaVersionUtils.maxLevel(level, MetaVersionUtils.LEVEL_MAJOR);
         }
+        if (!Objects.equals(old.getFkFlag(), cc.getFkFlag())) {
+            level = MetaVersionUtils.maxLevel(level, recordConstraintChange(ctx, db, table, old,
+                    PROP_FK, old.getFkFlag(), cc.getFkFlag(), changes));
+            old.setFkFlag(cc.getFkFlag());
+        }
+        if (!Objects.equals(old.getUniqueFlag(), cc.getUniqueFlag())) {
+            level = MetaVersionUtils.maxLevel(level, recordConstraintChange(ctx, db, table, old,
+                    PROP_UNIQUE, old.getUniqueFlag(), cc.getUniqueFlag(), changes));
+            old.setUniqueFlag(cc.getUniqueFlag());
+        }
         // 自增（MINOR）
         if (!Objects.equals(old.getAutoIncrementFlag(), cc.getAutoIncrementFlag())) {
             changes.add(newChange(ctx, MetaChangeDO.OBJECT_TYPE_COLUMN, old.getId(), table.getId(),
@@ -587,6 +607,14 @@ public class MetaDiffEngine {
 
     // ==================== 构建与写入 ====================
 
+    /** 能力/证据补录按 PATCH 记账，已确认有无的切换才视为约束结构变更。 */
+    private int recordConstraintChange(MetaCollectContext ctx, MetaDbDO db, MetaTableDO table, MetaColumnDO column,
+            String property, Integer before, Integer after, List<MetaChangeDO> changes) {
+        changes.add(newChange(ctx, MetaChangeDO.OBJECT_TYPE_COLUMN, column.getId(), table.getId(), db.getId(),
+                MetaChangeDO.TYPE_MODIFY, property, Objects.toString(before, null), Objects.toString(after, null)));
+        return before == null || after == null ? MetaVersionUtils.LEVEL_PATCH : MetaVersionUtils.LEVEL_MAJOR;
+    }
+
     /**
      * 构造元数据差异的字段。
      */
@@ -602,8 +630,6 @@ public class MetaDiffEngine {
                 .columnName(cc.getColumnName())
                 .revision(1)
                 .sensitiveFlag(0)
-                .fkFlag(0)
-                .uniqueFlag(0)
                 .objectStatus(MetaDbDO.OBJECT_STATUS_ACTIVE)
                 .firstInstanceId(ctx.getInstanceId())
                 .lastInstanceId(ctx.getInstanceId())
@@ -627,6 +653,8 @@ public class MetaDiffEngine {
         column.setNullableFlag(cc.getNullableFlag());
         column.setDefaultValue(cc.getDefaultValue());
         column.setPkFlag(cc.getPkFlag());
+        column.setFkFlag(cc.getFkFlag());
+        column.setUniqueFlag(cc.getUniqueFlag());
         column.setAutoIncrementFlag(cc.getAutoIncrementFlag());
     }
 
@@ -724,6 +752,8 @@ public class MetaDiffEngine {
             node.put("nullable", column.getNullableFlag());
             node.put("defaultValue", column.getDefaultValue());
             node.put("pk", column.getPkFlag());
+            node.put("fk", column.getFkFlag());
+            node.put("unique", column.getUniqueFlag());
             node.put("autoIncrement", column.getAutoIncrementFlag());
             columnNodes.add(node);
         }

@@ -71,7 +71,8 @@ const [FormModal, formModalApi] = useVbenModal({
 const { Grid, gridApi, load, selected } =
   useMetadataGrid<GovernanceMetaCollectTaskApi.CollectTask>(
     useGridColumns(),
-    (page) => getMetaCollectTaskPage({ ...page, ...filters }),
+    (page) =>
+      getMetaCollectTaskPage({ ...page, ...filters, createTimeByDay: true }),
     {
       schema: [
         {

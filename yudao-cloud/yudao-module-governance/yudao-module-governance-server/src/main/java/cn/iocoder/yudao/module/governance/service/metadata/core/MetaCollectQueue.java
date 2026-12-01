@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.governance.service.metadata.core;
 
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.*;
 import jakarta.annotation.Resource;
@@ -23,6 +24,9 @@ public class MetaCollectQueue {
 
     @Resource
     private MetaCollectInstanceMapper instances;
+
+    @Resource
+    private MetaCollectLogMapper logs;
 
     @Resource
     private TransactionTemplate transactions;
@@ -50,6 +54,10 @@ public class MetaCollectQueue {
         return transactions.execute(tx -> {
             instances.lockQueue();
             MetaCollectTaskDO task = tasks.lockTask(taskId);
+            if (expected != null && (task == null || !Objects.equals(task.getEnabled(), 1)
+                    || !Objects.equals(task.getScheduleEnabled(), 1) || !Objects.equals(task.getNextRunTime(), expected))) {
+                return null;
+            }
             if (task == null) {
                 throw exception(META_COLLECT_TASK_NOT_EXISTS);
             }
@@ -57,9 +65,6 @@ public class MetaCollectQueue {
                 throw exception(META_COLLECT_TASK_DISABLED_CANNOT_RUN);
             }
             if (expected != null) {
-                if (!Objects.equals(task.getScheduleEnabled(), 1) || !Objects.equals(task.getNextRunTime(), expected)) {
-                    return null;
-                }
                 tasks.update(null, Wrappers.lambdaUpdate(MetaCollectTaskDO.class).eq(MetaCollectTaskDO::getId, taskId)
                         .set(MetaCollectTaskDO::getNextRunTime, next));
             }
@@ -121,7 +126,9 @@ public class MetaCollectQueue {
                 }
                 queued.setStatus(1);
                 queued.setStage("CONNECT");
-                queued.setStartTime(LocalDateTime.now());
+                if (queued.getStartTime() == null) {
+                    queued.setStartTime(LocalDateTime.now());
+                }
                 queued.setExecutionToken(UUID.randomUUID().toString());
                 queued.setLeaseUntil(LocalDateTime.now().plusMinutes(5));
                 queued.setAttemptCount(Objects.requireNonNullElse(queued.getAttemptCount(), 0) + 1);
@@ -138,11 +145,18 @@ public class MetaCollectQueue {
     public void recoverExpired() {
         transactions.executeWithoutResult(tx -> {
             instances.lockQueue();
-            for (var instance : instances.selectList(new LambdaQueryWrapperX<MetaCollectInstanceDO>()
+            for (var candidate : instances.selectList(new LambdaQueryWrapperX<MetaCollectInstanceDO>()
                     .eq(MetaCollectInstanceDO::getStatus, 1)
                     .le(MetaCollectInstanceDO::getLeaseUntil, LocalDateTime.now()).last("LIMIT 100"))) {
+                var instance = instances.lockInstance(candidate.getId());
+                if (instance == null || !Objects.equals(instance.getStatus(), MetaCollectInstanceDO.STATUS_RUNNING)
+                        || instance.getLeaseUntil() == null || instance.getLeaseUntil().isAfter(LocalDateTime.now())) {
+                    continue;
+                }
                 boolean retry = Objects.requireNonNullElse(instance.getAttemptCount(), 0) < 3;
-                instances.update(null, Wrappers.lambdaUpdate(MetaCollectInstanceDO.class)
+                String message = retry ? "工作进程租约过期，重新扫描" : "连续三次工作进程丢失，请人工检查后重新触发";
+                var stats = retry ? null : committedStatistics(instance, 1);
+                int recovered = instances.update(stats, Wrappers.lambdaUpdate(MetaCollectInstanceDO.class)
                         .eq(MetaCollectInstanceDO::getId, instance.getId()).eq(MetaCollectInstanceDO::getStatus, 1)
                         .le(MetaCollectInstanceDO::getLeaseUntil, LocalDateTime.now())
                         .set(MetaCollectInstanceDO::getStatus, retry ? 0 : 3)
@@ -151,10 +165,39 @@ public class MetaCollectQueue {
                         .set(MetaCollectInstanceDO::getLeaseUntil, null)
                         .set(MetaCollectInstanceDO::getEndTime, retry ? null : LocalDateTime.now())
                         .set(MetaCollectInstanceDO::getErrorType, "WORKER_LOST")
-                        .set(MetaCollectInstanceDO::getRemark,
-                                retry ? "工作进程租约过期，重新扫描" : "连续三次工作进程丢失，请人工检查后重新触发"));
+                        .set(MetaCollectInstanceDO::getRemark, message));
+                if (recovered > 0) {
+                    logs.insert(MetaCollectLogDO.builder().instanceId(instance.getId()).taskId(instance.getTaskId())
+                            .logTime(LocalDateTime.now()).logLevel(retry ? MetaCollectLogDO.LEVEL_WARN : MetaCollectLogDO.LEVEL_ERROR)
+                            .stage(instance.getStage()).content(message + "（WORKER_LOST）").build());
+                }
             }
         });
+    }
+
+    /** 只返回本实例已提交的统计字段，供成功、部分失败或重试耗尽时生成同口径报告。 */
+    MetaCollectInstanceDO committedStatistics(MetaCollectInstanceDO instance, int failCount) {
+        MetaCollectInstanceDO stats;
+        if (Objects.equals(instance.getCollectType(), 2)) {
+            stats = instances.selectOne(new LambdaQueryWrapperX<MetaCollectInstanceDO>()
+                    .eq(MetaCollectInstanceDO::getId, instance.getId())
+                    .select(MetaCollectInstanceDO::getFileCount, MetaCollectInstanceDO::getTableAdd,
+                            MetaCollectInstanceDO::getTableUpdate, MetaCollectInstanceDO::getTableDelete,
+                            MetaCollectInstanceDO::getColumnAdd, MetaCollectInstanceDO::getColumnUpdate,
+                            MetaCollectInstanceDO::getColumnDelete));
+        } else {
+            stats = instances.selectStructureStatistics(instance.getId());
+        }
+        Map<String, Object> report = new LinkedHashMap<>();
+        report.put("tableAdd", stats.getTableAdd());
+        report.put("tableUpdate", stats.getTableUpdate());
+        report.put("tableDelete", stats.getTableDelete());
+        report.put("columnAdd", stats.getColumnAdd());
+        report.put("columnUpdate", stats.getColumnUpdate());
+        report.put("columnDelete", stats.getColumnDelete());
+        report.put("failCount", failCount);
+        stats.setReport(JsonUtils.toJsonString(report));
+        return stats;
     }
 
     /**

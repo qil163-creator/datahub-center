@@ -83,6 +83,12 @@ public final class MetaCollectedModel {
         /** 是否主键：0-否 1-是 */
         private Integer pkFlag;
 
+        /** 是否属于外键，null 表示来源未提供。 */
+        private Integer fkFlag;
+
+        /** 是否有单列唯一约束，null 表示来源未提供。 */
+        private Integer uniqueFlag;
+
         /** 是否自增：0-否 1-是 */
         private Integer autoIncrementFlag;
 

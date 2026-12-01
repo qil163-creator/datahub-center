@@ -25,6 +25,7 @@ import { useObjectRequest } from '#/hooks/use-object-request';
 import PublishedStandardPicker from '#/views/governance/components/published-standard-picker.vue';
 
 import { metadataIcon } from '../../metadata-common/icons';
+import { constraintFlag } from '../data';
 
 defineOptions({ name: 'GovernanceMetaObjectColumnBizForm' });
 
@@ -46,7 +47,8 @@ const physicalFields = computed(() => [
   ['是否必填', physical.value?.nullableFlag === 0 ? '是' : '否'],
   ['默认值', physical.value?.defaultValue],
   ['是否主键', physical.value?.pkFlag === 1 ? '是' : '否'],
-  ['是否外键', physical.value?.fkFlag === 1 ? '是' : '否'],
+  ['是否外键', constraintFlag(physical.value?.fkFlag)],
+  ['单列唯一', constraintFlag(physical.value?.uniqueFlag)],
 ]);
 const bindingLabel = ref('');
 const identity = ref('closed');
@@ -190,8 +192,8 @@ watch(
     >
       <div class="column-physical-grid">
         <div v-for="(item, index) in physicalFields" :key="index">
-          <label>{{ item[0] }}</label
-          ><Input :value="String(item[1] ?? '-')" disabled />
+          <label>{{ item[0] }}</label>
+          <Input :value="String(item[1] ?? '-')" disabled />
         </div>
       </div>
       <div class="form-item">

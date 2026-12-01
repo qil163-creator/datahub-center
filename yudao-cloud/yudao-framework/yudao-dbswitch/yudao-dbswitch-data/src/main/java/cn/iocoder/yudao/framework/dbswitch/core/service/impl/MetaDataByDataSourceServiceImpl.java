@@ -5,11 +5,13 @@ import cn.iocoder.yudao.framework.dbswitch.common.util.DatabaseAwareUtils;
 import cn.iocoder.yudao.framework.dbswitch.core.database.AbstractDatabase;
 import cn.iocoder.yudao.framework.dbswitch.spi.DbSwitchProductRegistry;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
+import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnConstraints;
 import cn.iocoder.yudao.framework.dbswitch.core.model.IndexDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableData;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableMeta;
 import cn.iocoder.yudao.framework.dbswitch.core.model.TableDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.service.IMetaDataByDatasourceService;
+import cn.iocoder.yudao.framework.dbswitch.core.schema.nativecatalog.ColumnConstraintCatalog;
 import cn.iocoder.yudao.framework.dbswitch.core.util.GenerateSqlUtils;
 
 import javax.sql.DataSource;
@@ -18,6 +20,7 @@ import java.sql.SQLException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -242,6 +245,12 @@ public class MetaDataByDataSourceServiceImpl implements IMetaDataByDatasourceSer
         } catch (SQLException se) {
             throw new RuntimeException(se);
         }
+    }
+
+    /** 读取可验证的列约束；源目录读取异常按原有元数据服务合同向上传递。 */
+    @Override
+    public Optional<Map<String, ColumnConstraints>> queryTableColumnConstraints(String schemaName, String tableName) {
+        return ColumnConstraintCatalog.read(dataSource, type, schemaName, tableName);
     }
 
     /**

@@ -38,7 +38,10 @@ public class MetaCollectTaskPageReqVO extends PageParam {
     @Schema(description = "任务上下线：0-下线 1-上线", example = "1")
     private Integer enabled;
 
-    @Schema(description = "创建时间")
+    @Schema(description = "是否按自然日筛选创建时间；false 为精确闭区间，省略时兼容旧日期选择器的双零点范围")
+    private Boolean createTimeByDay;
+
+    @Schema(description = "创建时间范围")
     @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND)
     private LocalDateTime[] createTime;
 

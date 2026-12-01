@@ -62,6 +62,12 @@ export function optionColor(
   return options.find((item) => item.value === value)?.color ?? 'default';
 }
 
+/** 源端尚未确认的约束显示为未知。 */
+export function constraintFlag(value?: null | number) {
+  if (value === 1) return '是';
+  return value === 0 ? '否' : '未知';
+}
+
 /** 注释展示：平台注释优先于源库注释 */
 export function displayComment(row: {
   customComment?: string;
@@ -75,7 +81,7 @@ export function formatTime(value?: null | number | string) {
   if (value === null || value === undefined || value === '') {
     return '-';
   }
-  return (formatDateTime(value) as string) || '-';
+  return formatDateTime(value) || '-';
 }
 
 /** 存储大小展示 */
