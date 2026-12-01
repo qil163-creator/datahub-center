@@ -58,6 +58,32 @@ class QualityReportServiceTest {
         assertNull(incomplete.rules().getLast().problemRatio());
     }
 
+    @Test void radarUsesFrozenWeightsWithinEachDimensionAndKeepsTheSeparateRowProblemRatio() {
+        var service = new QualityReportService();
+        var instances = mock(QualityTaskInstanceMapper.class);
+        var audits = mock(QualityAuditLogMapper.class);
+        ReflectionTestUtils.setField(service, "instances", instances);
+        ReflectionTestUtils.setField(service, "audits", audits);
+        ReflectionTestUtils.setField(service, "issues", mock(QualityIssueDataMapper.class));
+        var frozen = new QualityTaskExecutor.GateDefinition();
+        frozen.setRuleWeights(java.util.Map.of(1L, new BigDecimal("3"), 2L, BigDecimal.ONE, 3L, BigDecimal.TEN));
+        frozen.setRules(List.of(QualityRuleDO.builder().id(1L).qualityDim("ACCURACY").build(),
+                QualityRuleDO.builder().id(2L).qualityDim("ACCURACY").build(),
+                QualityRuleDO.builder().id(3L).qualityDim("COMPLETENESS").build()));
+        var run = QualityTaskInstanceDO.builder().id(9L).taskId(7L).instanceStatus("SUCCESS")
+                .definitionSnapshot(JsonUtils.toJsonString(frozen)).build();
+        when(instances.selectById(9L)).thenReturn(run);
+        when(audits.selectListByInstanceId(9L)).thenReturn(List.of(
+                QualityAuditLogDO.builder().id(21L).ruleId(1L).resultType("FAIL").totalCount(8L).failCount(4L).build(),
+                QualityAuditLogDO.builder().id(22L).ruleId(2L).resultType("PASS").totalCount(8L).failCount(0L).build(),
+                QualityAuditLogDO.builder().id(23L).ruleId(3L).resultType("PASS").totalCount(8L).failCount(0L).build()));
+        var dimensions = service.report(9L, 7).dimensions();
+        assertEquals("25.00", dimensions.getFirst().score());
+        assertEquals("25.00", dimensions.getFirst().problemRatio());
+        assertNull(dimensions.get(1).score());
+        assertEquals("100.00", dimensions.getLast().score());
+    }
+
     @Test void exactDecimalFieldsAreStringsOnTheJsonWire() {
         var instance = new QualityTaskInstanceRespVO();
         instance.setScore(new BigDecimal("99.12345678901234567890")); instance.setPassRate(new BigDecimal("0.00000000000000000001"));

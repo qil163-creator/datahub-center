@@ -24,8 +24,8 @@ public class IntegrationRuntimeProperties {
     private Set<String> dataxDorisWorkerGroups = Set.of();
     /** 在 DataX Doris 脚本 Worker 中按平台编号部署的来源和目标连接。 */
     private Set<Long> dataxDorisDatabaseIds = Set.of();
-    /** 已部署独立 DB Switch 程序及受管连接的 Worker 分组。 */
-    private Set<String> dbSwitchWorkerGroups = Set.of();
+    /** 已安装 DBSWITCH 原生任务插件、独立程序与受管连接的 Worker 分组。 */
+    private Set<String> dbSwitchPluginWorkerGroups = Set.of();
     /** 管理员在对应 Worker 中按平台连接编号部署过的结构化 JDBC 连接。 */
     private Set<Long> dbSwitchDatabaseIds = Set.of();
     /** 已部署 SeaTunnel 及整库同步执行脚本的受管 Worker 分组。 */

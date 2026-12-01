@@ -63,7 +63,7 @@ class QualityTaskExecutionIdentityTest {
         var executor=spy(new QualityTaskExecutor()); var mapper=mock(QualityTaskInstanceMapper.class);
         var authorization=mock(QualityRunAuthorizationService.class);
         ReflectionTestUtils.setField(executor,"instanceMapper",mapper); ReflectionTestUtils.setField(executor,"gateAuthorization",authorization);
-        var task=QualityTaskDO.builder().id(1L).taskName("检查").ownerUserId(20L).build();
+        var task=QualityTaskDO.builder().id(1L).taskName("检查").ownerUserId(20L).delayExecTime(1).build();
         doReturn("{}").when(executor).snapshotTaskDefinition(task); doNothing().when(executor).dispatchGate(any());
         when(mapper.selectCountByTaskId(1L)).thenReturn(0L);
         doAnswer(call->{QualityTaskInstanceDO run=call.getArgument(0);run.setId(40L);return 1;}).when(mapper).insert(any(QualityTaskInstanceDO.class));
@@ -73,6 +73,10 @@ class QualityTaskExecutionIdentityTest {
             executor.submit(task,QualityTaskInstanceDO.RUN_TYPE_SCHEDULE,"schedule");
         }
         var runs=org.mockito.ArgumentCaptor.forClass(QualityTaskInstanceDO.class); verify(mapper,times(2)).insert(runs.capture());
+        for (var run : runs.getAllValues()) {
+            assertNotNull(run.getCreateTime());
+            assertEquals(run.getCreateTime().plusMinutes(1), run.getDueAt());
+        }
         assertEquals(10L,runs.getAllValues().get(0).getExecutionUserId());
         assertEquals(20L,runs.getAllValues().get(1).getExecutionUserId());
         verify(authorization).require(1L,10L);verify(authorization).require(1L,20L);

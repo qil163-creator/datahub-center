@@ -184,7 +184,6 @@ const selectedTarget = computed(() => targetDatabases.value.find((database) =>
 const workerGroups = computed(() => native.value
   ? workerGroupsForTarget(currentEngine.value, selectedTarget.value?.productId, engineCapability.value)
   : undefined);
-const hasDedicatedDataxWorker = computed(() => currentEngine.value === 'DATAX' && workerGroups.value !== undefined);
 function typeOptions(
   items: ReturnType<typeof databaseChoices>,
   unsupported: string,
@@ -316,7 +315,7 @@ function setEngine(value: unknown) {
 }
 function selectDedicatedWorkerGroup() {
   const allowedGroups = workerGroups.value;
-  if (hasDedicatedDataxWorker.value && allowedGroups?.length && !allowedGroups.includes(config.value.workerGroup ?? '')) {
+  if (allowedGroups?.length && !allowedGroups.includes(config.value.workerGroup ?? '')) {
     config.value.workerGroup = allowedGroups[0];
   }
 }
@@ -473,7 +472,7 @@ async function load() {
     if (current()) loading.value = false;
   }
 }
-function validation() {
+function validation(checkWorkerGroup: boolean) {
   if (!existing.value && !executionEngines.value.some((item) => item.value === config.value.engine && !item.disabled))
     return '当前没有可用于整库同步的执行引擎';
   if (!config.value.taskName.trim()) return '请输入任务名称';
@@ -519,7 +518,7 @@ function validation() {
       return error instanceof Error ? error.message : '请检查 Cron 表达式';
     }
   }
-  if (step.value === 3 && hasDedicatedDataxWorker.value && !workerGroups.value?.includes(config.value.workerGroup ?? '')) {
+  if (checkWorkerGroup && workerGroups.value && !workerGroups.value.includes(config.value.workerGroup ?? '')) {
     return '请选择可执行当前目标同步的 Worker 分组。';
   }
   return '';
@@ -528,7 +527,7 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
   if (!writable.value || tableLoading.value || optionError.value) return;
   if ((action === 'publish' || action === 'validate') && engineUnavailable.value) return;
   if (action === 'publish' && (!native.value || !canRelease.value)) return;
-  error.value = validation();
+  error.value = validation(action === 'publish' || action === 'validate');
   validationNotice.value = '';
   if (error.value) return;
   const current = saver.begin();

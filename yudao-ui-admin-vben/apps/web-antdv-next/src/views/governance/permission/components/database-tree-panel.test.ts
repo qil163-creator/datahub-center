@@ -36,10 +36,10 @@ vi.mock('antdv-next', () => {
         h('div', slots.default?.()),
   });
   return {
+    App: { useApp: () => ({ message: { warning: vi.fn() } }) },
     Spin: wrapper,
     Tag: wrapper,
     Tooltip: wrapper,
-    message: { warning: vi.fn() },
     Button: defineComponent({
       setup:
         (_, { attrs, slots }) =>

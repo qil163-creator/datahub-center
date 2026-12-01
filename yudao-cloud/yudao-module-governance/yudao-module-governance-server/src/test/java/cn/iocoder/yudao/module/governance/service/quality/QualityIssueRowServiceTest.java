@@ -7,6 +7,8 @@ import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.issue.*;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.quality.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedStatic;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -201,5 +203,71 @@ class QualityIssueRowServiceTest {
         assertThrows(ServiceException.class, () -> service.act(action(key, 0)));
         verify(transactions).rollback(any());
         verify(states, times(1)).recordAction(anyLong(), anyString(), anyLong(), anyString(), anyString(), anyInt(), anyString(), anyString(), anyString(), nullable(Long.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "UNDO_IGNORE,IGNORED,UNPROCESSED",
+            "DEFER,UNPROCESSED,DEFERRED",
+            "UNDO_DEFER,DEFERRED,UNPROCESSED",
+            "RETURN,PENDING_REPAIR,UNPROCESSED"
+    })
+    void checksCurrentStateAndAuditsTransitionWithOriginalOrder(String command, String before, String after) {
+        var key = service.page(query()).getList().getFirst().getRowKey();
+        var saved = new QualityIssueRowStateDO();
+        saved.setRowKey(key);
+        saved.setState(before);
+        saved.setRevision(2);
+        saved.setWorkOrderId(41L);
+        when(states.selectStates(anyLong(), any())).thenReturn(List.of(saved));
+        var request = action(key, 2);
+        request.setAction(command);
+        service.act(request);
+        verify(states).compareAndSet(5L, key, 2, command, "", "11", before, after, 41L);
+        verify(states).recordAction(eq(5L), eq(key), eq(11L), eq(command), eq(before), eq(2),
+                anyString(), anyString(), eq(after), eq(41L));
+        saved.setState(after);
+        assertThrows(ServiceException.class, () -> service.act(request));
+        verify(transactions, times(1)).getTransaction(any());
+    }
+
+    @Test void retryCreatesOneLinkedOrderForTwoRowsAndReusesItWhenReturned() {
+        var orders = mock(QualityWorkOrderService.class);
+        var orderMapper = mock(QualityWorkOrderMapper.class);
+        var issueLinks = mock(QualityWorkOrderIssueMapper.class);
+        ReflectionTestUtils.setField(service, "workOrders", orders);
+        ReflectionTestUtils.setField(service, "workOrderMapper", orderMapper);
+        ReflectionTestUtils.setField(service, "workOrderIssues", issueLinks);
+        rows(List.of(Map.of("amount", -1), Map.of("amount", -2)));
+        var selected = service.page(query()).getList();
+        var request = action(selected.getFirst().getRowKey(), 0);
+        request.setRows(selected.stream().map(row -> action(row.getRowKey(), 0).getRows().getFirst()).toList());
+        request.setAction("RETRY_REPAIR");
+        when(orders.createWorkOrder(argThat(order -> order.getTaskId().equals(2L)
+                && order.getIssueIds().equals(List.of(5L))))).thenReturn(41L);
+        service.act(request);
+        for (var row : selected) {
+            verify(states).compareAndSet(5L, row.getRowKey(), 0, "RETRY_REPAIR", "", "11",
+                    "UNPROCESSED", "PENDING_REPAIR", 41L);
+        }
+        when(states.selectStates(anyLong(), any())).thenReturn(selected.stream().map(row -> {
+            var saved = new QualityIssueRowStateDO();
+            saved.setRowKey(row.getRowKey());
+            saved.setRevision(2);
+            saved.setState("UNPROCESSED");
+            saved.setWorkOrderId(41L);
+            return saved;
+        }).toList());
+        var open = new QualityWorkOrderDO();
+        open.setCreatorUserId(11L);
+        open.setOrderStatus(QualityWorkOrderDO.STATUS_PENDING);
+        when(orderMapper.selectByIdForUpdate(41L)).thenReturn(open);
+        var link = new QualityWorkOrderIssueDO();
+        link.setIssueId(5L);
+        when(issueLinks.selectListByWorkOrderId(41L)).thenReturn(List.of(link));
+        request.getRows().forEach(row -> row.setRevision(2));
+        service.act(request);
+        verify(orders, times(1)).createWorkOrder(any());
+        verify(orderMapper).selectByIdForUpdate(41L);
     }
 }

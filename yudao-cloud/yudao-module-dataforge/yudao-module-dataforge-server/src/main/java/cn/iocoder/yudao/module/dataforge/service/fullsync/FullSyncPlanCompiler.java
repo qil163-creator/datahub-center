@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,6 +40,7 @@ class FullSyncPlanCompiler {
     private static final Set<String> PHYSICAL_TABLE = Set.of("TABLE", "BASE TABLE", "MANAGED_TABLE", "EXTERNAL_TABLE");
     private static final Set<String> SUPPORTED_TYPES = Set.of("INT2", "INT4", "INT8", "SMALLINT", "INTEGER", "BIGINT",
             "BOOL", "BOOLEAN", "DATE", "VARCHAR", "TEXT", "NUMERIC", "DECIMAL");
+    private static final String DB_SWITCH_PLUGIN_FINGERPRINT_SUFFIX = ":DBSWITCH:1";
     private static final int MAX_TABLES = 100;
     private static final int MAX_WORKER_PAYLOAD_LENGTH = 96 * 1024;
     private static final Pattern WORKER_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,62}");
@@ -68,7 +70,7 @@ class FullSyncPlanCompiler {
     }
 
     List<String> dbSwitchWorkerGroups() {
-        return properties.eligibleWorkerGroups(properties.getDbSwitchWorkerGroups(), properties.getDbSwitchDatabaseIds());
+        return properties.eligibleWorkerGroups(properties.getDbSwitchPluginWorkerGroups(), properties.getDbSwitchDatabaseIds());
     }
 
     Plan compile(Long wizardId, FullSyncWizardConfigVO config) {
@@ -88,7 +90,7 @@ class FullSyncPlanCompiler {
         Long targetId = config.getTargetDatabaseId();
         if (dbSwitch && (!dbSwitchWorkerGroups().contains(workerGroup)
                 || !properties.getDbSwitchDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
-            throw invalid("请为 DB Switch 配置已部署独立程序的 Worker 分组及受管数据连接");
+            throw invalid("请配置已部署 DBSWITCH 任务插件、运行程序及受管连接的 Worker 分组");
         }
         if (seaTunnel && (!catalogs.seaTunnelWorkerGroups().contains(workerGroup)
                 || !properties.getSeaTunnelDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
@@ -170,15 +172,15 @@ class FullSyncPlanCompiler {
                     taskType = "SEATUNNEL";
                     parameters = seaTunnelParameters(job);
                 } else {
-                    taskType = "SHELL";
-                    parameters = shellParameters("/opt/datahub/dbswitch/bin/run", job);
+                    taskType = "DBSWITCH";
+                    parameters = dbSwitchParameters(job);
                 }
             } else if (dataxDoris) {
                 requireWorkerIdentifiers("DataX 写入 Doris", input, output, columns);
                 taskType = "SHELL";
                 var job = new DataxDorisJob(sourceId.toString(), targetId.toString(), sourceProduct.name(),
                         input.schema(), input.table(), output.schema(), output.table(), columns, batchSize);
-                parameters = shellParameters("/opt/datahub/datax/bin/run", job);
+                parameters = dataxDorisParameters(job);
             } else {
                 taskType = repeatable ? "DATAX_UPSERT" : "DATAX";
                 parameters = FullSyncDataxAdapter.parameters(sourceBinding, targetBinding, sourceProduct, targetProduct,
@@ -196,19 +198,35 @@ class FullSyncPlanCompiler {
                 Objects.toString(target.getConfigurationRevision(), ""), tableEvidence, nodes,
                 config.getTaskPriority(), config.getExecutionStrategy(), config.getRetryTimes(),
                 config.getRetryInterval(), config.getDelayTime(), Objects.toString(config.getCron(), ""))));
+        if (dbSwitch) {
+            fingerprint = fingerprint + DB_SWITCH_PLUGIN_FINGERPRINT_SUFFIX;
+        }
         return new Plan(project, workerGroup, executionUser, environment, sourceBinding, targetBinding,
                 nativeDatax ? FullSyncDataxAdapter.datasourceType(sourceProduct) : null,
                 nativeDatax ? FullSyncDataxAdapter.datasourceType(targetProduct) : null,
                 List.copyOf(nodes), fingerprint, repeatable);
     }
 
-    private static Map<String, Object> shellParameters(String program, Object job) {
+    private static Map<String, Object> dbSwitchParameters(TableSyncJob job) {
+        byte[] json = JsonUtils.toJsonByte(job);
+        // Worker 会把结构化计划编码为无填充 Base64，运行程序按编码后的长度限流。
+        if (json.length > MAX_WORKER_PAYLOAD_LENGTH * 3 / 4) {
+            throw invalid("DB Switch 单表同步计划超出 Worker 参数上限");
+        }
+        var parameters = new LinkedHashMap<String, Object>();
+        parameters.put("job", JsonUtils.parseMap(new String(json, StandardCharsets.UTF_8)));
+        parameters.put("localParams", List.of());
+        parameters.put("resourceList", List.of());
+        return parameters;
+    }
+
+    private static Map<String, Object> dataxDorisParameters(DataxDorisJob job) {
         String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 JsonUtils.toJsonString(job).getBytes(StandardCharsets.UTF_8));
         if (payload.length() > MAX_WORKER_PAYLOAD_LENGTH) {
             throw invalid("单表同步计划超出 Worker 参数上限");
         }
-        return Map.of("rawScript", "exec " + program + " " + payload,
+        return Map.of("rawScript", "exec /opt/datahub/datax/bin/run " + payload,
                 "localParams", List.of(), "resourceList", List.of());
     }
 

@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.governance.service.master;
 
+import cn.iocoder.yudao.framework.datapermission.config.YudaoDataPermissionAutoConfiguration;
 import cn.iocoder.yudao.framework.dbswitch.core.service.GuardedMutationResult;
 import cn.iocoder.yudao.framework.mybatis.core.handler.DefaultDBFieldHandler;
 import cn.iocoder.yudao.framework.security.core.LoginUser;
@@ -81,6 +82,9 @@ class MasterDataWorkflowPostgreSqlTest {
         config.setMapUnderscoreToCamelCase(true); config.setLocalCacheScope(LocalCacheScope.STATEMENT);
         config.setEnvironment(new Environment("master-workflow-test", new SpringManagedTransactionFactory(), source));
         var interceptor = new MybatisPlusInterceptor();
+        // 与治理服务相同，分页投影在 PostgreSQL 执行前还会经过数据权限插件的 SQL 解析和重写。
+        var permissions = new YudaoDataPermissionAutoConfiguration();
+        permissions.dataPermissionRuleHandler(interceptor, permissions.dataPermissionRuleFactory(List.of()));
         config.addInterceptor(interceptor);
         for (Class<?> mapper : List.of(MasterModelMapper.class, MasterColumnMapper.class, MasterDataChangeMapper.class,
                 MasterChangeLogMapper.class, MasterCodeRuleMapper.class, MasterCodeCounterMapper.class)) config.addMapper(mapper);

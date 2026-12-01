@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+import cn.iocoder.yudao.framework.dolphinscheduler.model.WorkflowDefinitionParameters;
 import cn.iocoder.yudao.framework.etl.core.connection.EtlConnectionInfo;
 import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableColumnRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableMetaRespVO;
@@ -152,10 +153,10 @@ class FullSyncPlanCompilerTest {
     }
 
     @Test
-    void dbSwitchCompilesFixedWorkerCommandWithNoConnectionSecrets() {
+    void dbSwitchCompilesStructuredPluginParametersWithManagedConnectionIds() {
         when(runtime.environmentCode("DBSWITCH")).thenReturn(57L);
         allowPostgres("DBSWITCH");
-        properties.setDbSwitchWorkerGroups(Set.of("default", "unmanaged"));
+        properties.setDbSwitchPluginWorkerGroups(Set.of("default", "unmanaged"));
         properties.setDbSwitchDatabaseIds(Set.of(10L, 11L));
         properties.setDatabaseBindings(Map.of());
         usePostgresConnections();
@@ -163,6 +164,7 @@ class FullSyncPlanCompilerTest {
         var config = config();
         config.setEngine("DBSWITCH");
         config.setBatchSize(512);
+        config.setNativePlanFingerprint("previously-published");
 
         var plan = compiler.compile(9L, config);
 
@@ -171,30 +173,30 @@ class FullSyncPlanCompilerTest {
         assertNull(plan.sourceDatasourceId());
         assertEquals(57L, plan.environmentCode());
         var node = plan.nodes().getFirst();
-        assertEquals("SHELL", node.taskType());
-        String command = node.parameters().get("rawScript").toString();
-        String prefix = "exec /opt/datahub/dbswitch/bin/run ";
-        assertTrue(command.startsWith(prefix));
-        String payload = command.substring(prefix.length());
-        assertTrue(payload.matches("[a-zA-Z0-9_-]+"));
-        var job = JsonUtils.parseObject(new String(Base64.getUrlDecoder().decode(payload), StandardCharsets.UTF_8),
-                Map.class);
+        assertEquals("DBSWITCH", node.taskType());
+        assertEquals(Set.of("job", "localParams", "resourceList"), node.parameters().keySet());
+        var workflow = WorkflowDefinitionParameters.build("同步", "", plan.nodes(), List.of(35L),
+                new WorkflowDefinitionParameters.Execution("MEDIUM", "default", 57L, 0, 1, 0, "SERIAL_WAIT"));
+        var task = JsonUtils.parseArray(workflow.getTaskDefinitionJson(), Map.class).getFirst();
+        assertEquals("DBSWITCH", task.get("taskType"));
         assertEquals(Map.ofEntries(Map.entry("sourceDatabaseId", "10"), Map.entry("targetDatabaseId", "11"),
                 Map.entry("sourceProduct", "POSTGRESQL"), Map.entry("targetProduct", "POSTGRESQL"),
                 Map.entry("sourceSchema", "public"), Map.entry("sourceTable", "orders"),
                 Map.entry("targetSchema", "public"), Map.entry("targetTable", "ods_orders"),
-                Map.entry("columns", List.of("id")), Map.entry("batchSize", 512), Map.entry("upsertKeys", List.of())), job);
+                Map.entry("columns", List.of("id")), Map.entry("batchSize", 512), Map.entry("upsertKeys", List.of())),
+                ((Map<?, ?>) task.get("taskParams")).get("job"));
 
+        assertTrue(plan.fingerprint().matches("[0-9a-f]{64}:DBSWITCH:1"));
+        config.setNativePlanFingerprint(plan.fingerprint());
+        assertEquals(plan.fingerprint(), compiler.compile(9L, config).fingerprint());
         config.setExecutionMethod("CRON");
         config.setTaskType(3);
         config.setCron("0 0 3 * * ?");
         var cron = compiler.compile(9L, config);
         assertTrue(cron.repeatable());
-        assertEquals("SHELL", cron.nodes().getFirst().taskType());
-        String cronCommand = cron.nodes().getFirst().parameters().get("rawScript").toString();
-        var cronJob = JsonUtils.parseObject(new String(Base64.getUrlDecoder().decode(
-                cronCommand.substring(prefix.length())), StandardCharsets.UTF_8), Map.class);
-        assertEquals(List.of("id"), cronJob.get("upsertKeys"));
+        assertNotEquals(plan.fingerprint(), cron.fingerprint());
+        assertEquals("DBSWITCH", cron.nodes().getFirst().taskType());
+        assertEquals(List.of("id"), ((Map<?, ?>) cron.nodes().getFirst().parameters().get("job")).get("upsertKeys"));
     }
 
     private void allowPostgres(String engine) {
@@ -204,8 +206,10 @@ class FullSyncPlanCompilerTest {
     }
 
     @Test
-    void dbSwitchRejectsUnconfiguredWorkerBeforeAccessingDatabase() {
+    void dbSwitchRequiresPluginWorkerBeforeAccessingDatabase() {
         when(runtime.environmentCode("DBSWITCH")).thenReturn(57L);
+        properties.setDbSwitchDatabaseIds(Set.of(10L, 11L));
+        assertTrue(compiler.dbSwitchWorkerGroups().isEmpty());
         var config = config();
         config.setEngine("DBSWITCH");
         assertThrows(ServiceException.class, () -> compiler.compile(9L, config));

@@ -1,0 +1,163 @@
+{
+  "date": "2026-12-01",
+  "schedulerVersion": "3.4.2",
+  "database": "PostgreSQL 16",
+  "scope": "独立测试环境。通过登录后的 DataForge 整库同步 HTTP 接口完成新建、验证、发布、执行及实例日志查询。",
+  "pluginSha256": "3b8eb4b1009c6693e9071e8535cb89e10380ab04f543e5505cafa4399635ab2d",
+  "results": [
+    {
+      "case": "dbswitch",
+      "wizardId": "1",
+      "workflowDefinitionCode": "191199525193248",
+      "instanceId": "1",
+      "state": "SUCCESS",
+      "trigger": "START_PROCESS",
+      "nodes": [
+        {
+          "id": 2,
+          "type": "DBSWITCH",
+          "state": "SUCCESS"
+        },
+        {
+          "id": 1,
+          "type": "DBSWITCH",
+          "state": "SUCCESS"
+        }
+      ],
+      "logLines": 61,
+      "nodeLogSections": 2,
+      "sourceTargetChecks": {
+        "sync_dbswitch_a": true,
+        "sync_dbswitch_b": true
+      },
+      "logExcerpt": [
+        "DB Switch 表执行结果=成功，已读取=2，已确认写入=2",
+        "DB Switch 同步成功，已确认写入行数=2",
+        "DB Switch 表执行结果=成功，已读取=2，已确认写入=2",
+        "DB Switch 同步成功，已确认写入行数=2"
+      ],
+      "confirmedRowsPerTarget": {
+        "sync_dbswitch_a": 2,
+        "sync_dbswitch_b": 2
+      }
+    },
+    {
+      "case": "dbswitch",
+      "wizardId": "1",
+      "workflowDefinitionCode": "191199525193248",
+      "instanceId": "3",
+      "state": "SUCCESS",
+      "trigger": "SCHEDULER",
+      "nodes": [
+        {
+          "id": 7,
+          "type": "DBSWITCH",
+          "state": "SUCCESS"
+        },
+        {
+          "id": 4,
+          "type": "DBSWITCH",
+          "state": "SUCCESS"
+        }
+      ],
+      "logLines": 61,
+      "nodeLogSections": 2,
+      "sourceTargetChecks": {
+        "sync_dbswitch_a": true,
+        "sync_dbswitch_b": true
+      },
+      "logExcerpt": [
+        "DB Switch 表执行结果=成功，已读取=2，已确认写入=2",
+        "DB Switch 同步成功，已确认写入行数=2",
+        "DB Switch 表执行结果=成功，已读取=2，已确认写入=2",
+        "DB Switch 同步成功，已确认写入行数=2"
+      ],
+      "confirmedRowsPerTarget": {
+        "sync_dbswitch_a": 2,
+        "sync_dbswitch_b": 2
+      },
+      "updatedNameVerified": "甲-更新"
+    },
+    {
+      "case": "datax",
+      "wizardId": "3",
+      "workflowDefinitionCode": "191199560733216",
+      "instanceId": "4",
+      "state": "SUCCESS",
+      "trigger": "START_PROCESS",
+      "nodes": [
+        {
+          "id": 6,
+          "type": "DATAX",
+          "state": "SUCCESS"
+        },
+        {
+          "id": 5,
+          "type": "DATAX",
+          "state": "SUCCESS"
+        }
+      ],
+      "logLines": 385,
+      "nodeLogSections": 2,
+      "sourceTargetChecks": {
+        "sync_datax_a": true,
+        "sync_datax_b": true
+      },
+      "logExcerpt": [
+        "读出记录总数                    :                   2",
+        "读写失败总数                    :                   0",
+        "读出记录总数                    :                   2",
+        "读写失败总数                    :                   0"
+      ],
+      "confirmedRowsPerTarget": {
+        "sync_datax_a": 2,
+        "sync_datax_b": 2
+      }
+    },
+    {
+      "case": "reject",
+      "wizardId": "2",
+      "workflowDefinitionCode": "191199557402144",
+      "instanceId": "2",
+      "state": "FAILURE",
+      "trigger": "START_PROCESS",
+      "nodes": [
+        {
+          "id": 3,
+          "type": "DBSWITCH",
+          "state": "FAILURE"
+        }
+      ],
+      "logLines": 32,
+      "nodeLogSections": 1,
+      "logExcerpt": [
+        "DB Switch 表执行结果=失败，已读取=2，已确认写入=0",
+        "DB Switch 同步未完整成功，请核对已提交行"
+      ],
+      "rowsPerTarget": {
+        "sync_reject_a": 0,
+        "sync_reject_b": 0
+      },
+      "targetsStayedEmpty": {
+        "sync_reject_a": true,
+        "sync_reject_b": true
+      }
+    },
+    {
+      "case": "stop",
+      "wizardId": "4",
+      "workflowDefinitionCode": "191199864637984",
+      "instanceId": "5",
+      "state": "STOPPED",
+      "schedulerState": "STOP",
+      "dbSwitchWasWaitingForWrite": true,
+      "runnerExited": true,
+      "rowsAfterStop": 0,
+      "logLines": 81,
+      "logExcerpt": [
+        "DB Switch 执行数据同步失败"
+      ],
+      "trigger": "START_PROCESS"
+    }
+  ]
+}

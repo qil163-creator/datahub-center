@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.governance.service.quality;
 
+import cn.iocoder.yudao.framework.quality.core.audit.AuditSqlRegistry;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.quality.QualityAuditLogMapper;
 import cn.iocoder.yudao.module.governance.service.master.MasterDatabaseResolver;
@@ -19,10 +20,19 @@ class QualityTaskExecutorConnectionTest {
         var connection = mock(Connection.class); var info = new MasterDatabaseResolver.ConnectionInfo();
         when(resolver.createDataSource(info)).thenReturn(pool); when(pool.getConnection()).thenReturn(connection);
         var executor = QualityRuntimeFixture.executor(); ReflectionTestUtils.setField(executor, "databaseResolver", resolver);
+        ReflectionTestUtils.setField(executor, "auditSqlRegistry", mock(AuditSqlRegistry.class));
+        ReflectionTestUtils.setField(executor, "auditLogMapper", mock(QualityAuditLogMapper.class));
         var results = new ArrayList<QualityAuditLogDO>();
+        var object = QualityCheckObjectDO.builder().id(3L).build();
+        var rule = QualityRuleDO.builder().id(4L).build();
         QualityRuntimeFixture.executeObject(executor, 1L, QualityTaskDO.builder().id(2L).build(), info,
-                QualityCheckObjectDO.builder().id(3L).build(), List.of(), results);
-        assertTrue(results.isEmpty()); verify(resolver).createDataSource(info);
+                object, List.of(), results);
+        verifyNoInteractions(resolver);
+        QualityRuntimeFixture.executeObject(executor, 1L, QualityTaskDO.builder().id(2L).build(), info,
+                object, List.of(rule), results);
+        assertEquals(1, results.size());
+        assertEquals(rule.getId(), results.getFirst().getRuleId());
+        verify(resolver).createDataSource(info);
         verify(connection).close(); verify(pool).close(); verify(connection, never()).commit(); verify(connection, never()).rollback();
     }
 

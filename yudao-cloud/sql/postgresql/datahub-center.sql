@@ -1,4 +1,4 @@
--- Included migrations through: 0316
+-- Included migrations through: 0317
 -- 0128 仅为首次统一前显式开启的测试数据清空；新库安装不执行清空，其结构与数据不受影响。
 -- 仅用于全新数据库，禁止在已有环境重复导入；已有库必须按编号执行增量迁移。
 -- 此基线供统一模型新版应用使用；旧版应用不兼容 0127 删除业务过程与业务对象后的结构。
@@ -69314,6 +69314,21 @@ COMMIT;
 -- 0314：保存关联已有授权时确认的交付字段。
 ALTER TABLE "datahub-center".dh_market_demand_match ADD COLUMN IF NOT EXISTS linked_grant_columns text;
 COMMENT ON COLUMN "datahub-center".dh_market_demand_match.linked_grant_columns IS '需求方关联已有授权时确认的交付物理字段（JSON 数组）；其他匹配方式为空';
+
+-- 0317：补全下列外键依赖的工单编号唯一索引。
+-- 部分旧库缺少工单编号唯一索引，行处置建立工单外键前须补齐。
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_index idx
+        JOIN pg_catalog.pg_attribute col ON col.attrelid = idx.indrelid AND col.attname = 'id'
+        WHERE idx.indrelid = '"datahub-center".dh_governance_quality_work_order'::regclass
+          AND idx.indisunique AND idx.indisvalid AND idx.indimmediate
+          AND idx.indpred IS NULL AND idx.indnkeyatts = 1 AND idx.indkey[0] = col.attnum
+    ) THEN
+        CREATE UNIQUE INDEX uk_dh_quality_work_order_id ON "datahub-center".dh_governance_quality_work_order (id);
+    END IF;
+END $$;
 
 -- 0315：问题明细处置与问题工单关联。
 ALTER TABLE "datahub-center".dh_governance_quality_issue_row_state

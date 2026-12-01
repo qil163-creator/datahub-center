@@ -59,9 +59,9 @@ public class FullSyncWizardController {
                         datax.sourceProducts(), datax.targetProducts(), datax.periodicTargetProducts(), datax.targetsBySource(),
                         dorisGroups.isEmpty() ? Map.of() : Map.of("DORIS", dorisGroups),
                         dorisGroups.isEmpty() ? Map.of("DORIS", "需配置 DataX Doris 运行程序和受管 Worker 分组") : Map.of()),
-                new EngineCapability("DBSWITCH", !workerGroups.isEmpty(), workerGroups.isEmpty()
-                        ? "请配置 DB Switch 运行程序、受管 Worker 分组和数据连接"
-                        : "由 DolphinScheduler Worker 运行，支持具备读写能力的结构型连接器", workerGroups,
+                new EngineCapability("DBSWITCH", !workerGroups.isEmpty() && !dbSwitch.sourceProducts().isEmpty(), workerGroups.isEmpty()
+                        ? "请在受管 Worker 分组安装 DBSWITCH 任务插件、运行程序并登记数据连接"
+                        : "由 DolphinScheduler 的 DBSWITCH 任务节点执行，支持具备读写能力的结构型连接器", workerGroups,
                         dbSwitch.sourceProducts(), dbSwitch.targetProducts(), dbSwitch.periodicTargetProducts(),
                         dbSwitch.targetsBySource(), Map.of(), Map.of()),
                 new EngineCapability("SEATUNNEL", !seaTunnelGroups.isEmpty() && !seaTunnel.sourceProducts().isEmpty(),

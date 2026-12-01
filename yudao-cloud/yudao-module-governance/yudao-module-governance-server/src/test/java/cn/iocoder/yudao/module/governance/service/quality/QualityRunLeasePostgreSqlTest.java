@@ -5,9 +5,11 @@ import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.mybatis.core.handler.DefaultDBFieldHandler;
 import cn.iocoder.yudao.framework.quality.core.audit.AuditSqlRegistry;
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityCheckObjectDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityRuleDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityTaskDO;
+import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityTaskInstanceDO;
 import cn.iocoder.yudao.module.governance.dal.mysql.quality.QualityAlertMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.quality.QualityAuditLogMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.quality.QualityIssueDataMapper;
@@ -97,6 +99,7 @@ class QualityRunLeasePostgreSqlTest {
 
         executor = QualityRuntimeFixture.executor();
         ReflectionTestUtils.setField(executor, "instanceMapper", instances);
+        ReflectionTestUtils.setField(executor, "gateAuthorization", mock(QualityRunAuthorizationService.class));
         ReflectionTestUtils.setField(executor, "transactionTemplate",
                 new TransactionTemplate(new DataSourceTransactionManager(source)));
         ReflectionTestUtils.setField(executor, "auditLogMapper", sessions.getMapper(QualityAuditLogMapper.class));
@@ -113,7 +116,10 @@ class QualityRunLeasePostgreSqlTest {
         route.setProductType(ProductTypeEnum.POSTGRESQL);
         route.setSchema(schema);
         databases = mock(MasterDatabaseResolver.class);
-        when(databases.resolve(any(), any())).thenReturn(route);
+        when(databases.resolve(any(), any())).thenAnswer(call -> {
+            assertEquals(9L, SecurityFrameworkUtils.getLoginUserId());
+            return route;
+        });
         when(databases.createDataSource(route)).thenAnswer(call -> openSource());
         ReflectionTestUtils.setField(executor, "databaseResolver", databases);
         notify = mock(NotifyMessageSendApi.class);
@@ -207,16 +213,130 @@ class QualityRunLeasePostgreSqlTest {
         verifyNoInteractions(notify);
     }
 
+    @Test
+    void onlyReadyItemsForTheSubscribedGroupRunInPriorityOrder() throws Exception {
+        var low = definition();
+        low.getTask().setPriority("LOW");
+        enqueue(100L, low);
+        var high = definition();
+        high.getTask().setPriority("HIGH");
+        enqueue(101L, high);
+        var remote = definition();
+        remote.getTask().setWorkerGroup("quality");
+        enqueue(102L, remote);
+        var delayed = definition();
+        delayed.getTask().setDelayExecTime(1);
+        var submitted = LocalDateTime.now();
+        enqueue(103L, delayed);
+
+        executor.dispatchGate(100L);
+        awaitWorker();
+        assertEquals(List.of(101L, 100L), db.queryForList("SELECT id FROM " + PREFIX
+                + "task_instance WHERE instance_status='SUCCESS' ORDER BY start_time, id", Long.class));
+        assertEquals(List.of(102L, 103L), db.queryForList("SELECT id FROM " + PREFIX
+                + "task_instance WHERE instance_status='QUEUED' AND first_start_time IS NULL ORDER BY id", Long.class));
+        var dueAt = db.queryForObject("SELECT due_at FROM " + PREFIX + "task_instance WHERE id=103", LocalDateTime.class);
+        assertTrue(dueAt.isAfter(submitted.plusSeconds(59)));
+    }
+
+    @Test
+    void parallelObjectsSeeTheAuthorizedUserAndIdleThreadsReleaseTheirIdentity() throws Exception {
+        try (var objects = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            ReflectionTestUtils.setField(executor, "executor", objects);
+            assertNull(objects.submit(SecurityFrameworkUtils::getLoginUserId).get());
+            var definition = definition();
+            definition.getTask().setExecuteStrategy(QualityTaskDO.STRATEGY_PARALLEL);
+            var second = QualityCheckObjectDO.builder().id(3L).datasourceConnId(3L)
+                    .datasourceType("THIRD_PARTY").tableName("source_rows").build();
+            definition.setObjects(List.of(definition.getObjects().getFirst(), second));
+            when(databases.createDataSource(route)).thenAnswer(call -> {
+                assertEquals(9L, SecurityFrameworkUtils.getLoginUserId());
+                return openSource();
+            });
+            enqueue(100L, definition);
+            executor.dispatchGate(100L);
+            awaitWorker();
+            assertEquals("SUCCESS", status());
+            assertEquals(2, count("audit_log"));
+            assertNull(objects.submit(SecurityFrameworkUtils::getLoginUserId).get());
+            assertNull(workers.submit(SecurityFrameworkUtils::getLoginUserId).get());
+        }
+    }
+
+    @Test
+    void technicalErrorWaitsAndOnlyRetriesUnfinishedRules() throws Exception {
+        var definition = definition();
+        definition.getTask().setRetryCount(1);
+        definition.getTask().setRetryInterval(1);
+        definition.setRules(List.of(definition.getRules().getFirst(), rule(5L, "pending_column")));
+        enqueue(100L, definition);
+
+        executor.dispatchGate(100L);
+        awaitWorker();
+        assertEquals("QUEUED", status());
+        var dueAt = db.queryForObject("SELECT due_at FROM " + PREFIX + "task_instance", LocalDateTime.class);
+        var started = db.queryForObject("SELECT first_start_time FROM " + PREFIX + "task_instance", LocalDateTime.class);
+        assertFalse(dueAt.isBefore(started.plusMinutes(1)));
+        assertEquals(List.of(4L), db.queryForList("SELECT rule_id FROM " + PREFIX + "audit_log", Long.class));
+        assertEquals(1, count("issue_data"));
+        db.execute("ALTER TABLE source_rows ADD COLUMN pending_column integer DEFAULT 2");
+        executor.dispatchGate(100L);
+        awaitWorker();
+        assertEquals("QUEUED", status());
+        assertEquals(1, db.queryForObject("SELECT attempt_count FROM " + PREFIX + "task_instance", Integer.class));
+
+        // 推进测试实例的就绪时间，下一次扫描必须重用已提交的规则结果。
+        db.update("UPDATE " + PREFIX + "task_instance SET due_at = ?", LocalDateTime.now().minusSeconds(1));
+        executor.dispatchGate(100L);
+        awaitWorker();
+        assertEquals("SUCCESS", status());
+        assertEquals(2, db.queryForObject("SELECT attempt_count FROM " + PREFIX + "task_instance", Integer.class));
+        assertEquals(List.of(4L, 5L), db.queryForList("SELECT rule_id FROM " + PREFIX
+                + "audit_log ORDER BY rule_id", Long.class));
+        assertEquals(1, count("issue_data"));
+        assertEquals(1, count("alert"));
+    }
+
+    @Test
+    void exhaustedRetriesRecordOneFinalRuleErrorAndFailTheInstance() throws Exception {
+        var definition = definition();
+        definition.getTask().setRetryCount(1);
+        definition.setRules(List.of(rule(5L, "missing_column")));
+        enqueue(100L, definition);
+        executor.dispatchGate(100L);
+        awaitWorker();
+        assertEquals("FAILED", status());
+        assertEquals(2, db.queryForObject("SELECT attempt_count FROM " + PREFIX + "task_instance", Integer.class));
+        assertEquals(List.of("ERROR"), db.queryForList("SELECT result_type FROM " + PREFIX + "audit_log", String.class));
+        assertEquals(0, count("issue_data"));
+    }
+
     private void enqueue() {
+        enqueue(100L, definition());
+    }
+
+    private void enqueue(long id, QualityTaskExecutor.GateDefinition definition) {
+        var dispatch = new QualityTaskInstanceDO();
+        QualityTaskExecutor.prepareDispatch(dispatch, definition.getTask(), LocalDateTime.now());
+        db.update("INSERT INTO " + PREFIX + "task_instance (id, task_id, instance_status, definition_snapshot, "
+                + "execution_user_id, worker_group, priority, due_at, attempt_count) VALUES (?, 1, 'QUEUED', ?, 9, ?, ?, ?, ?)", id,
+                JsonUtils.toJsonString(definition), dispatch.getWorkerGroup(), dispatch.getPriority(),
+                dispatch.getDueAt(), dispatch.getAttemptCount());
+    }
+
+    private QualityTaskExecutor.GateDefinition definition() {
         var definition = new QualityTaskExecutor.GateDefinition();
         definition.setTask(QualityTaskDO.builder().id(1L).taskName("租约验证").retryCount(0).ownerUserId(9L).build());
         definition.setObjects(List.of(QualityCheckObjectDO.builder().id(2L).datasourceConnId(3L)
                 .datasourceType("THIRD_PARTY").tableName("source_rows").build()));
-        definition.setRules(List.of(QualityRuleDO.builder().id(4L).ruleName("校验空值").severity("HIGH")
-                .checkLevel("FIELD").strategyKey("NOT_NULL_VALIDATION").paramSchema("{\"column\":\"id\"}")
-                .collectIssueDetail(1).build()));
-        db.update("INSERT INTO " + PREFIX + "task_instance (id, task_id, instance_status, definition_snapshot) "
-                + "VALUES (100, 1, 'QUEUED', ?)", JsonUtils.toJsonString(definition));
+        definition.setRules(List.of(rule(4L, "id")));
+        return definition;
+    }
+
+    private QualityRuleDO rule(long id, String column) {
+        return QualityRuleDO.builder().id(id).ruleName("校验空值").severity("HIGH")
+                .checkLevel("FIELD").strategyKey("NOT_NULL_VALIDATION")
+                .paramSchema(JsonUtils.toJsonString(java.util.Map.of("column", column))).collectIssueDetail(1).build();
     }
 
     private HikariDataSource openSource() {

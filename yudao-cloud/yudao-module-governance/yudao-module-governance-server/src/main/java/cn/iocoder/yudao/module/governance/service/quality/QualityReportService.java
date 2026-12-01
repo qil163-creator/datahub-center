@@ -79,23 +79,22 @@ public class QualityReportService {
         List<QualityTaskInstanceDO> earlier = instances.selectList(new LambdaQueryWrapperX<QualityTaskInstanceDO>()
                 .eq(QualityTaskInstanceDO::getTaskId, selected.getTaskId()).lt(QualityTaskInstanceDO::getId, id)
                 .orderByDesc(QualityTaskInstanceDO::getId).last("LIMIT 1"));
-        Map<String, long[]> prior = earlier.isEmpty() ? Map.of()
+        Map<String, DimensionStats> prior = earlier.isEmpty() ? Map.of()
                 : stats(audits.selectListByInstanceId(earlier.getFirst().getId()), snapshot(earlier.getFirst()));
-        Map<String, long[]> totals = stats(logs, snapshot);
+        Map<String, DimensionStats> totals = stats(logs, snapshot);
         List<QualityReportRespVO.Dimension> dimensions = DIMENSIONS.stream().map(dimension -> {
-            long[] values = totals.getOrDefault(dimension, new long[4]);
-            long[] previous = prior.getOrDefault(dimension, new long[4]);
-            return new QualityReportRespVO.Dimension(dimension, Math.toIntExact(values[2]), values[1], values[0],
-                    values[3] > 0 ? null : percent(values[1], values[0]),
-                    values[3] > 0 ? null : percent(values[0] - values[1], values[0]),
-                    previous[3] > 0 ? null : percent(previous[1], previous[0]));
+            DimensionStats current = totals.getOrDefault(dimension, new DimensionStats());
+            DimensionStats previous = prior.get(dimension);
+            return new QualityReportRespVO.Dimension(dimension, current.logs.size(), current.issues, current.total,
+                    current.problemRatio(), current.score(snapshot == null ? null : snapshot.getRuleWeights()),
+                    previous == null ? null : previous.problemRatio());
         }).toList();
         Map<Long, QualityCheckObjectDO> objects = snapshot == null || snapshot.getObjects() == null ? Map.of()
                 : snapshot.getObjects().stream()
                 .collect(Collectors.toMap(QualityCheckObjectDO::getId, Function.identity(), (a, b) -> a));
         List<QualityReportRespVO.Rule> rules = logs.stream().map(log -> {
             var rule = frozenRule(snapshot, log);
-            var object = objects.get(log.getCheckObjectId());
+            var object = log.getCheckObjectId() == null ? null : objects.get(log.getCheckObjectId());
             List<String> fields = StrUtil.isBlank(log.getCheckField()) ? List.of() : Arrays.asList(
                     log.getCheckField().split(","));
             return new QualityReportRespVO.Rule(log.getId(), log.getId(), log.getRuleId(), log.getEvaluationId(),
@@ -116,23 +115,46 @@ public class QualityReportService {
     /**
      * 汇总质量报告的检查与问题数量。
      */
-    private Map<String, long[]> stats(List<QualityAuditLogDO> logs, QualityTaskExecutor.GateDefinition snapshot) {
-        Map<String, long[]> result = new LinkedHashMap<>();
+    private Map<String, DimensionStats> stats(List<QualityAuditLogDO> logs, QualityTaskExecutor.GateDefinition snapshot) {
+        Map<String, DimensionStats> result = new LinkedHashMap<>();
         for (var log : logs) {
             var rule = frozenRule(snapshot, log);
-            if (rule == null || rule.getQualityDim() == null) {
-                continue;
-            }
-            long[] entry = result.computeIfAbsent(rule.getQualityDim(), ignored -> new long[4]);
-            entry[2]++;
-            if (List.of(QualityAuditLogDO.RESULT_PASS, QualityAuditLogDO.RESULT_FAIL).contains(log.getResultType())) {
-                entry[0] += value(log.getTotalCount());
-                entry[1] += value(log.getFailCount());
-            } else {
-                entry[3]++;
+            if (rule != null && rule.getQualityDim() != null) {
+                result.computeIfAbsent(rule.getQualityDim(), ignored -> new DimensionStats()).add(log);
             }
         }
         return result;
+    }
+
+    private static final class DimensionStats {
+        private final List<QualityAuditLogDO> logs = new ArrayList<>();
+        private long total;
+        private long issues;
+        private boolean incomplete;
+
+        private void add(QualityAuditLogDO log) {
+            logs.add(log);
+            if (QualityAuditLogDO.RESULT_PASS.equals(log.getResultType())
+                    || QualityAuditLogDO.RESULT_FAIL.equals(log.getResultType())) {
+                total += value(log.getTotalCount());
+                issues += value(log.getFailCount());
+            } else {
+                incomplete = true;
+            }
+        }
+
+        private String problemRatio() {
+            return incomplete ? null : percent(issues, total);
+        }
+
+        private String score(Map<Long, BigDecimal> frozenWeights) {
+            if (frozenWeights == null) {
+                return incomplete ? null : percent(total - issues, total);
+            }
+            QualityRuleSetScore measured = QualityRuleSetScore.measure(frozenWeights, logs);
+            BigDecimal score = measured.score(measured.failed());
+            return score == null ? null : score.toPlainString();
+        }
     }
 
     /**

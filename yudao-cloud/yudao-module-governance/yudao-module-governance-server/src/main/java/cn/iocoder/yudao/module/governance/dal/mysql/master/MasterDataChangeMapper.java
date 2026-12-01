@@ -64,7 +64,7 @@ public interface MasterDataChangeMapper extends BaseMapperX<MasterDataChangeDO> 
             SELECT c.id, c.operation, c.status, c.applicant_id, c.create_time, c.reviewer_id, c.review_time,
                    COALESCE(m.table_cn, '已删除模型') AS model_name, n.row_count,
                    CASE WHEN n.row_count = 1 THEN (
-                       SELECT json_object_agg(k.name, (c.rows_json::jsonb -> 0) -> k.name)::text
+                       SELECT json_object_agg(k.name, jsonb_extract_path(CAST(c.rows_json AS jsonb), '0', k.name))::text
                        FROM dh_governance_master_column k
                        WHERE k.master_model_id = c.model_id AND k.pk = 1 AND k.deleted = 0
                    ) END AS primary_key_json

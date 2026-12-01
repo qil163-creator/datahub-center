@@ -1,6 +1,12 @@
 package cn.iocoder.yudao.module.governance.service.quality;
 
+import cn.iocoder.yudao.framework.common.enums.UserTypeEnum;
 import cn.iocoder.yudao.framework.common.util.concurrent.ThreadPoolUtils;
+import cn.iocoder.yudao.framework.security.core.LoginUser;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.concurrent.DelegatingSecurityContextExecutor;
+import org.springframework.security.core.context.SecurityContextHolder;
+import java.util.function.Supplier;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.date.DatePattern;
@@ -43,7 +49,6 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -297,6 +302,7 @@ public class QualityTaskExecutor {
 
     /** 所有入口在同一条实例记录中冻结调度设置；之后修改任务不影响已排队实例。 */
     static void prepareDispatch(QualityTaskInstanceDO instance, QualityTaskDO task, LocalDateTime submittedAt) {
+        instance.setCreateTime(submittedAt);
         instance.setWorkerGroup(StrUtil.blankToDefault(StrUtil.trim(task.getWorkerGroup()), "default"));
         instance.setPriority(StrUtil.blankToDefault(task.getPriority(), "MID"));
         instance.setDueAt(submittedAt.plusMinutes(Objects.requireNonNullElse(task.getDelayExecTime(), 0)));
@@ -370,9 +376,7 @@ public class QualityTaskExecutor {
         }, 30, 30, TimeUnit.SECONDS);
         try {
             try {
-                if (instance.getExecutionUserId() != null) {
-                    gateAuthorization.require(instance.getTaskId(), instance.getExecutionUserId());
-                }
+                gateAuthorization.require(instance.getTaskId(), instance.getExecutionUserId());
             } catch (cn.iocoder.yudao.framework.common.exception.ServiceException denied) {
                 finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "执行前授权或任务可用性校验未通过", List.of(), null);
                 return;
@@ -385,13 +389,30 @@ public class QualityTaskExecutor {
             if (definition == null || definition.getTask() == null) {
                 finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "缺少冻结检测计划", List.of(), null);
             } else {
-                execute(lease, definition);
+                asAuthorizedExecutionUser(instance.getExecutionUserId(), () -> {
+                    execute(lease, definition);
+                    return null;
+                });
             }
         } catch (Exception ex) {
             log.warn("[qualityGate][质检实例({})执行失败]", id, ex);
             finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "质量检查执行失败", List.of(), null);
         } finally {
             heartbeat.cancel(false);
+        }
+    }
+
+    /** 校验通过后仅在本次操作内绑定实例身份，让同步与并行 RPC 执行原有的数据权限检查。 */
+    private static <T> T asAuthorizedExecutionUser(Long userId, Supplier<T> action) {
+        var previous = SecurityContextHolder.getContext();
+        var current = SecurityContextHolder.createEmptyContext();
+        var principal = new LoginUser().setId(userId).setUserType(UserTypeEnum.ADMIN.getValue());
+        current.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(principal, null, List.of()));
+        SecurityContextHolder.setContext(current);
+        try {
+            return action.get();
+        } finally {
+            SecurityContextHolder.setContext(previous);
         }
     }
 
@@ -418,22 +439,15 @@ public class QualityTaskExecutor {
                 throw new IllegalArgumentException("质量 Worker 分组名称为空、重复或过长");
             }
             workers.put(name, new ThreadPoolExecutor(gateConcurrency, gateConcurrency, 0, TimeUnit.SECONDS,
-                    new SynchronousQueue<>(), runnable -> {
-                        Thread thread = new Thread(runnable, "quality-worker-" + name);
-                        thread.setDaemon(true);
-                        return thread;
-                    }));
+                    new SynchronousQueue<>(), Thread.ofPlatform().daemon(true).inheritInheritableThreadLocals(false)
+                            .name("quality-worker-" + name + "-", 1).factory()));
         }
         gateHeartbeat = ThreadPoolUtils.newDaemonScheduler(1, "quality-gate-heartbeat");
         dispatchPoller = ThreadPoolUtils.newDaemonScheduler(1, "quality-worker-poll");
-        AtomicInteger counter = new AtomicInteger();
         executor = new java.util.concurrent.ThreadPoolExecutor(2, 8, 60,
                 java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(64),
-                runnable -> {
-                    Thread thread = new Thread(runnable, "quality-task-" + counter.incrementAndGet());
-                    thread.setDaemon(true);
-                    return thread;
-                }, new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+                Thread.ofPlatform().daemon(true).inheritInheritableThreadLocals(false)
+                        .name("quality-task-", 1).factory(), new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
     }
 
     /** 各节点只监听本机订阅的持久队列；业务 cron 仍由 XXL-Job 触发。 */
@@ -479,7 +493,9 @@ public class QualityTaskExecutor {
         gateAuthorization.require(task.getId(), executionUserId);
         LocalDateTime now = LocalDateTime.now();
         int runNo = Math.toIntExact(instanceMapper.selectCountByTaskId(task.getId())) + 1;
-        String snapshot = snapshotTaskDefinition(task);
+        String snapshot = QualityTaskInstanceDO.RUN_TYPE_SCHEDULE.equals(runType)
+                ? asAuthorizedExecutionUser(executionUserId, () -> snapshotTaskDefinition(task))
+                : snapshotTaskDefinition(task);
         QualityTaskInstanceDO instance = QualityTaskInstanceDO.builder()
                 .taskId(task.getId())
                 .instanceName(task.getTaskName() + "-" + runNo + "-" + now.format(INSTANCE_TIME))
@@ -492,7 +508,7 @@ public class QualityTaskExecutor {
                 .executionUserId(executionUserId)
                 .totalCount(0L).passCount(0L).failCount(0L)
                 .build();
-        prepareDispatch(instance, task, now);
+        prepareDispatch(instance, task, LocalDateTime.now());
         instanceMapper.insert(instance);
         dispatchGate(instance.getId());
         return instance.getId();
@@ -526,10 +542,11 @@ public class QualityTaskExecutor {
             if (QualityTaskDO.STRATEGY_PARALLEL.equals(task.getExecuteStrategy()) && objects.size() > 1) {
                 // 并行策略：按检查对象并行执行，各自独立建连
 
+                var scopedExecutor = new DelegatingSecurityContextExecutor(executor);
                 List<CompletableFuture<Void>> futures = objects.stream()
                         .map(object -> CompletableFuture.runAsync(() ->
                                 executeObject(lease, task, connMap.get(object.getDatasourceConnId()),
-                                        object, rules, auditLogs, definition.getEtlBatchScope()), executor))
+                                        object, rules, auditLogs, definition.getEtlBatchScope()), scopedExecutor))
                         .toList();
                 CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
             } else {

@@ -28,11 +28,11 @@ PostgreSQL、MySQL 和 MariaDB 可手动向已有 Doris Duplicate Key 普通表�
 
 ## 整库同步的 DB Switch 执行环境
 
-DB Switch 使用一个独立 Java 25 进程。每张表对应一个受管 Shell 节点，节点调用固定入口 `/opt/datahub/dbswitch/bin/run`。Runner 复用本仓库的 DB Switch 迁移组件。手动任务向已有表追加，周期任务在支持的目标表上按主键插入或更新，保留目标端独有行。先用彼此兼容且同名的字段建好目标表。运行时核对两端物理表和字段，跨产品读取原生类型并校验无损映射，周期任务还会核对两端有序主键与发布计划一致。PostgreSQL 普通表路径会锁定表结构，拒绝视图、分区表、目标端自增或生成列，以及带触发器、访问策略或重写规则的表。其他产品按各自的原生写入器约束验收数据类型、存储引擎、键和权限。
+每张表对应一个 DolphinScheduler 原生 `DBSWITCH` 任务节点。DataHub 创建的任务参数 `job` 记录数据源编号、表、字段、批次大小和主键。DS 插件使用固定入口 `/opt/datahub/dbswitch/bin/run` 在独立的 Java 25 进程中运行本仓库的 DB Switch 迁移组件。Worker 按进程退出码返回终态，采集 Runner 的读取行数、确认写入行数和失败日志，并响应 DS 实例停止操作。手动任务向已有表追加，周期任务在支持的目标表上按主键插入或更新，保留目标端独有行。先用彼此兼容且同名的字段建好目标表。运行时核对两端物理表和字段，跨产品读取原生类型并校验无损映射，周期任务还会核对两端有序主键与发布计划一致。PostgreSQL 普通表路径会锁定表结构，拒绝视图、分区表、目标端自增或生成列，以及带触发器、访问策略或重写规则的表。其他产品按各自的原生写入器约束验收数据类型、存储引擎、键和权限。
 
 结构化 JDBC 连接按 DB Switch 的具体能力开放，来源需要元数据和读取，目标需要插入，周期目标还需要原生 UPSERT。仅测连的连接器、缺少可靠类型映射的跨产品组合、缺少驱动和不满足原生写入条件的表会在相应阶段拒绝运行。连接器在目录可见与具体源目标组合通过真库验收是两个状态。
 
-1. 在 `yudao-cloud` 根目录使用 Java 25 构建。
+1. 在 `yudao-cloud` 根目录使用 Java 25 构建 Runner。
 
    ```sh
    mvn -pl :yudao-dbswitch-runner -am package -DskipTests
@@ -40,11 +40,25 @@ DB Switch 使用一个独立 Java 25 进程。每张表对应一个受管 Shell 
 
    可执行制品位于 `yudao-framework/yudao-dbswitch/yudao-dbswitch-runner/target/*-worker.jar`，包含 PostgreSQL、MySQL、MariaDB、SQLite 和 SQL Server 的默认 JDBC 驱动。
 
-2. 由管理员在专用 Worker 配置连接。以只读方式挂载 Runner、匹配容器 CPU 架构的 Linux Java 25 目录和连接文件。连接文件在宿主机上仅供负责部署和运行任务的账号读取。JSON 对象的数据库键是 DataHub 十进制 ID 字符串，每项用 `product` 填写 DB Switch 产品枚举，另填 `jdbcUrl`、`username`、`password`，与平台上同 ID 的物理数据库一致。已有 PostgreSQL 配置可以省略 `product`。源账号需有源表读权限，目标账号需有目标表读和插入权限，周期同步还需要原生 UPSERT 对应的权限。控制专用 Worker 和 DS 项目的编辑、Shell 提交权限，因为相同 Worker 账号下的进程可以读取挂载的连接文件。SQLite 使用已存在文件的 `jdbc:sqlite:file:…?mode=ro` 或 `mode=rw`，目标端用 `mode=rw`。
+2. 构建与 DS 3.4.2 配套的任务插件。以下命令仍在 `yudao-cloud` 根目录执行，复用本地 DS 镜像的 JDK 8 和 SPI 依赖，打包前会运行插件注册、参数和停止契约检查。
+
+   ```sh
+   plugin_src="$PWD/yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/runtime/dbswitch"
+   plugin_out="$PWD/deploy/dolphinscheduler-local/runtime/dbswitch-plugin"
+   mkdir -p "$plugin_out"
+   docker run --rm --network none --entrypoint /bin/sh \
+       -v "$plugin_src:/src:ro" -v "$plugin_out:/out" datahub/dolphinscheduler-local:3.4.2 \
+       /src/build.sh /out/datahub-task-dbswitch-3.4.2.jar
+   export DS_DBSWITCH_PLUGIN_JAR="$plugin_out/datahub-task-dbswitch-3.4.2.jar"
+   ```
+
+   独立版通过下方 Compose 挂载插件。分布式部署时，将该 JAR 分发至 DS API、Master 和目标 Worker 安装目录的 `plugins/task-plugins/`，逐个重新加载服务。插件执行的 Java 25 Runner、驱动和连接文件仅需部署在目标 Worker。任务由 DataHub 整库同步向导生成。DS 3.4.2 原版画布的拖拽图标和参数表单随其前端编译，独立安装 SPI JAR 后仍通过 DataHub 配置该节点。
+
+3. 由管理员在专用 Worker 配置连接。以只读方式挂载 Runner、匹配容器 CPU 架构的 Linux Java 25 目录和连接文件。连接文件在宿主机上仅供负责部署和运行任务的账号读取。JSON 对象的数据库键是 DataHub 十进制 ID 字符串，每项用 `product` 填写 DB Switch 产品枚举，另填 `jdbcUrl`、`username`、`password`，与平台上同 ID 的物理数据库一致。已有 PostgreSQL 配置可以省略 `product`。源账号需有源表读权限，目标账号需有目标表读和插入权限，周期同步还需要原生 UPSERT 对应的权限。控制专用 Worker 和 DS 项目的编辑、Shell 提交权限，因为相同 Worker 账号下的进程可以读取挂载的连接文件。SQLite 使用已存在文件的 `jdbc:sqlite:file:…?mode=ro` 或 `mode=rw`，目标端用 `mode=rw`。
 
    需要专用 JDBC 驱动时，通过 `DS_DBSWITCH_DRIVERS_DIR` 只读挂载管理员核验的制品。连接项填写 `driverProfileId`，在 JSON 根对象的 `driverProfiles` 中声明同名配置。单个制品配置的字段是 `product`、`path`、`sha256` 和可选 `driverClassName`，`path` 使用容器内的 `/opt/datahub/dbswitch/drivers/`。多个制品时使用 `bundleRoot` 和有序 `artifacts`，每项指定相对 `file` 和 `sha256`。驱动的发布版本、许可和依赖由部署方核验。容器内的 SQLite 源库与目标库文件另行挂载到 JDBC URL 指定的路径。
 
-   本地独立版可用覆盖配置完成挂载，运行前设置这三个指向宿主机绝对路径的环境变量。
+   本地独立版可用覆盖配置完成挂载，先导出上一步的插件路径，再设置以下宿主机绝对路径，在 Compose 文件所在目录执行。
 
    ```sh
    export DS_DBSWITCH_JAR=/absolute/path/to/dbswitch-worker.jar
@@ -53,8 +67,8 @@ DB Switch 使用一个独立 Java 25 进程。每张表对应一个受管 Shell 
    docker compose -f compose.yaml -f compose.dbswitch.yaml up -d
    ```
 
-3. 在 DataForge 的 `dataforge.integration` 中登记部署好的 `db-switch-worker-groups` 和 `db-switch-database-ids`。Worker 组也须在 `worker-groups` 中登记，并配置对应 DS 环境或共享环境。工作流参数只保存数据源编号和表字段信息，连接凭据从 Worker 挂载文件读取。
-4. 使用隔离的样例表验收手动运行、Cron 触发、节点日志和停止。追加按批提交。停止或失败时，已提交的行可能保留，需核对目标数据再决定是否再次执行。周期任务以已配置的主键重复写入，启停 Cron 与停止当前实例分别操作。
+4. 部署完成后，在 DataForge 的 `dataforge.integration.db-switch-plugin-worker-groups` 登记可执行原生插件的分组，在 `db-switch-database-ids` 登记已绑定的数据库 ID。Worker 组也须在 `worker-groups` 中登记，并配置对应 DS 环境或共享环境。
+5. 使用隔离的样例表验收手动运行、Cron 触发、节点日志和停止。追加按批提交。停止或失败时，已提交的行可能保留，需核对目标数据再决定是否再次执行。周期任务以已配置的主键重复写入，启停 Cron 与停止当前实例分别操作。
 
    MySQL 周期目标需要 InnoDB 基表及唯一的完整非空匹配主键。原生写入器要复核 InnoDB 表身份，MySQL 8 的目标账号还需能够读取 `information_schema.INNODB_TABLES`，使用 `PROCESS` 权限。生产权限按目标环境的原生校验要求确定。
 

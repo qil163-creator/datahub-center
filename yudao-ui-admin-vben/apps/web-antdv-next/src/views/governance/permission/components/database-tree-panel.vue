@@ -1,11 +1,13 @@
 <script lang="ts" setup>
+import type { TreeEmits } from 'antdv-next';
+
 import type { SafetyPermissionApi } from '#/api/governance/permission';
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { Input, message, Spin, Tag, Tooltip, Tree } from 'antdv-next';
+import { App, Input, Spin, Tag, Tooltip, Tree } from 'antdv-next';
 
 import {
   getPermissionDatabaseList,
@@ -39,6 +41,7 @@ interface TreeNode {
 }
 
 const loading = ref(false);
+const { message } = App.useApp();
 let requestSeq = 0;
 onBeforeUnmount(() => {
   ++requestSeq;
@@ -61,14 +64,18 @@ const filteredTreeData = computed(() => {
 function filterNodes(nodes: TreeNode[], text: string): TreeNode[] {
   const result: TreeNode[] = [];
   for (const node of nodes) {
-    const children = node.children ? filterNodes(node.children, text) : [];
     const remark =
       node.raw && 'remarks' in node.raw
         ? String(node.raw.remarks ?? '').toLowerCase()
         : '';
     const matched =
       (node.title ?? '').toLowerCase().includes(text) || remark.includes(text);
-    if (matched || children.length > 0) {
+    if (matched) {
+      result.push(node);
+      continue;
+    }
+    const children = node.children ? filterNodes(node.children, text) : [];
+    if (children.length > 0) {
       result.push({ ...node, children });
     }
   }
@@ -209,6 +216,10 @@ async function handleLoadData(node: any) {
   await ensureTablesLoaded(data.raw as SafetyPermissionApi.Database);
 }
 
+const handleExpand: TreeEmits['expand'] = (_keys, { expanded, node }) => {
+  if (expanded && !loading.value) return handleLoadData(node);
+};
+
 watch(keyword, async (value) => {
   const text = value.trim();
   if (!text || loading.value) {
@@ -307,6 +318,7 @@ onMounted(loadDatabases);
           :selected-keys="selectedKeys"
           :tree-data="filteredTreeData"
           block-node
+          @expand="handleExpand"
           @select="handleSelect"
         >
           <template #titleRender="node">
