@@ -133,7 +133,7 @@ public class MasterDistributeServiceImpl implements MasterDistributeService {
             if (Integer.valueOf(2).equals(updateReqVO.getDistributeType()) && updateReqVO.getConfig() != null
                     && updateReqVO.getConfig().getApi() != null) {
                 if (Integer.valueOf(2).equals(old.getDistributeType())) {
-                    MasterDistributeApiPolicy.restoreSecrets(old, updateReqVO.getConfig().getApi());
+                    MasterDistributeApiPolicy.retainSecretsForUpdate(old, updateReqVO.getConfig().getApi());
                 }
             }
             validateSaveReq(updateReqVO);

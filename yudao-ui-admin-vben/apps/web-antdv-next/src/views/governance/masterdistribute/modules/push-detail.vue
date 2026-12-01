@@ -249,6 +249,7 @@ const logColumns = [
     key: 'failureCount',
     width: 95,
   },
+  { title: '结果未知数', dataIndex: 'unknownCount', key: 'unknownCount', width: 110 },
   { title: '推送结果', dataIndex: 'runStatus', key: 'runStatus', width: 170 },
   {
     title: '失败原因',
@@ -262,7 +263,11 @@ const logColumns = [
 <template>
   <LogModal @success="changed" />
   <Spin v-if="loading && !detail" class="m-auto" />
-  <template v-else-if="failed"><DetailBackButton @click="emit('back')" /></template>
+  <div v-else-if="failed" class="space-y-3">
+    <Alert type="error" message="推送详情加载失败" show-icon />
+    <Button @click="load">重试</Button>
+    <DetailBackButton @click="emit('back')" />
+  </div>
   <div v-else-if="detail" class="metadata-detail">
     <section class="metadata-panel">
       <div class="metadata-detail__title">
@@ -270,17 +275,16 @@ const logColumns = [
         <h2>{{ detail.name }} - {{ detail.masterModelName }}</h2>
         <span class="metadata-tag">{{
           detail.status === 1 ? '启用' : '禁用'
-        }}</span
-        ><DetailBackButton class="ml-auto" @click="emit('back')" />
+        }}</span><DetailBackButton class="ml-auto" @click="emit('back')" />
       </div>
       <Descriptions bordered size="small" :column="{ xs: 1, sm: 2, xl: 3 }">
         <DescriptionsItem label="实体模型编码">
-          {{ detail.masterModelTableName || '-' }} </DescriptionsItem
-        ><DescriptionsItem label="推送范围">
+          {{ detail.masterModelTableName || '-' }}
+</DescriptionsItem><DescriptionsItem label="推送范围">
           <span class="metadata-tag">{{
             pushScopeLabel(api?.pushScope)
-          }}</span> </DescriptionsItem
-        ><DescriptionsItem label="推送模式">
+          }}</span>
+</DescriptionsItem><DescriptionsItem label="推送模式">
           <span class="metadata-tag metadata-tag--success">{{
             pushModeLabel(api?.pushMode)
           }}</span>
@@ -289,10 +293,10 @@ const logColumns = [
           {{ detail.description || '-' }}
         </DescriptionsItem>
         <DescriptionsItem label="创建人">
-          {{ detail.creatorName || '-' }} </DescriptionsItem
-        ><DescriptionsItem label="创建时间">
-          {{ time(detail.createTime) }} </DescriptionsItem
-        ><DescriptionsItem label="最近推送时间">
+          {{ detail.creatorName || '-' }}
+</DescriptionsItem><DescriptionsItem label="创建时间">
+          {{ time(detail.createTime) }}
+</DescriptionsItem><DescriptionsItem label="最近推送时间">
           {{ time(detail.lastPushTime) }}
         </DescriptionsItem>
       </Descriptions>
@@ -316,20 +320,20 @@ const logColumns = [
               {{ api.url }}
             </DescriptionsItem>
             <DescriptionsItem label="请求方式">
-              {{ api.method || 'POST' }} </DescriptionsItem
-            ><DescriptionsItem label="认证方式">
+              {{ api.method || 'POST' }}
+</DescriptionsItem><DescriptionsItem label="认证方式">
               {{ api.authType === 'TOKEN' ? 'Token' : '无认证' }}
             </DescriptionsItem>
             <DescriptionsItem label="超时时间">
-              {{ api.timeoutSeconds ?? 30 }} 秒 </DescriptionsItem
-            ><DescriptionsItem label="请求内容">JSON</DescriptionsItem>
+              {{ api.timeoutSeconds ?? 30 }} 秒
+</DescriptionsItem><DescriptionsItem label="请求内容">JSON</DescriptionsItem>
           </Descriptions>
           <Descriptions v-else bordered size="small" :column="{ xs: 1, md: 2 }">
             <DescriptionsItem label="推送类型">
               {{
                 detail.distributeType === 1 ? '数据库' : '消息队列'
-              }} </DescriptionsItem
-            ><DescriptionsItem label="目标">
+              }}
+</DescriptionsItem><DescriptionsItem label="目标">
               {{
                 detail.config?.db?.targetTableName ||
                 detail.config?.mq?.kafka?.topic ||
@@ -340,8 +344,8 @@ const logColumns = [
             <DescriptionsItem label="调度类型">
               {{
                 detail.taskType === 2 ? '周期性' : '一次性'
-              }} </DescriptionsItem
-            ><DescriptionsItem label="Cron">
+              }}
+</DescriptionsItem><DescriptionsItem label="Cron">
               {{ detail.cron || '-' }}
             </DescriptionsItem>
           </Descriptions>
@@ -349,16 +353,13 @@ const logColumns = [
         <TabPane key="mapping" tab="字段映射">
           <div class="metadata-toolbar">
             <Tooltip :title="mappingBlockedReason">
-              <span
-                ><Button
+              <span><Button
                   v-access:code="'governance:master-distribute:update'"
                   type="primary"
                   size="small"
                   :disabled="!canMap || !api"
                   @click="mappingApi.open()"
-                  >＋ 字段映射</Button
-                ></span
-              >
+                  >＋ 字段映射</Button></span>
             </Tooltip>
           </div>
           <div class="qdata-master-mapping">
@@ -411,11 +412,16 @@ const logColumns = [
           >
             <Button size="small" @click="manageLogs">
               <template #icon>
-                <IconifyIcon icon="lucide:shield-check" /> </template
-              >执行管理与核查
+                <IconifyIcon icon="lucide:shield-check" />
+</template>执行管理与核查
             </Button>
           </div>
+          <div v-if="logFailed" class="space-y-3">
+            <Alert type="error" message="推送日志加载失败" show-icon />
+            <Button @click="loadLogs">重试</Button>
+          </div>
           <Table
+            v-else
             class="qdata-master-mapping"
             :columns="logColumns"
             :data-source="logs"
@@ -426,18 +432,18 @@ const logColumns = [
           >
             <template #bodyCell="{ column, record, text }">
               <template v-if="column.key === 'runType'">
-                {{ optionLabel(RUN_TYPE_OPTIONS, record.runType) }} </template
-              ><template v-else-if="column.key === 'pushScope'">
-                {{ pushScopeLabel(record.pushScope) }} </template
-              ><template v-else-if="column.key === 'pushMode'">
-                {{ pushModeLabel(record.pushMode) }} </template
-              ><template v-else-if="column.key === 'startTime'">
-                {{ time(record.startTime) }} </template
-              ><template v-else-if="column.key === 'runStatus'">
+                {{ optionLabel(RUN_TYPE_OPTIONS, record.runType) }}
+</template><template v-else-if="column.key === 'pushScope'">
+                {{ pushScopeLabel(record.pushScope) }}
+</template><template v-else-if="column.key === 'pushMode'">
+                {{ pushModeLabel(record.pushMode) }}
+</template><template v-else-if="column.key === 'startTime'">
+                {{ time(record.startTime) }}
+</template><template v-else-if="column.key === 'runStatus'">
                 {{
                   optionLabel(RUN_STATUS_OPTIONS, record.runStatus)
-                }} </template
-              ><template v-else>{{ text ?? '-' }}</template>
+                }}
+</template><template v-else>{{ text ?? '-' }}</template>
             </template>
             <template #emptyText>
               <div class="qdata-master-empty">
@@ -450,6 +456,7 @@ const logColumns = [
             </template>
           </Table>
           <ListPagination
+            v-if="!logFailed"
             :current="logPage"
             :page-size="logSize"
             :page-size-options="[10, 20, 50, 100]"
@@ -461,22 +468,22 @@ const logColumns = [
         <TabPane key="info" tab="详细信息">
           <Descriptions bordered size="small" :column="{ xs: 1, md: 2 }">
             <DescriptionsItem label="推送总数">
-              {{ detail.totalCount ?? 0 }} </DescriptionsItem
-            ><DescriptionsItem label="成功 / 失败">
+              {{ detail.totalCount ?? 0 }}
+</DescriptionsItem><DescriptionsItem label="成功 / 失败">
               {{ detail.successCount ?? 0 }} /
-              {{ detail.failureCount ?? 0 }} </DescriptionsItem
-            ><DescriptionsItem
+              {{ detail.failureCount ?? 0 }}
+</DescriptionsItem><DescriptionsItem
               v-if="detail.unknownCount && String(detail.unknownCount) !== '0'"
               label="结果未知"
             >
-              {{ detail.unknownCount }} </DescriptionsItem
-            ><DescriptionsItem label="创建人">
-              {{ detail.creatorName || '-' }} </DescriptionsItem
-            ><DescriptionsItem label="创建时间">
-              {{ time(detail.createTime) }} </DescriptionsItem
-            ><DescriptionsItem label="更新人">
-              {{ detail.updaterName || '-' }} </DescriptionsItem
-            ><DescriptionsItem label="更新时间">
+              {{ detail.unknownCount }}
+</DescriptionsItem><DescriptionsItem label="创建人">
+              {{ detail.creatorName || '-' }}
+</DescriptionsItem><DescriptionsItem label="创建时间">
+              {{ time(detail.createTime) }}
+</DescriptionsItem><DescriptionsItem label="更新人">
+              {{ detail.updaterName || '-' }}
+</DescriptionsItem><DescriptionsItem label="更新时间">
               {{ time(detail.updateTime) }}
             </DescriptionsItem>
           </Descriptions>
@@ -499,22 +506,18 @@ const logColumns = [
       <div class="metadata-section">基础配置</div>
       <div class="metadata-form-grid">
         <div class="metadata-form-item">
-          <label>下游系统</label
-          ><span class="mapping-readonly">{{ detail.name }}</span>
+          <label>下游系统</label><span class="mapping-readonly">{{ detail.name }}</span>
         </div>
         <div class="metadata-form-item">
-          <label>主数据对象</label
-          ><span class="mapping-readonly">{{ detail.masterModelName }}</span>
+          <label>主数据对象</label><span class="mapping-readonly">{{ detail.masterModelName }}</span>
         </div>
         <div class="metadata-form-item">
-          <label>推送范围</label
-          ><span class="mapping-readonly">{{
+          <label>推送范围</label><span class="mapping-readonly">{{
             pushScopeLabel(api?.pushScope)
           }}</span>
         </div>
         <div class="metadata-form-item">
-          <label>推送模式</label
-          ><span class="mapping-readonly">{{
+          <label>推送模式</label><span class="mapping-readonly">{{
             pushModeLabel(api?.pushMode)
           }}</span>
         </div>

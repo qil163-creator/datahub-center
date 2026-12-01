@@ -5,10 +5,22 @@ import { describe, expect, it } from 'vitest';
 import {
   isMasterModelStructureChanged,
   isMasterModelStructureFrozen,
+  masterModelColumnError,
   masterModelSaveRequest,
 } from './model-save';
 
 describe('主数据模型草稿保存', () => {
+  it('保存前按服务端规则检查字段名、数量、重复和属性名称', () => {
+    expect(masterModelColumnError([])).toBeUndefined();
+    const fields = Array.from({ length: 200 }, (_, index) => ({ name: `f_${index}` }));
+    expect(masterModelColumnError(fields)).toBeUndefined();
+    expect(masterModelColumnError([...fields, { name: 'f_200' }])).toContain('200');
+    expect(masterModelColumnError([{ name: 'a' }, { name: 'A' }])).toContain('第 2 行');
+    expect(masterModelColumnError([{ name: 'a'.repeat(51) }])).toContain('50');
+    expect(masterModelColumnError([{ name: 'foo' }, { name: 'foo' }])).toContain('重复');
+    expect(masterModelColumnError([{ name: 'id', commentStr: '文'.repeat(201) }])).toContain('属性名称');
+  });
+
   it('允许空字段并保留域、数据源和模型大ID，不发送响应状态', () => {
     const values = {
       domainId: '9007199254740993',

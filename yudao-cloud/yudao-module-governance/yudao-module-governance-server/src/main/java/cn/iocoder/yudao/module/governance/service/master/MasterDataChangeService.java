@@ -87,8 +87,14 @@ public class MasterDataChangeService {
             throw exception(MASTER_DATA_ROW_INVALID, "请选择操作并提交1至200条有效记录");
         }
         String requestId = UUID.fromString(req.getRequestId()).toString();
-        String payloadHash = digest(
-                actor + ":" + req.getModelId() + ":" + req.getOperation() + ":" + canonical(req.getRows()));
+        List<String> expectedVersions = req.getExpectedRowVersions();
+        if (expectedVersions != null && ("CREATE".equals(req.getOperation())
+                || expectedVersions.size() != req.getRows().size())) {
+            throw exception(MASTER_DATA_ROW_INVALID, "原行版本只适用于修改或删除，且必须与提交行一一对应");
+        }
+        String payload = actor + ":" + req.getModelId() + ":" + req.getOperation() + ":" + canonical(req.getRows());
+        String payloadHash = digest(expectedVersions == null ? payload
+                : payload + ":" + JsonUtils.toJsonString(expectedVersions));
         MasterDataChangeDO duplicate = changeMapper.selectByRequest(requestId);
         if (duplicate != null) {
             return mutation(requireSameRequest(duplicate, payloadHash));
@@ -105,6 +111,10 @@ public class MasterDataChangeService {
                 throw exception(MASTER_DATA_ROW_INVALID,
                         "CREATE".equals(req.getOperation()) ? "主键已存在" : "原数据不存在");
             }
+        }
+        if (expectedVersions != null
+                && !expectedVersions.equals(before.stream().map(MasterDataChangeService::rowVersion).toList())) {
+            throw exception(MASTER_DATA_ROW_CHANGED);
         }
         List<String> keys = rowKeys(req.getModelId(), rows);
         if (new HashSet<>(keys).size() != keys.size()) {
@@ -788,8 +798,12 @@ public class MasterDataChangeService {
     }
 
     /**
-     * 计算主数据变更内容摘要。
+     * 按稳定的字段顺序计算物理行指纹，供读取后更新或删除时核对。
      */
+    static String rowVersion(Map<String, Object> row) {
+        return digest(JsonUtils.toJsonString(new TreeMap<>(row)));
+    }
+
     static String digest(String value) {
         try {
             return HexFormat.of()

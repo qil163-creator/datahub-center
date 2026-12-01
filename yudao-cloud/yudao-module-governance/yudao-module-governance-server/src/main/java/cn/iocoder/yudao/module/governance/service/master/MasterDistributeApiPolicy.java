@@ -108,6 +108,18 @@ public class MasterDistributeApiPolicy {
         }
     }
 
+    /** 仅在接收地址未变时沿用隐藏的凭据；切换下游需要显式填写新凭据。 */
+    static void retainSecretsForUpdate(MasterDistributeDO old, ApiConfig next) {
+        if (old.getRequestSecrets() == null || next.getUrl() == null || old.getDistributeJson() == null) {
+            return;
+        }
+        var prior = JsonUtils.parseObject(old.getDistributeJson(), MasterDistributeConfigVO.class);
+        if (prior != null && prior.getApi() != null && prior.getApi().getUrl() != null
+                && prior.getApi().getUrl().trim().equals(next.getUrl().trim())) {
+            restoreSecrets(old, next);
+        }
+    }
+
     /** 密文由 MyBatis 组件处理，本方法只拆分凭据字段并保留未替换的现有值。 */
     static ApiConfig restoreSecrets(MasterDistributeDO task, ApiConfig api) {
         if (task != null && task.getRequestSecrets() != null) {

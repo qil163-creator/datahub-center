@@ -6,9 +6,11 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import cn.hutool.crypto.SmUtil;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.module.supply.dal.dataobject.apilog.ApiLogDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.app.SupplyAppDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.appapi.AppApiDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
+import cn.iocoder.yudao.module.supply.dal.mysql.apilog.ApiLogMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.app.SupplyAppMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.appapi.AppApiMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper;
@@ -21,6 +23,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,6 +72,23 @@ class DataApiGatewayServiceTest {
                 "a=1", "{\"id\":2}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 "app-1", "1720000000000", "nonce-1", "application/json"))
                 .isNotEqualTo(baseline);
+    }
+
+    @Test
+    void absentAppKeyFromServletIsRejectedAndLogged() {
+        try (GatewayFixture fixture = new GatewayFixture()) {
+            var logs = org.mockito.Mockito.mock(ApiLogMapper.class);
+            ReflectionTestUtils.setField(fixture.service, "apiLogMapper", logs);
+            Map<String, String> headers = Collections.singletonMap(DataApiGatewayService.HEADER_APP_KEY, null);
+
+            assertThatThrownBy(() -> fixture.service.invoke("v1", "/orders", "GET", Map.of(), null, null,
+                    "127.0.0.1", "", null, headers))
+                    .isInstanceOf(ServiceException.class).hasMessageContaining("缺少请求头 X-AppKey");
+            var logged = org.mockito.ArgumentCaptor.forClass(ApiLogDO.class);
+            org.mockito.Mockito.verify(logs).insert(logged.capture());
+            assertThat(logged.getValue().getRejectStage()).isEqualTo("AUTH");
+            assertThat(logged.getValue().getAppId()).isNull();
+        }
     }
 
     @Test

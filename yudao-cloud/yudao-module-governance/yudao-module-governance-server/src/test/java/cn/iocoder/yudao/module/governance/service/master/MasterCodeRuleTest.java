@@ -57,6 +57,28 @@ class MasterCodeRuleTest {
         assertThrows(ServiceException.class, () -> service.generateForCreate(1L, List.of(Map.of("code", "manual"))));
     }
 
+    @Test void previewValidatesAttributeValuesByMinimumLengthInsteadOfPlaceholderName() {
+        var service = new MasterCodeRuleService();
+        var models = mock(MasterModelMapper.class);
+        var columns = mock(MasterColumnMapper.class);
+        ReflectionTestUtils.setField(service, "modelMapper", models);
+        ReflectionTestUtils.setField(service, "columnMapper", columns);
+        ReflectionTestUtils.setField(service, "counterMapper", mock(MasterCodeCounterMapper.class));
+        when(models.selectById(1L)).thenReturn(MasterModelDO.builder().id(1L).build());
+        var target = MasterColumnDO.builder().name("code").fieldType(ColumnMetaData.TYPE_STRING).fieldLength(5).build();
+        var region = MasterColumnDO.builder().name("region_abbreviation").fieldType(ColumnMetaData.TYPE_STRING).build();
+        when(columns.selectListByModelId(1L)).thenReturn(List.of(target, region));
+        var rule = new MasterCodeRuleSaveReqVO();
+        rule.setModelId(1L);
+        rule.setFieldName("code");
+        rule.setSegments(List.of(segment("ATTRIBUTE", region.getName(), "-"), segment("SEQUENCE", "3", null)));
+        assertEquals("{region_abbreviation}-001", service.preview(rule));
+        assertEquals("N-001", MasterCodeRuleService.render(rule.getSegments(), 1L,
+                Map.of(region.getName(), "N"), LocalDate.now(), false));
+        target.setFieldLength(4);
+        assertThrows(ServiceException.class, () -> service.preview(rule));
+    }
+
     @Test void enablingRuleRechecksCurrentModelFields() {
         var service = new MasterCodeRuleService(); var models = mock(MasterModelMapper.class);
         var rules = mock(MasterCodeRuleMapper.class); var columns = mock(MasterColumnMapper.class);

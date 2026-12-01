@@ -8,8 +8,7 @@ export function useMasterScope(onChange?: () => void) {
   const user = useUserStore();
   const owner = computed(() =>
     JSON.stringify([
-      access.accessToken,
-      access.refreshToken,
+      access.accessToken ? (access.refreshToken || access.accessToken) : null,
       user.userInfo?.userId,
     ]),
   );

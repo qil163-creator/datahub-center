@@ -5,6 +5,8 @@ import type { GovernanceMasterDataApi } from '#/api/governance/masterdata';
 
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 
+import { Modal } from 'antdv-next';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getMasterDataPage } from '#/api/governance/masterdata';
@@ -248,6 +250,7 @@ beforeEach(() => {
   });
   vi.mocked(getMasterDataPage).mockResolvedValue({
     list: [{ id: '9007199254740995', name: '已载入数据' }],
+    rowVersions: ['a'.repeat(64)],
     total: 1,
   });
   host = document.createElement('div');
@@ -292,11 +295,42 @@ describe('主数据维护筛选与表格接线', () => {
     harness.modalClose.mockClear();
     vi.mocked(submitMasterData).mockResolvedValue({ id: '9007199254740997', status, approvalRequired: false, message: '原数据已变化' });
     await harness.confirm!(); await flush();
-    expect(submitMasterData).toHaveBeenCalledWith(expect.objectContaining({ operation: 'UPDATE', rows: [{ id: '9007199254740995', name: '仍需修正的输入' }] }));
+    expect(submitMasterData).toHaveBeenCalledWith(expect.objectContaining({ operation: 'UPDATE', rows: [{ id: '9007199254740995', name: '仍需修正的输入' }], expectedRowVersions: ['a'.repeat(64)] }));
     expect(harness.modalClose).toHaveBeenCalledTimes(status === 'REJECTED' ? 0 : 1);
     expect(input.value).toBe('仍需修正的输入');
     expect(host.textContent?.includes('原数据已变化')).toBe(status === 'REJECTED');
   });
+  it('删除确认保留点击时的行版本，列表刷新不会替换已确认的记录', async () => {
+    await mount();
+    button('删除').click();
+    const confirmation = vi.mocked(Modal.confirm).mock.lastCall?.[0];
+    vi.mocked(getMasterDataPage).mockResolvedValue({
+      list: [{ id: '9007199254740995', name: '后来更新' }],
+      rowVersions: ['b'.repeat(64)],
+      total: 1,
+    });
+    button('刷新').click();
+    await flush();
+    vi.mocked(submitMasterData).mockResolvedValue({ id: '9', status: 'PENDING', approvalRequired: true });
+    await confirmation?.onOk?.();
+    expect(submitMasterData).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'DELETE',
+      expectedRowVersions: ['a'.repeat(64)],
+    }));
+  });
+
+  it('旧表单提交冲突时保留输入并提示重新打开', async () => {
+    await mount();
+    button('修改').click();
+    await flush();
+    harness.modalClose.mockClear();
+    vi.mocked(submitMasterData).mockRejectedValue({ code: 1_900_022_421 });
+    await harness.confirm!();
+    await flush();
+    expect(harness.modalClose).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('核对最新内容后再提交');
+  });
+
   it('修改先按完整主键读取当前行，超大主键保持原字符串', async () => {
     await mount();
     button('修改').click();

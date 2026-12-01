@@ -94,6 +94,38 @@ class MasterDistributeApiPolicyTest {
         config.setHeaders(List.of());MasterDistributeApiPolicy.restoreSecrets(task,config);assertTrue(config.getHeaders().isEmpty());
     }
 
+    @Test void editingAnEndpointOnlyRetainsSecretsAtTheOriginalAddress() {
+        config.setAuthType("TOKEN");
+        config.setToken("fixture-token");
+        config.setHeaders(List.of(pair("X-Key", "fixture-header")));
+        config.setParams(List.of(pair("key", "fixture-param")));
+        var task = new MasterDistributeDO();
+        MasterDistributeApiPolicy.separateSecrets(task, config);
+        var previous = new MasterDistributeConfigVO();
+        previous.setApi(config);
+        task.setDistributeJson(JsonUtils.toJsonString(previous));
+
+        var next = new MasterDistributeConfigVO.ApiConfig();
+        next.setUrl("https://new-consumer.invalid/receive");
+        next.setAuthType("TOKEN");
+        next.setHeaders(List.of(pair("X-Key", null)));
+        next.setParams(List.of(pair("key", null)));
+        MasterDistributeApiPolicy.retainSecretsForUpdate(task, next);
+        assertNull(next.getToken());
+        assertNull(next.getHeaders().getFirst().getValue());
+        assertNull(next.getParams().getFirst().getValue());
+        assertThrows(IllegalArgumentException.class, () -> MasterDistributeApiPolicy.validateOptions(next));
+        next.setToken("new-fixture-token");
+        MasterDistributeApiPolicy.retainSecretsForUpdate(task, next);
+        assertEquals("new-fixture-token", next.getToken());
+        next.setToken(null);
+        next.setUrl(config.getUrl());
+        MasterDistributeApiPolicy.retainSecretsForUpdate(task, next);
+        assertEquals("fixture-token", next.getToken());
+        assertEquals("fixture-header", next.getHeaders().getFirst().getValue());
+        assertEquals("fixture-param", next.getParams().getFirst().getValue());
+    }
+
     @Test void putTimeoutAndBearerAreRealRequestOptionsAndGetIsRejected() {
         config.setMethod("PUT");config.setTimeoutSeconds(47);config.setAuthType("TOKEN");config.setToken("fixture-token");
         var request=MasterDistributeExecutor.prepareApi(config).request(new byte[]{'[',']'});

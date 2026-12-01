@@ -93,6 +93,7 @@ export namespace GovernanceMasterDataApi {
 
   /** 主数据记录分页结果 */
   export interface DataPageResult {
+    rowVersions?: string[];
     columns?: string[];
     list?: Record<string, any>[];
     total?: number;

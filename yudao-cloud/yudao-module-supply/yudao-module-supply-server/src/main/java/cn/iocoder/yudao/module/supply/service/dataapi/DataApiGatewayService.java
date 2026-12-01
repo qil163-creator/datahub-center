@@ -27,6 +27,7 @@ import java.time.LocalDateTime;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.*;
@@ -455,6 +456,7 @@ public class DataApiGatewayService {
         return headers.entrySet().stream()
                 .filter(entry -> name.equalsIgnoreCase(entry.getKey()))
                 .map(Map.Entry::getValue)
+                .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
     }

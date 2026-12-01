@@ -130,24 +130,22 @@ const [ModalComponent, modalApi] = useVbenModal({
   },
   async onOpenChange(isOpen: boolean) {
     scope.invalidate();
+    const current = scope.begin('tables');
+    modalApi.unlock();
     gridApi.setLoading(false);
+    columns.value = [];
+    tables.value = [];
+    selectedNames.value = [];
+    databaseId.value = undefined;
+    gridApi.setGridOptions({ data: [] });
     await formApi.reset();
-    if (!isOpen) {
-      columns.value = [];
-      tables.value = [];
-      selectedNames.value = [];
-      gridApi.setGridOptions({ data: [] });
-      return;
-    }
+    if (!current() || !isOpen) return;
     const data = modalApi.getData() as {
       databaseId: GovernanceMasterDataApi.Id;
     };
     databaseId.value = data?.databaseId;
-    if (!databaseId.value) {
-      return;
-    }
+    if (!databaseId.value) return;
     modalApi.lock();
-    const current = scope.begin('tables');
     try {
       const list = await getDatabaseTableList(databaseId.value);
       if (!current()) return;

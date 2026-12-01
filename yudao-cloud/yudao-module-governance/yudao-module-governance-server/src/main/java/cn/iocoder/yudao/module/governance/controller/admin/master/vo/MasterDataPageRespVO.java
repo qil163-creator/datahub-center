@@ -16,6 +16,9 @@ public class MasterDataPageRespVO {
     @Schema(description = "行数据")
     private List<Map<String, Object>> list;
 
+    @Schema(description = "与当前页行数据一一对应的快照指纹，供编辑、删除时核对原行")
+    private List<String> rowVersions;
+
     @Schema(description = "总条数", requiredMode = Schema.RequiredMode.REQUIRED, example = "100")
     private Long total;
 

@@ -66,6 +66,10 @@ const failed = ref(false);
 const fieldsLoading = ref(false);
 const fieldsFailed = ref(false);
 const validation = ref('');
+const savedApiUrl = ref<string>();
+const receiverChanged = computed(
+  () => savedApiUrl.value !== undefined && apiConfig.url?.trim() !== savedApiUrl.value,
+);
 const MQ_TYPE_OPTIONS = [
   { label: 'Kafka', value: 'kafka' },
   { label: 'RabbitMQ', value: 'rabbitmq' },
@@ -91,6 +95,7 @@ const fieldOptions = computed(() =>
     })),
 );
 function resetAll() {
+  savedApiUrl.value = undefined;
   clearReactiveObject(model);
   clearReactiveObject(apiConfig);
   Object.assign(model, {
@@ -131,6 +136,7 @@ function fillFrom(data: GovernanceMasterDistributeApi.Distribute) {
   Object.assign(model, data, { config: undefined });
   if (data.config?.db) Object.assign(dbConfig, data.config.db);
   if (data.config?.api) {
+    savedApiUrl.value = data.config.api.url?.trim();
     Object.assign(
       apiConfig,
       { pushScope: 'ALL', pushMode: 'FULL', authType: 'NONE' },
@@ -201,9 +207,12 @@ function validate() {
     if (
       apiConfig.authType === 'TOKEN' &&
       !apiConfig.token?.trim() &&
-      !apiConfig.tokenConfigured
+      (!apiConfig.tokenConfigured || receiverChanged.value)
     )
       return '请输入 Token';
+    if (receiverChanged.value && [...apiHeaders.value, ...apiParams.value].some(
+      (row) => row.key?.trim() && !row.value?.trim(),
+    )) return '接收地址已更改，请填写新下游的请求头和查询参数值，或删除对应配置';
     if (apiConfig.pushScope === 'ENABLED' && !apiConfig.statusField)
       return '请选择用于识别启用数据的状态字段';
     if (apiConfig.pushScope === 'ENABLED' && !apiConfig.enabledValue?.trim())
@@ -317,13 +326,15 @@ const [ModalComponent, modalApi] = useVbenModal({
 
 <template>
   <ModalComponent
+    :confirm-disabled="failed"
     :title="model.id ? '配置主数据推送' : '新增主数据推送'"
     class="metadata-modal qdata-master-modal"
     header-class="metadata-modal__header"
     content-class="metadata-modal__body"
     footer-class="metadata-modal__footer"
   >
-    <Alert v-if="validation" type="error" :message="validation" class="mb-4" />
+    <Alert v-if="failed" type="error" message="推送配置加载失败，请关闭后重试" class="mb-4" />
+    <Alert v-else-if="validation" type="error" :message="validation" class="mb-4" />
     <div class="metadata-section">基础配置</div>
     <div class="metadata-form-grid">
       <div class="metadata-form-item">
@@ -413,7 +424,7 @@ const [ModalComponent, modalApi] = useVbenModal({
           <label>Token</label><Input.Password
             v-model:value="apiConfig.token"
             :placeholder="
-              apiConfig.tokenConfigured
+              apiConfig.tokenConfigured && !receiverChanged
                 ? '已配置，留空保留原 Token'
                 : '请输入 Token'
             "
@@ -562,7 +573,7 @@ const [ModalComponent, modalApi] = useVbenModal({
                   placeholder="Header 名"
                 /><Input.Password
                   v-model:value="header.value"
-                  placeholder="Header 值，留空保留已配置值"
+                  :placeholder="receiverChanged ? '请输入新下游的 Header 值' : 'Header 值，留空保留已配置值'"
                 /><Button
                   type="link"
                   danger
@@ -590,7 +601,7 @@ const [ModalComponent, modalApi] = useVbenModal({
               >
                 <Input v-model:value="param.key" placeholder="参数名" /><Input
                   v-model:value="param.value"
-                  placeholder="参数值，留空保留已配置值"
+                  :placeholder="receiverChanged ? '请输入新下游的参数值' : '参数值，留空保留已配置值'"
                 /><Button
                   type="link"
                   danger

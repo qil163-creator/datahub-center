@@ -38,6 +38,11 @@ it('新查询、登录会话切换和卸载均使旧响应失效，往返切换�
   await nextTick();
   expect(newest()).toBe(false);
   expect(changed).toHaveBeenCalledOnce();
+  const sameSession = scope.begin('detail');
+  harness.access.accessToken = 'new-access-token';
+  await nextTick();
+  expect(sameSession()).toBe(true);
+  expect(changed).toHaveBeenCalledOnce();
   harness.access.refreshToken = undefined;
   await nextTick();
   const returned = scope.begin('list');

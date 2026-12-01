@@ -18,7 +18,7 @@ import {
   Table,
 } from 'antdv-next';
 
-import { useVbenForm } from '#/adapter/form';
+import { useVbenForm, z } from '#/adapter/form';
 import { getDatabaseSimpleList } from '#/api/dataforge/database';
 import {
   createMasterModel,
@@ -33,6 +33,9 @@ import { FIELD_TYPE_OPTIONS, lengthEditable, scaleEditable } from '../data';
 import {
   isMasterModelStructureChanged,
   isMasterModelStructureFrozen,
+  MASTER_MODEL_MAX_COLUMNS,
+  MASTER_MODEL_NAME_PATTERN,
+  masterModelColumnError,
   masterModelSaveRequest,
 } from '../model-save';
 import PickColumns from './pick-columns.vue';
@@ -108,9 +111,14 @@ const [Form, formApi] = useVbenForm({
       fieldName: 'tableName',
       label: '目标物理表',
       component: 'Input',
-      rules: 'required',
+      rules: z
+        .string()
+        .min(1, '请输入表名')
+        .max(100, '表名不能超过 100 个字符')
+        .regex(MASTER_MODEL_NAME_PATTERN, '表名须以小写字母开头，仅含小写字母、数字或下划线'),
       componentProps: () => ({
         disabled: frozen.value,
+        maxlength: 100,
         placeholder: '如 md_person',
       }),
     },
@@ -144,14 +152,17 @@ const [Form, formApi] = useVbenForm({
         triggerFields: ['approvalEnabled'],
         resolve: ({ values }) => ({ show: values.approvalEnabled === true }),
       },
-      componentProps: { placeholder: '使用已部署的 BPM 流程标识' },
+      componentProps: {
+        maxlength: 100,
+        placeholder: '留空使用本地审批，或填写已部署的 BPM 流程标识',
+      },
     },
     {
       fieldName: 'description',
       label: '描述',
       component: 'TextArea',
       formItemClass: 'md:col-span-2',
-      componentProps: { rows: 3, maxlength: 500 },
+      componentProps: { rows: 3, maxlength: 200 },
     },
   ],
 });
@@ -187,6 +198,13 @@ function move(index: number, direction: number) {
   columns.value.splice(next, 0, row!);
 }
 function picked(fields: GovernanceMasterDataApi.Column[]) {
+  const names = new Set(
+    [...columns.value, ...fields].map((row) => row.name).filter((name) => name?.trim()),
+  );
+  if (names.size > MASTER_MODEL_MAX_COLUMNS) {
+    message.warning('引入后模型字段会超过 200 个，请减少所选字段');
+    return;
+  }
   for (const value of fields) {
     const index = columns.value.findIndex((row) => row.name === value.name);
     if (index === -1)
@@ -277,13 +295,10 @@ const [Modal, modalApi] = useVbenModal({
     const current = scope.begin('save');
     const validation = await formApi.validate();
     if (structureLocked.value || !validation.valid || !current()) return;
-    const names = new Set<string>();
-    for (const row of columns.value) {
-      if (!row.name?.trim() || names.has(row.name)) {
-        message.warning('字段名必填且不能重复');
-        return;
-      }
-      names.add(row.name);
+    const fieldError = masterModelColumnError(columns.value);
+    if (fieldError) {
+      message.warning(fieldError);
+      return;
     }
     const values = await formApi.getValues();
     if (!current()) return;
@@ -318,7 +333,8 @@ const [Modal, modalApi] = useVbenModal({
   >
     <PickModal @picked="picked" />
     <div class="mx-4">
-      <Form />
+      <Alert v-if="loadFailed" class="mb-4" type="error" message="模型表单加载失败，请关闭后重试" show-icon />
+      <Form v-show="!loadFailed" />
       <Alert
         v-if="!frozen"
         class="datahub-popup-help-alert mb-4"
@@ -347,7 +363,12 @@ const [Modal, modalApi] = useVbenModal({
             <template #icon><IconifyIcon icon="lucide:database" /></template>
             从已有表拾取
           </Button>
-          <Button type="primary" ghost @click="columns.push(makeField())">
+          <Button
+            type="primary"
+            ghost
+            :disabled="columns.length >= MASTER_MODEL_MAX_COLUMNS"
+            @click="columns.push(makeField())"
+          >
             <template #icon><IconifyIcon icon="lucide:plus" /></template>
             添加属性
           </Button>
@@ -368,6 +389,7 @@ const [Modal, modalApi] = useVbenModal({
             :disabled="structureLocked"
             size="small"
             placeholder="字段名"
+            :maxlength="50"
           />
           <Input
             v-else-if="column.key === 'commentStr'"
@@ -375,6 +397,7 @@ const [Modal, modalApi] = useVbenModal({
             :disabled="structureLocked"
             size="small"
             placeholder="属性名称"
+            :maxlength="200"
           />
           <Select
             v-else-if="column.key === 'fieldType'"

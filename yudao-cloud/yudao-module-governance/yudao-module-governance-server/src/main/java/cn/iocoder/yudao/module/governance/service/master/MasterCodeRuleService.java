@@ -192,6 +192,7 @@ public class MasterCodeRuleService {
         if (sequences != 1) {
             throw exception(MASTER_CODE_RULE_INVALID, "必须且只能包含一个流水号段");
         }
+        Map<String, Object> shortestAttributes = new HashMap<>();
         for (MasterCodeSegmentVO segment : req.getSegments()) {
             switch (segment.getSegmentType()) {
                 case "DATE" -> {
@@ -209,14 +210,16 @@ public class MasterCodeRuleService {
                             .equals(segment.getSegmentValue())) {
                         throw exception(MASTER_CODE_RULE_INVALID, "属性段须引用其他模型字段");
                     }
+                    // 属性实际值至少有一个字符；预览占位符中的字段名不参与长度约束。
+                    shortestAttributes.put(segment.getSegmentValue(), "X");
                 }
                 case "CONSTANT" -> {
                 }
                 default -> throw exception(MASTER_CODE_RULE_INVALID, "编码段类型不支持");
             }
         }
-        String example = render(req.getSegments(), 1L, Map.of(), LocalDate.now(), true);
-        if (target.getFieldLength() != null && example.length() > target.getFieldLength()) {
+        String shortestCode = render(req.getSegments(), 1L, shortestAttributes, LocalDate.now(), false);
+        if (target.getFieldLength() != null && shortestCode.length() > target.getFieldLength()) {
             throw exception(MASTER_CODE_RULE_INVALID, "编码长度超过目标字段");
         }
     }

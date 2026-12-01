@@ -20,12 +20,12 @@ vi.mock('@vben/common-ui', () => ({
   useVbenModal: () => [() => null, { close: vi.fn(), lock: vi.fn(), unlock: vi.fn(), setData: () => ({ open: vi.fn() }) }],
 }));
 vi.mock('@vben/icons', () => ({ IconifyIcon: () => null }));
-vi.mock('@vben/utils', () => ({ formatDateTime: (value: unknown) => String(value ?? '') }));
+vi.mock('@vben/utils', () => ({ formatDateTime: (value?: number) => String(value ?? '') }));
 vi.mock('antdv-next', () => {
   const slot = (_: unknown, { slots }: SetupContext) => h('div', slots.default?.());
   return {
-    Alert: slot,
-    Button: slot,
+    Alert: { props: ['message'], setup: (props: { message: string }) => () => h('div', props.message) },
+    Button: (_: unknown, { slots }: SetupContext) => h('button', slots.default?.()),
     Descriptions: slot,
     DescriptionsItem: slot,
     Spin: slot,
@@ -37,7 +37,7 @@ vi.mock('antdv-next', () => {
     ]),
     Table: Object.assign(
       (props: { dataSource?: { id: string }[]; pagination?: boolean }) =>
-        h('div', { 'data-table-pagination': String(props.pagination) }, props.dataSource?.map((row) => String(row.id))),
+        h('div', { 'data-table-pagination': String(props.pagination) }, props.dataSource?.map((row) => row.id)),
       { props: { dataSource: Array, pagination: Boolean } },
     ),
     message: { success: vi.fn() },
@@ -93,7 +93,7 @@ afterEach(() => {
 
 describe('主数据推送日志分页', () => {
   it('空记录显示分页，并使用选定的页码和页大小请求日志', async () => {
-    expect(host.querySelector('[data-pagination]')?.getAttribute('data-pagination')).toBe('1/10/0');
+    expect(host.querySelector<HTMLElement>('[data-pagination]')?.dataset.pagination).toBe('1/10/0');
     expect(host.querySelector('[data-table-pagination="false"]')).not.toBeNull();
     (host.querySelector('[data-pagination] button') as HTMLButtonElement).click();
     await flush();
@@ -101,6 +101,21 @@ describe('主数据推送日志分页', () => {
     (host.querySelectorAll('[data-pagination] button')[1] as HTMLButtonElement).click();
     await flush();
     expect(api.getMasterDistributeLogPage).toHaveBeenLastCalledWith({ distributeId: '42', pageNo: 1, pageSize: 20 });
+  });
+  it('日志加载失败时显示重试，重试成功后恢复该页记录', async () => {
+    vi.mocked(api.getMasterDistributeLogPage).mockRejectedValueOnce(new Error('读取失败'));
+    host.querySelector<HTMLButtonElement>('[data-pagination] button')!.click();
+    await flush();
+    expect(host.textContent).toContain('推送日志加载失败');
+    expect(host.querySelector('[data-pagination]')).toBeNull();
+    vi.mocked(api.getMasterDistributeLogPage).mockResolvedValueOnce({ list: [{ id: 'retry-row' }], total: 12 });
+    const retry = [...host.querySelectorAll('button')].find((button) => button.textContent === '重试');
+    expect(retry).toBeDefined();
+    retry!.click();
+    await flush();
+    expect(api.getMasterDistributeLogPage).toHaveBeenLastCalledWith({ distributeId: '42', pageNo: 2, pageSize: 10 });
+    expect(host.textContent).toContain('retry-row');
+    expect(host.textContent).not.toContain('推送日志加载失败');
   });
   it('旧页响应不会覆盖较新的分页结果', async () => {
     let resolveOld!: (value: { list: { id: string }[]; total: number }) => void;
@@ -116,7 +131,7 @@ describe('主数据推送日志分页', () => {
     resolveNew({ list: [{ id: 'new' }], total: 1 });
     await flush();
     expect(host.textContent).toContain('new');
-    expect(host.querySelector('[data-pagination]')?.getAttribute('data-pagination')).toBe('1/20/1');
+    expect(host.querySelector<HTMLElement>('[data-pagination]')?.dataset.pagination).toBe('1/20/1');
   });
   it('登录会话变化时清空旧日志并重新查询第一页', async () => {
     (host.querySelector('[data-pagination] button') as HTMLButtonElement).click();
@@ -125,6 +140,6 @@ describe('主数据推送日志分页', () => {
     state.access.accessToken = 'new-session';
     await flush();
     expect(api.getMasterDistributeLogPage).toHaveBeenLastCalledWith({ distributeId: '42', pageNo: 1, pageSize: 10 });
-    expect(host.querySelector('[data-pagination]')?.getAttribute('data-pagination')).toBe('1/10/0');
+    expect(host.querySelector<HTMLElement>('[data-pagination]')?.dataset.pagination).toBe('1/10/0');
   });
 });

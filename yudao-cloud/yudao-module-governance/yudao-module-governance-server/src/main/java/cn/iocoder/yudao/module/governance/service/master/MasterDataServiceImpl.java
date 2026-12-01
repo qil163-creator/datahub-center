@@ -144,6 +144,7 @@ public class MasterDataServiceImpl implements MasterDataService {
         MasterDataPageRespVO respVO = new MasterDataPageRespVO();
         respVO.setColumns(result.getColumns());
         respVO.setList(toWireRows(result.getList() != null ? result.getList() : result.getRowData()));
+        respVO.setRowVersions(respVO.getList().stream().map(MasterDataChangeService::rowVersion).toList());
         respVO.setTotal(result.getTotal() == null ? 0L : result.getTotal());
         return respVO;
     }

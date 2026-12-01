@@ -150,6 +150,27 @@ class MasterDataWorkflowTest {
         assertThrows(ServiceException.class, () -> service.submit(request()));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"UPDATE", "DELETE"})
+    void changesAfterViewingRequireReloadAndCannotOverwriteAnotherEdit(String operation) {
+        var req = request();
+        req.setOperation(operation);
+        Map<String, Object> original = Map.of("id", "9007199254740993", "name", "原值");
+        Map<String, Object> updated = Map.of("id", "9007199254740993", "name", "他人已修改");
+        req.setExpectedRowVersions(List.of(MasterDataChangeService.rowVersion(original)));
+        when(data.snapshotRows(eq(1L), anyList())).thenReturn(List.of(updated));
+        var stale = assertThrows(ServiceException.class, () -> service.submit(req));
+        assertEquals(cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.MASTER_DATA_ROW_CHANGED.getCode(), stale.getCode());
+        assertTrue(changes.isEmpty());
+
+        req.setExpectedRowVersions(List.of(MasterDataChangeService.rowVersion(updated)));
+        var receipt = service.submit(req);
+        assertEquals("PENDING", receipt.getStatus());
+        assertEquals(receipt.getId(), service.submit(req).getId());
+        req.setExpectedRowVersions(List.of(MasterDataChangeService.rowVersion(original)));
+        assertThrows(ServiceException.class, () -> service.submit(req));
+    }
+
     @Test
     void approvedApplicationAndAuditHappenOnceOutsidePlatformLock() {
         Long id = service.submit(request()).getId();

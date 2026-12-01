@@ -112,6 +112,8 @@ class MasterDataQueryFilterPostgreSqlTest {
                 condition("id", "EQ", LARGE_ID),
                 condition("amount", "EQ", "12345678901234567890.1234500"))));
         assertEquals(1L, response.getTotal());
+        var snapshot = service.snapshotRows(10L, response.getList()).getFirst();
+        assertEquals(List.of(MasterDataChangeService.rowVersion(snapshot)), response.getRowVersions());
         assertEquals(LARGE_ID, response.getList().getFirst().get("id"));
         assertEquals("12345678901234567890.1234500", response.getList().getFirst().get("amount"));
         assertIds("name", "CONTAINS", "' OR 1=1 --", LARGE_ID);

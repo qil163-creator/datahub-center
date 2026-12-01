@@ -1,5 +1,30 @@
 import type { GovernanceMasterDataApi } from '#/api/governance/masterdata';
 
+export const MASTER_MODEL_MAX_COLUMNS = 200;
+export const MASTER_MODEL_NAME_PATTERN = /^[a-z][a-z0-9_]*$/u;
+
+/** 草稿允许没有字段或主键，已填写的字段须满足模型保存契约。 */
+export function masterModelColumnError(
+  columns: readonly GovernanceMasterDataApi.Column[],
+) {
+  if (columns.length > MASTER_MODEL_MAX_COLUMNS) return '模型字段不能超过 200 个';
+  const names = new Set<string>();
+  for (const [index, column] of columns.entries()) {
+    if (
+      !column.name ||
+      column.name.length > 50 ||
+      !MASTER_MODEL_NAME_PATTERN.test(column.name)
+    ) {
+      return `第 ${index + 1} 行字段名须以小写字母开头，仅含小写字母、数字或下划线，最多 50 个字符`;
+    }
+    if (names.has(column.name)) return `字段名 ${column.name} 重复`;
+    if ((column.commentStr?.length ?? 0) > 200) {
+      return `字段 ${column.name} 的属性名称不能超过 200 个字符`;
+    }
+    names.add(column.name);
+  }
+}
+
 /** 曾发布的模型固定目标数据源与物理表，字段定义仍可修改为草稿。 */
 export function isMasterModelStructureFrozen(
   model?: GovernanceMasterDataApi.Model,

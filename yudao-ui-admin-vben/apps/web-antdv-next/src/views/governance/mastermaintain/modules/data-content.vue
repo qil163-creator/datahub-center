@@ -53,10 +53,12 @@ const dataLoading = ref(false);
 const edit = reactive<GovernanceMasterDataApi.Row>({});
 const datetimeValues = reactive<Record<string, string | undefined>>({});
 const failed = ref(false);
+let versions = new Map<string, string>();
+let editVersion: string | undefined;
 const creating = ref(true);
 const readonly = ref(false);
 const filterVisible = ref(false);
-const writeFailed = ref(false);
+const writeError = ref('');
 const receipt = ref<GovernanceMasterManageApi.SubmitReceipt>();
 const pagination = reactive({ pageNo: 1, pageSize: 10, total: 0 });
 const scope = useMasterScope(() => {
@@ -149,6 +151,11 @@ async function load() {
       })),
     });
     if (!current()) return;
+    versions = new Map();
+    result.list?.forEach((row, index) => {
+      const version = result.rowVersions?.[index];
+      if (version) versions.set(rowKey(row), version);
+    });
     pagination.total = result.total ?? 0;
     gridApi.setGridOptions({
       data: (result.list ?? []).map((row) => ({
@@ -180,10 +187,11 @@ async function editRow(row?: GovernanceMasterDataApi.Row, viewOnly = false) {
   const current = scope.begin('row');
   creating.value = row === undefined;
   readonly.value = viewOnly;
-  writeFailed.value = false;
+  writeError.value = '';
   receipt.value = undefined;
   clearReactiveObject(edit);
   clearReactiveObject(datetimeValues);
+  editVersion = undefined;
   let latest = row;
   if (row) {
     const keys = columns.value.filter(
@@ -212,6 +220,7 @@ async function editRow(row?: GovernanceMasterDataApi.Row, viewOnly = false) {
         return;
       }
       latest = result.list[0];
+      editVersion = result.rowVersions?.[0];
     }
   }
   if (!current()) return;
@@ -235,13 +244,16 @@ function updateDatetime(name: string, value: unknown) {
 async function write(
   operation: GovernanceMasterManageApi.SubmitReq['operation'],
   values: GovernanceMasterDataApi.Row[],
+  expectedVersion?: string,
 ) {
   const current = scope.begin('write');
-  const command = masterSubmitCommand(scope.owner.value, {
+  const command = await masterSubmitCommand(scope.owner.value, {
     modelId: props.model.id!,
     operation,
     rows: values,
+    expectedRowVersions: expectedVersion ? [expectedVersion] : undefined,
   });
+  if (!current()) return false;
   const result = await submitMasterData(command.data);
   if (!['APPLYING', 'APPROVED', 'UNKNOWN'].includes(result.status))
     command.complete();
@@ -261,6 +273,7 @@ async function write(
 function remove(row: GovernanceMasterDataApi.Row) {
   if (!canWrite.value) return;
   const authorized = scope.begin('confirmation');
+  const version = versions.get(rowKey(row));
   ConfirmModal.confirm({
     title: '删除数据',
     content: props.model.approvalEnabled
@@ -269,7 +282,7 @@ function remove(row: GovernanceMasterDataApi.Row) {
     okButtonProps: { danger: true },
     async onOk() {
       if (!authorized()) return;
-      await write('DELETE', [row]);
+      await write('DELETE', [row], version);
     },
   });
 }
@@ -293,12 +306,14 @@ const [EditModal, editApi] = useVbenModal({
         .map((column) => [column.name!, edit[column.name!]]),
     );
     editApi.lock();
-    writeFailed.value = false;
+    writeError.value = '';
     try {
-      if (await write(creating.value ? 'CREATE' : 'UPDATE', [payload]))
+      if (await write(creating.value ? 'CREATE' : 'UPDATE', [payload], editVersion))
         await editApi.close();
-    } catch {
-      writeFailed.value = true;
+    } catch (error) {
+      writeError.value = (error as { code?: number })?.code === 1_900_022_421
+        ? '这条记录已被修改。请关闭表单并重新打开，核对最新内容后再提交。'
+        : '提交未完成，重试相同内容会沿用原请求号。可到审批记录查看处理结果。';
     } finally {
       editApi.unlock();
     }
@@ -465,11 +480,11 @@ function pageChange(page: number, size: number) {
         :message="receipt.message || '数据变更未生效，请修正后重新提交。'"
       />
       <Alert
-        v-if="writeFailed"
+        v-if="writeError"
         type="warning"
         show-icon
         class="mb-4"
-        message="提交未完成，重试相同内容会沿用原请求号。可到审批记录查看处理结果。"
+        :message="writeError"
       />
       <Form class="qdata-master-row-form">
         <div

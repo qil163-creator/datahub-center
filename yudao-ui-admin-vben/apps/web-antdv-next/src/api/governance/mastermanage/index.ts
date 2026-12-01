@@ -90,6 +90,7 @@ export namespace GovernanceMasterManageApi {
     message?: string;
   }
   export interface SubmitReq {
+    expectedRowVersions?: string[];
     modelId: Id;
     requestId: string;
     /** 合并只能经相似匹配提交 */
