@@ -19,6 +19,10 @@ public class IntegrationRuntimeProperties {
     private Set<String> workerGroups = Set.of("default");
     /** 管理员确认已安装 DATAX_UPSERT 插件的工作组；事务钩子另由 V2 运行契约校验，默认不开放。 */
     private Set<String> dataxUpsertWorkerGroups = Set.of();
+    /** 已部署独立 DB Switch 程序及受管连接的 Worker 分组。 */
+    private Set<String> dbSwitchWorkerGroups = Set.of();
+    /** 管理员在对应 Worker 中按平台连接编号部署过的结构化 JDBC 连接。 */
+    private Set<Long> dbSwitchDatabaseIds = Set.of();
     private Map<Long, DatabaseBinding> databaseBindings = Map.of();
     private String sparkMaster = "yarn";
     private String flinkDeployMode = "CLUSTER";

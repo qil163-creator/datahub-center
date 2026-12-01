@@ -13,6 +13,8 @@ const harness = vi.hoisted(() => ({
   page: vi.fn(),
   detail: vi.fn(),
   save: vi.fn(),
+  schedule: vi.fn(),
+  run: vi.fn(),
   remove: vi.fn(),
   clear: vi.fn(),
 }));
@@ -30,7 +32,16 @@ vi.mock('#/hooks/use-object-request', () => ({
   useObjectRequest: () => ({ begin: () => () => true }),
 }));
 vi.mock('#/api/dataforge/fullsync', () => ({
-  LIST_PATH: '/full-sync',
+  fullSyncEngineLabel: () => 'DataX',
+  hasFullSyncInstanceHistory: () => false,
+  isManagedExecutionMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH'].includes(mode),
+  isManagedFullSync: (row: any) => row.managed ?? row.nativeDatax ?? false,
+  isPublishedFullSync: (row: any) => row.status === 'SUBMITTED' && row.config.taskStatus === 1,
+  offlineWizard: vi.fn(),
+  publishWizard: vi.fn(),
+  reconcileWizard: vi.fn(),
+  runWizardOnce: harness.run,
+  scheduleWizard: harness.schedule,
   getWizardPage: harness.page,
   deleteWizard: harness.remove,
   getDatabaseOptions: vi.fn(async () => []),
@@ -66,8 +77,11 @@ vi.mock('#/adapter/vxe-table', () => ({
   ACTION_ICON: { ADD: 'add', DELETE: 'delete' },
   NativeVxeButton: defineComponent({ setup: () => () => h('button') }),
   TableAction: defineComponent({
-    props: { actions: { type: Array, required: true } },
-    setup: (props) => () => props.actions.filter((action: any) => action.ifShow !== false).map((action: any) => h('button', { disabled: action.disabled, onClick: action.onClick }, action.label)),
+    props: {
+      actions: { type: Array, required: true },
+      dropDownActions: { type: Array, default: () => [] },
+    },
+    setup: (props) => () => [...props.actions, ...props.dropDownActions].filter((action: any) => action.ifShow !== false).map((action: any) => h('button', { disabled: action.disabled, onClick: action.onClick }, action.label)),
   }),
   useVbenVxeGrid: (options: any) => {
     harness.options = options;
@@ -102,6 +116,18 @@ const row = {
   status: 'DRAFT',
   config: { taskName: '测试', executionMethod: 'CRON', scheduleEnabled: false, taskStatus: 0 },
 };
+const published = {
+  ...row,
+  nativeDatax: true,
+  status: 'SUBMITTED',
+  config: { ...row.config, executionMode: 'DOLPHIN_DATAX', taskStatus: 1 },
+};
+const publishedDbSwitch = {
+  ...published,
+  managed: true,
+  nativeDatax: false,
+  config: { ...published.config, executionMode: 'DOLPHIN_DBSWITCH' },
+};
 
 function stateSwitch(label: string) {
   return host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
@@ -128,49 +154,63 @@ describe('整库同步列表列布局', () => {
 });
 
 describe('整库同步列表运行状态', () => {
-  it('手动任务可更新任务状态，调度开关保持禁用', async () => {
-    const manual = { ...row, config: { ...row.config, executionMethod: 'MANUAL' } };
-    harness.page.mockResolvedValue({ list: [manual], total: 1 });
-    harness.detail.mockResolvedValue(manual);
+  it.each([published, publishedDbSwitch])('已发布的 $config.executionMode 周期任务通过实际调度接口开关', async (task) => {
+    const scheduled = {
+      ...task,
+      config: { ...task.config, scheduleEnabled: true },
+    };
+    harness.page.mockResolvedValue({ list: [task], total: 1 });
+    harness.detail.mockResolvedValue(task);
+    harness.schedule.mockImplementation(async () => {
+      harness.page.mockResolvedValue({ list: [scheduled], total: 1 });
+      return scheduled;
+    });
     await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
     await nextTick();
 
-    const saved = { ...manual, config: { ...manual.config, taskStatus: 1 } };
-    harness.page.mockResolvedValue({ list: [saved], total: 1 });
-    harness.save.mockResolvedValue(saved);
-    stateSwitch('任务状态').click();
-
-    await vi.waitFor(() => {
-      expect(stateSwitch('任务状态').getAttribute('aria-checked')).toBe('true');
-      expect(stateSwitch('任务状态').disabled).toBe(false);
-    });
-    expect(stateSwitch('调度状态').disabled).toBe(true);
-    expect(harness.save).toHaveBeenCalledWith(row.id, 1, saved.config, row.revision);
-  });
-
-  it('只在正在保存的开关上显示加载，保存后回显最新状态', async () => {
-    const saved = { ...row, revision: 8, config: { ...row.config, scheduleEnabled: true } };
-    harness.detail.mockResolvedValue(row);
-    harness.save.mockImplementation(async () => {
-      harness.page.mockResolvedValue({ list: [saved], total: 1 });
-      return saved;
-    });
-
+    expect(stateSwitch('任务状态')).toBeNull();
     stateSwitch('调度状态').click();
     await nextTick();
     expect(stateSwitch('调度状态').getAttribute('aria-busy')).toBe('true');
-    expect(stateSwitch('任务状态').getAttribute('aria-busy')).toBe('false');
-    expect(stateSwitch('任务状态').disabled).toBe(true);
 
     await vi.waitFor(() => {
       expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('true');
-      expect(stateSwitch('任务状态').disabled).toBe(false);
     });
-    expect(harness.save).toHaveBeenCalledWith(row.id, 1, saved.config, row.revision);
+    expect(harness.schedule).toHaveBeenCalledWith(row.id, row.revision, true);
+    expect(harness.save).not.toHaveBeenCalled();
+  });
+  it('历史任务保留状态展示，关闭模拟调度开关', () => {
+    expect(stateSwitch('任务状态')).toBeNull();
+    expect(stateSwitch('调度状态').disabled).toBe(true);
+    expect(harness.save).not.toHaveBeenCalled();
+    expect(harness.schedule).not.toHaveBeenCalled();
+  });
+
+  it('已发布的受管 DB Switch 可执行一次，周期调度开关不可用', async () => {
+    const managed = {
+      ...publishedDbSwitch,
+      config: { ...publishedDbSwitch.config, executionMethod: 'MANUAL' },
+    };
+    harness.page.mockResolvedValue({ list: [managed], total: 1 });
+    harness.run.mockResolvedValue(managed);
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+
+    expect(stateSwitch('调度状态').disabled).toBe(true);
+    const run = [...host.querySelectorAll('button')].find((button) => button.textContent === '执行一次');
+    expect(run?.disabled).toBe(false);
+    run?.click();
+    await harness.confirm.onOk();
+
+    expect(harness.run).toHaveBeenCalledWith(row.id, row.revision);
+    expect(harness.schedule).not.toHaveBeenCalled();
   });
 
   it('发现最新配置已改为手动执行时，刷新并禁用调度开关', async () => {
-    const manual = { ...row, config: { ...row.config, executionMethod: 'MANUAL', scheduleEnabled: true } };
+    harness.page.mockResolvedValue({ list: [published], total: 1 });
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+    const manual = { ...published, config: { ...published.config, executionMethod: 'MANUAL', scheduleEnabled: true } };
     harness.detail.mockResolvedValue(manual);
     harness.page.mockResolvedValue({ list: [manual], total: 1 });
 
@@ -181,9 +221,9 @@ describe('整库同步列表运行状态', () => {
     });
 
     expect(harness.save).not.toHaveBeenCalled();
+    expect(harness.schedule).not.toHaveBeenCalled();
     expect(stateSwitch('调度状态').disabled).toBe(true);
     expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('false');
-    expect(stateSwitch('任务状态').disabled).toBe(false);
   });
 });
 

@@ -11,11 +11,12 @@ import lombok.Data;
 @Data
 public class FullSyncWizardSubmitReqVO {
 
-    @Schema(description = "并发版本；省略时使用当前版本", example = "4")
+    @Schema(description = "待发布草稿的并发版本", example = "4")
+    @jakarta.validation.constraints.NotNull
     @Min(value = 0, message = "并发版本不能为负数")
     private Long expectedRevision;
 
-    @Schema(description = "是否提交后立即触发一次任务", example = "true")
-    private Boolean trigger = Boolean.TRUE;
+    @Schema(description = "历史调用兼容字段，发布与人工运行现使用独立入口")
+    private Boolean trigger = Boolean.FALSE;
 }
 

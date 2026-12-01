@@ -6,6 +6,7 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.*;
 import cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService;
+import cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncProductCatalog;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -14,6 +15,9 @@ import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 
@@ -29,11 +33,37 @@ public class FullSyncWizardController {
     @Resource
     private FullSyncWizardService wizardService;
 
+    @Resource
+    private FullSyncProductCatalog catalog;
+
     @GetMapping("/page")
     @Operation(summary = "查询平台范围内的整库同步配置分页")
     @PreAuthorize("@ss.hasPermission('dataforge:full-sync:query')")
     public CommonResult<PageResult<FullSyncWizardRespVO>> page(@Valid FullSyncWizardPageReqVO req) {
         return success(wizardService.page(req));
+    }
+
+    @GetMapping("/capabilities")
+    @Operation(summary = "查询整库同步任务类型与执行边界")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:query')")
+    public CommonResult<List<EngineCapability>> capabilities() {
+        var workerGroups = wizardService.dbSwitchWorkerGroups();
+        var datax = catalog.products("DATAX");
+        var dbSwitch = catalog.products("DBSWITCH");
+        return success(List.of(
+                new EngineCapability("DATAX", !datax.sourceProducts().isEmpty(),
+                        "DolphinScheduler 原生 DataX 任务，执行能力以来源、目标及写入模式为准", null,
+                        datax.sourceProducts(), datax.targetProducts(), datax.periodicTargetProducts(), datax.targetsBySource()),
+                new EngineCapability("DBSWITCH", !workerGroups.isEmpty(), workerGroups.isEmpty()
+                        ? "请配置 DB Switch 运行程序、受管 Worker 分组和数据连接"
+                        : "由 DolphinScheduler Worker 运行，支持具备读写能力的结构型连接器", workerGroups,
+                        dbSwitch.sourceProducts(), dbSwitch.targetProducts(), dbSwitch.periodicTargetProducts(),
+                        dbSwitch.targetsBySource())));
+    }
+
+    public record EngineCapability(String code, boolean available, String description, List<String> workerGroups,
+                                   List<String> sourceProducts, List<String> targetProducts,
+                                   List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource) {
     }
 
     @DeleteMapping("/{id}")
@@ -104,6 +134,47 @@ public class FullSyncWizardController {
     public CommonResult<FullSyncWizardRespVO> submit(@PathVariable("id") Long id,
             @Valid @RequestBody(required = false) FullSyncWizardSubmitReqVO req) {
         return success(wizardService.submit(id, req));
+    }
+
+    @PostMapping("/{id}/schedule")
+    @LogRecord(type = "数据开发-整库同步", subType = "切换周期调度", bizNo = "{{#id}}",
+            success = "将整库同步【{getFullSyncWizardName{#id}}】的周期调度设置为【{{#req.enabled}}】",
+            extra = "BUSINESS_OPERATION", successCondition = "{{#_ret.code == 0}}")
+    @Operation(summary = "启用或停用实际周期调度")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:schedule')")
+    public CommonResult<FullSyncWizardRespVO> schedule(@PathVariable("id") Long id,
+            @Valid @RequestBody FullSyncWizardCommandReqVO req) {
+        return success(wizardService.schedule(id, req));
+    }
+
+    @PostMapping("/{id}/run")
+    @LogRecord(type = "数据开发-整库同步", subType = "人工触发", bizNo = "{{#id}}",
+            success = "提交了整库同步【{getFullSyncWizardName{#id}}】的人工运行",
+            extra = "BUSINESS_OPERATION", successCondition = "{{#_ret.code == 0}}")
+    @Operation(summary = "提交一次整库同步运行")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:run')")
+    public CommonResult<FullSyncWizardRespVO> run(@PathVariable("id") Long id,
+            @Valid @RequestBody FullSyncWizardCommandReqVO req) {
+        return success(wizardService.run(id, req));
+    }
+
+    @PostMapping("/{id}/offline")
+    @LogRecord(type = "数据开发-整库同步", subType = "下线", bizNo = "{{#id}}",
+            success = "下线了整库同步【{getFullSyncWizardName{#id}}】",
+            extra = "BUSINESS_OPERATION", successCondition = "{{#_ret.code == 0}}")
+    @Operation(summary = "下线整库同步工作流")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:release')")
+    public CommonResult<FullSyncWizardRespVO> offline(@PathVariable("id") Long id,
+            @Valid @RequestBody FullSyncWizardCommandReqVO req) {
+        return success(wizardService.offline(id, req));
+    }
+
+    @PostMapping("/{id}/reconcile")
+    @Operation(summary = "核对整库同步工作流、调度或人工实例的未知回执")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:release')")
+    public CommonResult<FullSyncWizardRespVO> reconcile(@PathVariable("id") Long id,
+            @Valid @RequestBody FullSyncWizardCommandReqVO req) {
+        return success(wizardService.reconcile(id, req));
     }
 }
 

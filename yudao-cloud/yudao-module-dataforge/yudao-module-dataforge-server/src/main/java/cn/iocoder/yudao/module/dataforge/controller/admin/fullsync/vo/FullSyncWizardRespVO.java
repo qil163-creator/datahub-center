@@ -28,7 +28,7 @@ public class FullSyncWizardRespVO {
     @Schema(description = "平台 DataAccess 任务编号；DBSWITCH 模式返回")
     private Long dataAccessId;
 
-    @Schema(description = "DolphinScheduler 工作流定义编号；DOLPHIN_DATAX 模式返回")
+    @Schema(description = "受管 DolphinScheduler 工作流定义编号")
     private Long dsWorkflowCode;
 
     @Schema(description = "DolphinScheduler 调度编号；周期任务返回")
@@ -36,6 +36,15 @@ public class FullSyncWizardRespVO {
 
     @Schema(description = "DolphinScheduler 工作流实例编号；触发运行后返回")
     private Integer dsInstanceId;
+
+    @Schema(description = "是否使用平台生成的受管原生 DataX 定义")
+    private boolean nativeDatax;
+
+    @Schema(description = "是否使用由平台发布的 DolphinScheduler 工作流")
+    private boolean managed;
+
+    @Schema(description = "已发布计划是否支持按主键重复全量写入")
+    private Boolean repeatable;
 
     @Schema(description = "最近一次提交错误")
     private String lastError;

@@ -291,11 +291,13 @@ public class OpsInstanceService {
                 return;
             }
             var data = response.getJSONObject("data");
-            if (data == null || !Objects.equals(data.getInt("id"), target.getInstanceId())) {
+            if (data == null || !Objects.equals(data.getInt("id"), target.getInstanceId())
+                    || !Objects.equals(data.getLong("projectCode"), target.getProjectCode())
+                    || !Objects.equals(data.getLong("workflowDefinitionCode"), target.getWorkflowCode())) {
                 return;
             }
             record.setStatus(switch (String.valueOf(data.getStr("state"))) {
-                case "SUCCESS", "FORCED_SUCCESS" -> "SUCCESS";
+                case "SUCCESS" -> "SUCCESS";
                 case "FAILURE" -> "FAILURE";
                 case "STOP", "KILL" -> "STOPPED";
                 case "RUNNING_EXECUTION" -> "RUNNING";

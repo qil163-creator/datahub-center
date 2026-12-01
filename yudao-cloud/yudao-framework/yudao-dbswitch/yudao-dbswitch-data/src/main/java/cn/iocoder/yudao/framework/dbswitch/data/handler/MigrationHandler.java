@@ -26,6 +26,9 @@ import cn.iocoder.yudao.framework.dbswitch.common.util.JdbcTypesUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.util.StringUtil;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.model.TableDescription;
+import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.LogicalColumn;
+import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.TableTypeMappingPlan;
+import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.TypeFidelity;
 import cn.iocoder.yudao.framework.dbswitch.core.service.IMetaDataByDatasourceService;
 import cn.iocoder.yudao.framework.dbswitch.core.service.impl.MetaDataByDataSourceServiceImpl;
 import cn.iocoder.yudao.framework.dbswitch.data.config.MigrationRequest;
@@ -60,7 +63,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -708,6 +713,8 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
         if (targetSqlAuthorizer != null) {
             return doAuthorizedCreateNewSynchronize(dbSwitchTableResult);
         }
+        boolean existingTargetWrite = cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes
+                .requiresExistingTarget(targetProperties.getWriteMode());
         validateDistributedKeys();
         validateExistingDorisOptions();
         boolean incrementalRequested = Boolean.TRUE.equals(targetProperties.getChangeDataSync());
@@ -727,6 +734,10 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
 
         // 已有目标也必须经过保护自动创建和替换操作的同一套类型决策。
         // 确认列表为空时，所有已注册的跨产品映射器都必须拒绝 LOSSY 和 UNSUPPORTED。
+        if (existingTargetWrite && sourceProductType != targetProductType
+                && !runtime.products().typeMappings().supports(sourceProductType, targetProductType)) {
+            throw new UnsupportedOperationException("当前数据库组合缺少无损类型映射");
+        }
         if (SourceType.TABLE.getCode()
                 .equals(sourceProperties.getSourceType()) && sourceProductType != targetProductType
                 && runtime.products().typeMappings().supports(sourceProductType, targetProductType)) {
@@ -757,6 +768,17 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
                     throw new IllegalStateException("SQLite target dialect could not be verified");
                 }
             }
+        }
+
+        if (existingTargetWrite) {
+            if (!targetTableExists(runtime.metadata(targetDataSource, targetProductType))) {
+                throw new IllegalStateException("找不到已有目标表");
+            }
+            IDatabaseWriter writer = cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes.UPSERT_EXISTING
+                    .equals(targetProperties.getWriteMode()) ? runtime.upsertWriter(targetDataSource, targetProductType)
+                    : newFullWriter();
+            writer.preflightRuntimeWrite();
+            return doFullCoverSynchronize(writer, dbSwitchTableResult);
         }
 
         if (sequenceBinding != null && Boolean.TRUE.equals(targetProperties.getOnlyCreate())) {
@@ -1012,6 +1034,63 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
         }
     }
 
+    /** 在首次写入前对照发布字段和两端类型，拒绝字段漂移或有损搬数。 */
+    private void verifyExistingWriteColumns(IMetaDataByDatasourceService targetMeta, List<ColumnDescription> target,
+            TableTypeMappingPlan crossProductPlan) {
+        Set<String> expected = Set.copyOf(properties.getExpectedPhysicalColumns());
+        var sourceByName = sourceColumnDescriptions.stream()
+                .collect(Collectors.toMap(ColumnDescription::getFieldName, value -> value));
+        if (!sourceByName.keySet().equals(expected) || !mappedColumns.keySet().equals(expected)
+                || mappedColumns.entrySet().stream().anyMatch(entry -> !entry.getKey().equals(entry.getValue()))) {
+            throw new IllegalStateException("已有表同步的实际来源字段与发布计划不同");
+        }
+        var targetColumns = crossProductPlan != null
+                ? targetMeta.queryTableColumnMetaWithNativeEvidence(targetSchemaName, targetTableName) : target;
+        var targetByName = targetColumns.stream()
+                .collect(Collectors.toMap(ColumnDescription::getFieldName, value -> value));
+        if (!targetByName.keySet().equals(expected)) {
+            throw new IllegalStateException("已有表同步的实际目标字段与发布计划不同");
+        }
+        for (String name : expected) {
+            var sourceColumn = sourceByName.get(name);
+            var targetColumn = targetByName.get(name);
+            if (targetColumn.isAutoIncrement() || targetColumn.getMetadataEvidence().generatedExpression().value() != null
+                    || sourceColumn.isNullable() && !targetColumn.isNullable()) {
+                throw new IllegalStateException("已有表同步的目标生成列或可空约束不兼容");
+            }
+            if (crossProductPlan != null) {
+                verifyCrossProductTargetType(crossProductPlan, name, targetColumn);
+            } else if (!sameExistingColumnType(sourceColumn, targetColumn)) {
+                throw new IllegalStateException("已有表同步两端字段的原生类型或容量不同");
+            }
+        }
+    }
+
+    private void verifyCrossProductTargetType(TableTypeMappingPlan plan, String name, ColumnDescription column) {
+        var mapper = runtime.products().typeMappings().mapper(targetProductType).orElseThrow();
+        var logical = mapper.toLogical(column);
+        String actualNativeType = column.getMetadataEvidence().nativeType().value();
+        if (logical.fidelity() != TypeFidelity.EXACT || actualNativeType == null) {
+            throw new UnsupportedOperationException("目标字段原生类型无法无损验证");
+        }
+        var actual = mapper.toNative(new LogicalColumn(name, logical.value(), column.isNullable(),
+                targetPrimaryKeys.contains(name), targetProductType, actualNativeType));
+        if (actual.fidelity() != TypeFidelity.EXACT
+                || !plan.column(name).targetNativeType().equals(actual.value().typeSql())) {
+            throw new UnsupportedOperationException("目标字段原生类型与无损跨产品映射计划不同");
+        }
+    }
+
+    private static boolean sameExistingColumnType(ColumnDescription source, ColumnDescription target) {
+        return source.getFieldTypeName() != null && target.getFieldTypeName() != null
+                && source.getFieldTypeName().toLowerCase(Locale.ROOT)
+                .equals(target.getFieldTypeName().toLowerCase(Locale.ROOT))
+                && source.getFieldType() == target.getFieldType()
+                && Objects.equals(source.getLength(), target.getLength())
+                && Objects.equals(source.getPrecision(), target.getPrecision())
+                && source.getScaleSize() == target.getScaleSize();
+    }
+
     /** 新表全量复制的闭合授权路径：先生成并授权完整写入计划，再执行返回的语句。 */
     private DbSwitchTableResult doAuthorizedCreateNewSynchronize(DbSwitchTableResult result) {
         if (interrupted) {
@@ -1172,6 +1251,10 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
                 .nativeMigrationColumns(targetSchemaName, targetTableName);
         var targetColumns = nativeTargetColumns.isEmpty()
                 ? targetMeta.queryTableColumnMeta(targetSchemaName, targetTableName) : nativeTargetColumns;
+        if (cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes.requiresExistingTarget(
+                targetProperties.getWriteMode())) {
+            verifyExistingWriteColumns(targetMeta, targetColumns, dbSwitchTableResult.getTypeMappingPlan());
+        }
         if (targetProductType == ProductTypeEnum.POSTGRESQL && !Boolean.TRUE.equals(
                 targetProperties.getPreserveIdentityValues())
                 && targetColumns.stream().anyMatch(column -> column.getMetadataEvidence().identity().value() != null
@@ -1214,7 +1297,17 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
         }
 
         // 准备目的端的数据写入操作
-        writer.prepareWrite(targetSchemaName, targetTableName, writeFields);
+        if (writer instanceof cn.iocoder.yudao.framework.dbswitch.dbwriter.IDatabaseUpsertWriter upsert) {
+            List<String> actualSourceKeys = sourceMetaDataService.queryTablePrimaryKeys(sourceSchemaName, sourceTableName);
+            List<String> actualTargetKeys = targetMeta.queryTablePrimaryKeys(targetSchemaName, targetTableName);
+            if (!sourceProperties.getSourcePrimaryKeys().equals(actualSourceKeys)
+                    || !targetPrimaryKeys.equals(actualTargetKeys)) {
+                throw new IllegalStateException("已有表 UPSERT 的来源或目标主键与执行计划不同");
+            }
+            upsert.prepareUpsert(targetSchemaName, targetTableName, writeFields, targetPrimaryKeys);
+        } else {
+            writer.prepareWrite(targetSchemaName, targetTableName, writeFields);
+        }
 
         // 请求的替换必须由产品实现执行，不能降级为追加。
         if (sequenceBinding == null && cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes.allowTruncate(

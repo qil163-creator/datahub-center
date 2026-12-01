@@ -36,13 +36,13 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @Size(max = 50)
     private String responsiblePhone;
 
-    @Schema(description = "配置任务状态：0 未上线，1 已上线；不触发执行或发布")
+    @Schema(description = "工作流上线状态，由后端运行控制维护")
     @Min(0)
     @Max(1)
     @NotNull
     private Integer taskStatus = 0;
 
-    @Schema(description = "配置调度开关；不创建实际调度")
+    @Schema(description = "已核对的周期调度状态，由后端运行控制维护")
     @NotNull
     private Boolean scheduleEnabled = false;
 
@@ -50,21 +50,21 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @NotNull
     private String executionMethod = "MANUAL";
 
-    @Schema(description = "错误后继续运行的配置；不改变既有执行器行为")
+    @Schema(description = "历史错误后继续运行配置，受管同步在发生错误时立即停止")
     @NotNull
-    private Boolean errorContinue = true;
+    private Boolean errorContinue = false;
 
     @Pattern(regexp = "IGNORE|STOP|CONTINUE")
     @NotNull
-    private String dirtyDataStrategy = "IGNORE";
+    private String dirtyDataStrategy = "STOP";
 
-    @Pattern(regexp = "SPARK|FLINK|DATAX")
+    @Pattern(regexp = "SPARK|FLINK|DATAX|DBSWITCH")
     @NotNull
-    private String engine = "SPARK";
+    private String engine = "DATAX";
 
     @Size(max = 64)
     @NotBlank
-    private String executionStrategy = "PARALLEL";
+    private String executionStrategy = "SERIAL_WAIT";
 
     @Pattern(regexp = "HIGHEST|HIGH|MEDIUM|LOW|LOWEST")
     @NotNull
@@ -148,15 +148,23 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
         private String description;
     }
 
-    /** 执行模式：DBSWITCH 或 DOLPHIN_DATAX。 */
-    @Schema(description = "执行模式：DBSWITCH 或 DOLPHIN_DATAX", example = "DBSWITCH")
-    private String executionMode = "DBSWITCH";
+    @Schema(description = "DOLPHIN_DATAX、DOLPHIN_DBSWITCH 为受管模式，DBSWITCH 为历史模式", example = "DOLPHIN_DATAX")
+    private String executionMode;
 
-    /** DolphinScheduler 项目编码；仅 Dolphin DataX 模式使用。 */
+    /** 服务端冻结的运行计划，不能通过保存步骤写入。 */
+    @Schema(hidden = true)
+    @lombok.ToString.Exclude
+    private String nativePlanFingerprint;
+
+    /** 服务端确认所有目标可以按同一非空唯一键重复写入时开启。 */
+    @Schema(hidden = true)
+    private Boolean nativePlanRepeatable;
+
+    /** 受管 DolphinScheduler 项目编码。 */
     @Schema(description = "DolphinScheduler 项目编码", example = "100")
     private Long dsProjectCode;
 
-    /** DolphinScheduler Worker 分组；仅 Dolphin DataX 模式使用。 */
+    /** 受管 DolphinScheduler Worker 分组。 */
     @Schema(description = "DolphinScheduler Worker 分组", example = "default")
     private String dsWorkerGroup;
 

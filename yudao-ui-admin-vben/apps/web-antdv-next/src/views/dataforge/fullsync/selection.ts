@@ -1,4 +1,30 @@
-import type { FullSyncConfig } from '#/api/dataforge/fullsync';
+import type { DatabaseOption, FullSyncConfig, FullSyncEngineCapability } from '#/api/dataforge/fullsync';
+
+const structuredCategories = new Set(['ANALYTICAL', 'RELATIONAL', 'TIME_SERIES']);
+export const legacyFullSyncProducts = ['POSTGRESQL'];
+
+export function isStructuredCategory(category?: string) {
+  return structuredCategories.has(category ?? '');
+}
+
+export function targetProductsForSource(capability?: FullSyncEngineCapability, sourceProduct?: string) {
+  return sourceProduct && capability?.targetsBySource
+    ? capability.targetsBySource[sourceProduct] ?? []
+    : capability?.targetProducts;
+}
+
+export function databaseChoices(
+  databases: readonly DatabaseOption[],
+  managed: boolean,
+  products: readonly string[] = legacyFullSyncProducts,
+) {
+  const supported = new Set(products);
+  return databases.flatMap((database) => {
+    const disabled = managed && !supported.has(database.productId ?? '');
+    if (disabled && !isStructuredCategory(database.categoryCode)) return [];
+    return [{ ...database, disabled }];
+  });
+}
 
 /** 来源表移除时同时清理映射，避免已不可见的配置阻断后续保存。 */
 export function reconcileTableSelection(

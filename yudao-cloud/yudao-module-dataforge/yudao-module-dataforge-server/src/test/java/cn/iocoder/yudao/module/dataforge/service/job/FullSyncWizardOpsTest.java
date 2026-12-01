@@ -22,8 +22,9 @@ class FullSyncWizardOpsTest {
     }
     private IdentityReq identity(){var req=new IdentityReq();req.setId(1L);req.setOrigin("WIZARD");req.setKind("FULL_SYNC");return req;}
     @Test void acceptsOnlyActualMatchedInstanceState() {
-        var record=service("{\"code\":0,\"data\":{\"id\":3,\"state\":\"SUCCESS\",\"startTime\":\"2026-11-01 02:00:00\",\"endTime\":\"2026-11-01 02:00:42\"}}",false).get(identity());assertEquals("SUCCESS",record.getStatus());assertEquals(42L,record.getDuration());
+        var record=service("{\"code\":0,\"data\":{\"id\":3,\"projectCode\":100,\"workflowDefinitionCode\":10,\"state\":\"SUCCESS\",\"startTime\":\"2026-11-01 02:00:00\",\"endTime\":\"2026-11-01 02:00:42\"}}",false).get(identity());assertEquals("SUCCESS",record.getStatus());assertEquals(42L,record.getDuration());
         assertEquals("UNKNOWN",service("{\"code\":0,\"data\":{\"id\":4,\"state\":\"SUCCESS\"}}",false).get(identity()).getStatus());
+        assertEquals("UNKNOWN",service("{\"code\":0,\"data\":{\"id\":3,\"projectCode\":100,\"workflowDefinitionCode\":11,\"state\":\"SUCCESS\"}}",false).get(identity()).getStatus());
     }
     @Test void unreachableSchedulerCannotImplyWaitingOrSuccess() {assertEquals("UNKNOWN",service("{}",true).get(identity()).getStatus());}
 }

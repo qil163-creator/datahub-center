@@ -112,7 +112,7 @@ public interface OpsInstanceMapper extends BaseMapperX<OpsDevelopmentSnapshotDO>
 
 
     /** 本地提交状态不能证明引擎执行状态；通过受管身份只读核对。 */
-    @Select("SELECT ds_project_code project_code,ds_instance_id instance_id,ds_workflow_code workflow_code FROM dh_dataforge_full_sync_wizard WHERE id=#{id} AND deleted=0 AND execution_mode='DOLPHIN_DATAX'")
+    @Select("SELECT ds_project_code project_code,ds_instance_id instance_id,ds_workflow_code workflow_code FROM dh_dataforge_full_sync_wizard WHERE id=#{id} AND deleted=0 AND execution_mode IN ('DOLPHIN_DATAX','DOLPHIN_DBSWITCH')")
     WizardTarget selectWizardTarget(@Param("id") Long id);
 
     final class Sql {
@@ -148,7 +148,7 @@ public interface OpsInstanceMapper extends BaseMapperX<OpsDevelopmentSnapshotDO>
                         + "coalesce(w.config_json->>'taskName','整库同步')||'-'||w.ds_instance_id::text,'OFFLINE','START',"
                         + "'UNKNOWN',NULL::timestamp,NULL::timestamp,NULL::bigint,w.config_json->>'responsibleName',w.creator,w.create_time,w.update_time,"
                         + (details ? "coalesce(w.config_json->>'description',''),NULL::text " : "NULL::text,NULL::text ")
-                        + "FROM dh_dataforge_full_sync_wizard w WHERE w.deleted=0 AND w.execution_mode='DOLPHIN_DATAX' AND w.ds_instance_id IS NOT NULL "
+                        + "FROM dh_dataforge_full_sync_wizard w WHERE w.deleted=0 AND w.execution_mode IN ('DOLPHIN_DATAX','DOLPHIN_DBSWITCH') AND w.ds_instance_id IS NOT NULL "
                         + "UNION ALL " + projection("DATA_ACCESS",details)
                         + " AND t.task_type IN (2,3)";
             }

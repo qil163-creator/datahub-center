@@ -1,12 +1,27 @@
+import type { Wizard } from './index';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createDefaultConfig,
   createWizard,
   deleteWizard,
+  fullSyncEngineLabel,
   getDatabaseOptions,
   getDatabaseTables,
+  getFullSyncCapabilities,
+  getWizardInstanceLog,
+  getWizardInstances,
+  hasFullSyncInstanceHistory,
+  isManagedFullSync,
+  offlineWizard,
+  publishWizard,
+  reconcileWizard,
+  runWizardOnce,
   saveWizardStep,
+  scheduleWizard,
+  stopWizardInstance,
+  validateWizard,
 } from './index';
 
 const request = vi.hoisted(() => ({
@@ -39,9 +54,81 @@ describe('整库同步配置契约', () => {
       `/dataforge/full-sync/wizard/${id}/step`,
       { id, step: 4, config, expectedRevision: revision },
     );
-    expect(config.writeMode).toBe('CREATE_NEW');
+    expect(config.executionMode).toBe('DOLPHIN_DATAX');
+    expect(config.engine).toBe('DATAX');
+    expect(config.targetSyncExit).toBe(true);
+    expect(config.writeMode).toBeUndefined();
     expect(config.targetDropTable).toBeUndefined();
     expect(request.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('预检、发布、运行、调度与下线分别使用真实向导接口', async () => {
+    const id = '90071992547409931';
+    const revision = '90071992547409932';
+    const prefix = `/dataforge/full-sync/wizard/${id}`;
+
+    await validateWizard(id);
+    await publishWizard(id, revision);
+    await scheduleWizard(id, revision, true);
+    await runWizardOnce(id, revision);
+    await offlineWizard(id, revision);
+    await reconcileWizard(id, revision);
+
+    expect(request.post.mock.calls).toEqual([
+      [`${prefix}/validate`],
+      [`${prefix}/submit`, { expectedRevision: revision, trigger: false }],
+      [`${prefix}/schedule`, { enabled: true, expectedRevision: revision }],
+      [`${prefix}/run`, { expectedRevision: revision }],
+      [`${prefix}/offline`, { expectedRevision: revision }],
+      [`${prefix}/reconcile`, { expectedRevision: revision }],
+    ]);
+  });
+
+  it('调度实例按平台任务查询，可读取日志并停止指定实例', async () => {
+    const id = '90071992547409931';
+    const prefix = `/dataforge/full-sync/wizard/${id}/instances`;
+
+    await getWizardInstances(id, 2, 20);
+    await getWizardInstanceLog(id, 145);
+    await stopWizardInstance(id, 145);
+
+    expect(request.get.mock.calls).toEqual([
+      [prefix, { params: { pageNo: 2, pageSize: 20 } }],
+      [`${prefix}/145/log`],
+    ]);
+    expect(request.post).toHaveBeenCalledWith(`${prefix}/145/stop`);
+  });
+
+  it('读取整库同步引擎的服务端能力说明', async () => {
+    const capabilities = [
+      { code: 'DATAX', available: true, description: '执行引擎', sourceProducts: ['MYSQL', 'POSTGRESQL'], targetProducts: ['POSTGRESQL'], periodicTargetProducts: ['POSTGRESQL'] },
+      { code: 'DBSWITCH', available: false, description: '未配置受管 Worker 分组', workerGroups: [] },
+    ];
+    request.get.mockResolvedValueOnce(capabilities);
+    expect(await getFullSyncCapabilities()).toEqual(capabilities);
+    expect(request.get).toHaveBeenCalledWith('/dataforge/full-sync/wizard/capabilities');
+  });
+
+  it('区分受管 DB Switch 与历史本地 DB Switch，实例历史关联工作流', () => {
+    const legacy: Wizard = {
+      id: '1',
+      revision: '2',
+      currentStep: 4,
+      status: 'SUBMITTED',
+      config: { ...createDefaultConfig(), engine: 'DBSWITCH', executionMode: 'DBSWITCH' },
+    };
+    const managed: Wizard = {
+      ...legacy,
+      managed: true,
+      dsWorkflowCode: '90071992547409931',
+      config: { ...legacy.config, executionMode: 'DOLPHIN_DBSWITCH' },
+    };
+    expect(isManagedFullSync(legacy)).toBe(false);
+    expect(fullSyncEngineLabel(legacy)).toBe('DB Switch（历史）');
+    expect(hasFullSyncInstanceHistory(legacy)).toBe(false);
+    expect(isManagedFullSync(managed)).toBe(true);
+    expect(fullSyncEngineLabel(managed)).toBe('DB Switch');
+    expect(hasFullSyncInstanceHistory(managed)).toBe(true);
   });
 
   it('删除提交当前版本，服务端可以拒绝过期操作', async () => {
@@ -58,6 +145,8 @@ describe('整库同步配置契约', () => {
         id: '90071992547409931',
         name: 'ODS',
         databaseTypeName: 'Doris',
+        productId: 'DORIS',
+        categoryCode: 'ANALYTICAL',
         databaseSchema: 'ods',
       },
     ]);
@@ -66,6 +155,8 @@ describe('整库同步配置契约', () => {
         id: '90071992547409931',
         name: 'ODS',
         type: 'Doris',
+        productId: 'DORIS',
+        categoryCode: 'ANALYTICAL',
         databaseName: 'ods',
       },
     ]);

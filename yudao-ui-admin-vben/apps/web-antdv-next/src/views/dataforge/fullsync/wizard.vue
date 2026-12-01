@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import type { FoundationDatabaseTypeApi } from '#/api/dataforge/databasetype';
 import type {
   DatabaseOption,
   DatabaseTable,
   FullSyncConfig,
+  FullSyncEngineCapability,
   ResponsibleUser,
   Wizard,
 } from '#/api/dataforge/fullsync';
@@ -28,22 +30,28 @@ import {
   ConfigProvider,
   Input,
   message,
-  Radio,
-  RadioGroup,
   Select,
   Spin,
   TextArea,
   theme,
 } from 'antdv-next';
 
+import { getDatabaseTypeSimpleList } from '#/api/dataforge/databasetype';
 import {
   createDefaultConfig,
   createWizard,
+  DATAX_EXECUTION_MODE,
+  DBSWITCH_EXECUTION_MODE,
+  fullSyncEngineLabels,
   getDatabaseOptions,
   getDatabaseTables,
+  getFullSyncCapabilities,
   getResponsibleUsers,
   getWizard,
+  isManagedExecutionMode,
+  isManagedFullSync,
   LIST_PATH,
+  publishWizard,
   saveWizardStep,
   validateWizard,
 } from '#/api/dataforge/fullsync';
@@ -53,7 +61,13 @@ import { useObjectRequest } from '#/hooks/use-object-request';
 import MappingStep from './modules/mapping-step.vue';
 import PropertiesStep from './modules/properties-step.vue';
 import ReferenceIcon from './modules/reference-icon.vue';
-import { reconcileTableSelection } from './selection';
+import {
+  databaseChoices,
+  isStructuredCategory,
+  legacyFullSyncProducts,
+  reconcileTableSelection,
+  targetProductsForSource,
+} from './selection';
 
 import './wizard.css';
 
@@ -118,6 +132,8 @@ const tableLoader = useObjectRequest(
 const saver = useObjectRequest(() => scope.value);
 const existing = ref<Wizard>();
 const databases = ref<DatabaseOption[]>([]);
+const connectorTypes = ref<FoundationDatabaseTypeApi.DatabaseType[]>([]);
+const capabilities = ref<FullSyncEngineCapability[]>([]);
 const users = ref<ResponsibleUser[]>([]);
 const tables = ref<DatabaseTable[]>([]);
 const step = ref(0);
@@ -127,6 +143,7 @@ const tableError = ref('');
 const saving = ref(false);
 const failed = ref(false);
 const error = ref('');
+const validationNotice = ref('');
 const optionError = ref('');
 const sourceType = ref<string>();
 const targetType = ref<string>();
@@ -137,22 +154,70 @@ const targetChecked = ref<string[]>([]);
 const scrollArea = ref<HTMLElement>();
 const mappingStep = ref<InstanceType<typeof MappingStep>>();
 const steps = ['配置基础信息', '选择来源表', '配置多表映射', '配置属性'];
-const databaseTypes = computed(() =>
-  [...new Set(databases.value.map((item) => item.type))].map((type) => ({
+const native = computed(() => existing.value ? isManagedFullSync(existing.value) : true);
+const dbSwitch = computed(() => config.value.executionMode === DBSWITCH_EXECUTION_MODE);
+const currentEngine = computed(() => dbSwitch.value ? 'DBSWITCH' : 'DATAX');
+const canRelease = computed(() => hasAccessByCodes(['dataforge:full-sync:release']));
+const executionEngines = computed(() => capabilities.value.filter((item) => item.code in fullSyncEngineLabels).map((item) => ({
+  description: item.description,
+  disabled: !item.available,
+  label: fullSyncEngineLabels[item.code],
+  value: item.code,
+})));
+const engineCapability = computed(() => capabilities.value.find((item) => item.code === currentEngine.value));
+const engineUnavailable = computed(() => native.value && existing.value && dbSwitch.value && !engineCapability.value?.available
+  ? engineCapability.value?.description || 'DB Switch 的受管运行环境暂不可用'
+  : '');
+const sourceProducts = computed(() => engineCapability.value?.sourceProducts);
+const sourceDatabases = computed(() => databaseChoices(databases.value, native.value, sourceProducts.value));
+const sourceProduct = computed(() => sourceDatabases.value.find((database) =>
+  !database.disabled && String(database.id) === String(config.value.sourceDatabaseId),
+)?.productId);
+const targetProducts = computed(() => targetProductsForSource(engineCapability.value, sourceProduct.value));
+const targetDatabases = computed(() => databaseChoices(databases.value, native.value, targetProducts.value));
+function typeOptions(items: ReturnType<typeof databaseChoices>, unsupported: string, products = legacyFullSyncProducts) {
+  const enabledTypes = new Set(items.filter((item) => !item.disabled).map((item) => item.type));
+  const types = new Map([...new Set(items.map((item) => item.type))].map((type) =>
+    [type, enabledTypes.has(type) ? '' : unsupported],
+  ));
+  if (native.value) {
+    const supported = new Set(products);
+    for (const type of connectorTypes.value) {
+      if (isStructuredCategory(type.categoryCode) && !types.has(type.typeName)) {
+        types.set(type.typeName, supported.has(type.productId ?? '') ? '暂无已启用连接' : unsupported);
+      }
+    }
+  }
+  return [...types].map(([type, reason]) => ({
     value: type,
-    label: type,
-  })),
-);
-const sourceOptions = computed(() =>
-  databases.value
-    .filter((item) => !sourceType.value || item.type === sourceType.value)
-    .map((item) => ({ value: String(item.id), label: item.name })),
-);
-const targetOptions = computed(() =>
-  databases.value
-    .filter((item) => !targetType.value || item.type === targetType.value)
-    .map((item) => ({ value: String(item.id), label: item.name })),
-);
+    label: reason ? `${type}（${reason}）` : type,
+    disabled: !!reason,
+  }));
+}
+const sourceTypes = computed(() => typeOptions(sourceDatabases.value, '当前引擎不支持作为源库', sourceProducts.value));
+const targetTypes = computed(() => typeOptions(
+  targetDatabases.value,
+  sourceProduct.value && engineCapability.value?.targetsBySource
+    ? '当前引擎与源库组合不支持作为目标库'
+    : '当前引擎不支持作为目标库',
+  targetProducts.value,
+));
+function connectionOptions(items: ReturnType<typeof databaseChoices>, type?: string) {
+  return items.filter((item) => item.type === type).map((item) => ({
+    value: String(item.id),
+    label: item.disabled ? `${item.name}（当前引擎不支持）` : item.name,
+    disabled: item.disabled,
+  }));
+}
+const sourceOptions = computed(() => connectionOptions(sourceDatabases.value, sourceType.value));
+const targetOptions = computed(() => connectionOptions(targetDatabases.value, targetType.value));
+const periodicUnavailable = computed(() => {
+  const supported = engineCapability.value?.periodicTargetProducts;
+  const selected = targetDatabases.value.find((database) => String(database.id) === String(config.value.targetDatabaseId));
+  return native.value && supported && selected && !supported.includes(selected.productId ?? '')
+    ? `${fullSyncEngineLabels[currentEngine.value]} 同步到 ${selected.type} 时仅支持手动执行。`
+    : '';
+});
 const userOptions = computed(() => {
   const options = users.value.map((user) => ({
     value: String(user.id),
@@ -196,7 +261,9 @@ const filteredSelected = computed(() =>
   ),
 );
 const busy = computed(() => loading.value || saving.value);
-const writable = computed(() => allowed.value && !failed.value && !busy.value);
+const writable = computed(() => allowed.value && !failed.value && !busy.value &&
+  (!existing.value || (['DRAFT', 'FAILED'].includes(existing.value.status) &&
+    (native.value || !isManagedExecutionMode(config.value.executionMode)))));
 function databaseIcon(type?: string) {
   if (/mysql/i.test(type || '')) return 'type-mysql';
   if (/postgres/i.test(type || '')) return 'type-postgresql';
@@ -209,23 +276,68 @@ function tableLabel(table: DatabaseTable) {
 function replaceConfig(value: FullSyncConfig) {
   config.value = value;
 }
+function restoreConfig(value: FullSyncConfig): FullSyncConfig {
+  return { ...value, executionMode: value.executionMode || 'DBSWITCH' };
+}
+function setEngine(value: unknown) {
+  if (existing.value || (value !== 'DATAX' && value !== 'DBSWITCH') || value === config.value.engine) return;
+  const capability = capabilities.value.find((item) => item.code === value && item.available);
+  if (!capability) return;
+  config.value.engine = value;
+  config.value.executionMode = value === 'DBSWITCH' ? DBSWITCH_EXECUTION_MODE : DATAX_EXECUTION_MODE;
+  config.value.workerGroup = capability.workerGroups?.[0] ?? 'default';
+  if (!sourceTypes.value.some((item) => item.value === sourceType.value && !item.disabled)) {
+    sourceType.value = undefined;
+  }
+  if (!sourceOptions.value.some((item) => item.value === String(config.value.sourceDatabaseId) && !item.disabled)) {
+    clearSource();
+  }
+  reconcileTargetChoice();
+}
+function reconcileTargetChoice() {
+  if (!targetTypes.value.some((item) => item.value === targetType.value && !item.disabled)) {
+    targetType.value = undefined;
+  }
+  if (!targetOptions.value.some((item) => item.value === String(config.value.targetDatabaseId) && !item.disabled)) {
+    clearTarget();
+  }
+}
 function setSourceType(type: unknown) {
-  if (typeof type !== 'string') return;
+  if (typeof type !== 'string' || !sourceTypes.value.some((item) => item.value === type && !item.disabled)) return;
   sourceType.value = type;
+  clearSource();
+}
+function resetSourceTables() {
+  config.value = reconcileTableSelection(config.value, []);
+  sourceChecked.value = [];
+  targetChecked.value = [];
+  tables.value = [];
+  tableLoading.value = false;
+  tableError.value = '';
+}
+function clearSource() {
   config.value.sourceDatabaseId = undefined;
-  config.value.sourceSelectedTables = [];
+  resetSourceTables();
+}
+function clearTableMappings() {
+  if (!native.value) return;
   config.value.configMap = {};
   config.value.tableProperties = {};
-  tables.value = [];
+}
+function clearTarget() {
+  config.value.targetDatabaseId = undefined;
+  clearTableMappings();
 }
 function setTargetType(type: unknown) {
-  if (typeof type !== 'string') return;
+  if (typeof type !== 'string' || !targetTypes.value.some((item) => item.value === type && !item.disabled)) return;
   targetType.value = type;
-  config.value.targetDatabaseId = undefined;
+  clearTarget();
 }
 function setTargetDatabase(id: unknown) {
-  if (typeof id !== 'string' && typeof id !== 'number') return;
+  if (typeof id !== 'string' || !targetOptions.value.some((item) => item.value === id && !item.disabled)) return;
+  if (String(config.value.targetDatabaseId) === id) return;
   config.value.targetDatabaseId = id;
+  clearTableMappings();
 }
 function setResponsible(id: unknown) {
   if (typeof id !== 'string' && typeof id !== 'number') return;
@@ -235,14 +347,11 @@ function setResponsible(id: unknown) {
   config.value.responsiblePhone = user?.mobile || '';
 }
 function sourceChanged(id: unknown) {
-  if (typeof id !== 'string' && typeof id !== 'number') return;
+  if (typeof id !== 'string' || !sourceOptions.value.some((item) => item.value === id && !item.disabled)) return;
+  if (String(config.value.sourceDatabaseId) === id) return;
   config.value.sourceDatabaseId = id;
-  config.value.sourceSelectedTables = [];
-  config.value.configMap = {};
-  config.value.tableProperties = {};
-  sourceChecked.value = [];
-  targetChecked.value = [];
-  tables.value = [];
+  resetSourceTables();
+  if (native.value) reconcileTargetChoice();
 }
 async function loadTables() {
   const id = config.value.sourceDatabaseId;
@@ -264,6 +373,7 @@ async function load() {
   loading.value = true;
   failed.value = false;
   error.value = '';
+  validationNotice.value = '';
   optionError.value = '';
   tableError.value = '';
   sourceChecked.value = [];
@@ -275,6 +385,8 @@ async function load() {
   config.value = createDefaultConfig();
   tables.value = [];
   databases.value = [];
+  connectorTypes.value = [];
+  capabilities.value = [];
   users.value = [];
   sourceType.value = undefined;
   targetType.value = undefined;
@@ -289,18 +401,28 @@ async function load() {
     return;
   }
   try {
-    const [databaseResult, userResult, detail] = await Promise.allSettled([
+    const [databaseResult, userResult, detail, engineResult, connectorResult] = await Promise.allSettled([
       getDatabaseOptions(),
       getResponsibleUsers(),
       routeId.value ? getWizard(routeId.value) : Promise.resolve(undefined),
+      getFullSyncCapabilities(),
+      getDatabaseTypeSimpleList(undefined, { silentError: true }),
     ]);
     if (!current()) return;
     if (databaseResult.status === 'fulfilled')
       databases.value = databaseResult.value;
+    if (connectorResult.status === 'fulfilled') connectorTypes.value = connectorResult.value;
     if (userResult.status === 'fulfilled') users.value = userResult.value;
+    if (engineResult.status === 'fulfilled') {
+      capabilities.value = engineResult.value;
+      if (!routeId.value && !executionEngines.value.some((item) => item.value === 'DATAX' && !item.disabled)) {
+        setEngine(executionEngines.value.find((item) => !item.disabled)?.value);
+      }
+    }
     if (
       databaseResult.status === 'rejected' ||
-      userResult.status === 'rejected'
+      userResult.status === 'rejected' ||
+      (!routeId.value && engineResult.status === 'rejected')
     )
       optionError.value = '部分选项加载失败，请重试后继续配置。';
     if (detail.status === 'rejected') {
@@ -309,14 +431,14 @@ async function load() {
     }
     if (detail.value) {
       existing.value = detail.value;
-      config.value = { ...createDefaultConfig(), ...detail.value.config };
+      config.value = restoreConfig(detail.value.config);
       sourceType.value = databases.value.find(
         (item) => String(item.id) === String(config.value.sourceDatabaseId),
       )?.type;
       targetType.value = databases.value.find(
         (item) => String(item.id) === String(config.value.targetDatabaseId),
       )?.type;
-      const requestedStep = String(route.query.step || '1');
+      const requestedStep = String(route.query.step || detail.value.currentStep || '1');
       if (/^[1-4]$/.test(requestedStep)) step.value = Number(requestedStep) - 1;
       if (step.value > 0) await loadTables();
     }
@@ -325,15 +447,25 @@ async function load() {
   }
 }
 function validation() {
+  if (!existing.value && !executionEngines.value.some((item) => item.value === config.value.engine && !item.disabled))
+    return '当前没有可用于整库同步的执行引擎';
   if (!config.value.taskName.trim()) return '请输入任务名称';
   if (config.value.taskName.trim().length > 100) return '任务名称最多100个字符';
   if (config.value.responsibleUserId === undefined) return '请选择责任人';
   if (!config.value.sourceDatabaseId) return '请选择源数据库';
   if (!config.value.targetDatabaseId) return '请选择目标数据库';
+  if (native.value && !sourceOptions.value.some((item) => item.value === String(config.value.sourceDatabaseId) && !item.disabled)) {
+    return '当前引擎不支持所选源数据库，请重新选择数据库连接。';
+  }
+  if (native.value && !targetOptions.value.some((item) => item.value === String(config.value.targetDatabaseId) && !item.disabled)) {
+    return '当前引擎不支持所选目标数据库，请重新选择数据库连接。';
+  }
+  if (String(config.value.sourceDatabaseId) === String(config.value.targetDatabaseId))
+    return '源数据库和目标数据库不能相同';
   if (step.value >= 1 && config.value.sourceSelectedTables.length === 0)
     return '请至少选择一张来源表';
   if (step.value === 2 && mappingStep.value && !mappingStep.value.validate())
-    return '请完善目标表名称及追加字段的名称、数据类型';
+    return native.value ? '请为每张来源表选择一个有效的目标表' : '请完善目标表名称及追加字段的名称、数据类型';
   if (step.value >= 2) {
     if (
       (config.value.appendColumns ?? []).some(
@@ -345,8 +477,14 @@ function validation() {
       if (!config.value.configMap?.[table]?.targetTableName?.trim())
         return `请配置 ${table} 的目标物理表名称`;
     }
+    if (native.value && new Set(config.value.sourceSelectedTables.map(
+      (table) => config.value.configMap?.[table]?.targetTableName,
+    )).size !== config.value.sourceSelectedTables.length) {
+      return '每张来源表必须对应不同的目标表';
+    }
   }
   if (step.value === 3 && config.value.executionMethod === 'CRON') {
+    if (periodicUnavailable.value) return periodicUnavailable.value;
     if (!config.value.cron?.trim()) return '请配置调度周期';
     try {
       getCronPreview(config.value.cron, 'quartz');
@@ -356,16 +494,19 @@ function validation() {
   }
   return '';
 }
-async function saveStep(final = false) {
+async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'next') {
   if (!writable.value || tableLoading.value || optionError.value) return;
+  if ((action === 'publish' || action === 'validate') && engineUnavailable.value) return;
+  if (action === 'publish' && (!native.value || !canRelease.value)) return;
   error.value = validation();
+  validationNotice.value = '';
   if (error.value) return;
   const current = saver.begin();
   saving.value = true;
   const payload = JSON.parse(
     JSON.stringify({ ...config.value, taskName: config.value.taskName.trim() }),
   ) as FullSyncConfig;
-  let validating = false;
+  let stage: 'publish' | 'save' | 'validate' = 'save';
   try {
     const result = existing.value
       ? await saveWizardStep(
@@ -378,19 +519,39 @@ async function saveStep(final = false) {
     if (!current()) return;
     const created = !existing.value;
     existing.value = result;
-    config.value = { ...createDefaultConfig(), ...result.config };
-    if (final) {
-      if (config.value.executionMode === 'DBSWITCH') {
-        validating = true;
-        const validation = await validateWizard(result.id);
-        validating = false;
-        if (!current()) return;
-        if (!validation.valid) {
-          error.value = validation.messages.join('；') || '执行预检未通过';
-          return;
-        }
+    config.value = restoreConfig(result.config);
+    if (action === 'validate' || action === 'publish') {
+      stage = 'validate';
+      const checked = await validateWizard(result.id);
+      if (!current()) return;
+      if (!checked.valid) {
+        error.value = checked.messages.join('；') || '执行预检未通过';
+        return;
       }
-      message.success('配置保存成功');
+      if (action === 'validate') {
+        validationNotice.value = checked.messages.join('；') || '执行预检通过，草稿已保存';
+        return;
+      }
+      stage = 'publish';
+      const published = await publishWizard(result.id, result.revision);
+      if (!current()) return;
+      existing.value = published;
+      config.value = restoreConfig(published.config);
+      if (published.status !== 'SUBMITTED' || published.config.taskStatus !== 1) {
+        error.value = published.lastError || (published.status === 'UNKNOWN'
+          ? '发布结果待核对，请刷新任务详情确认后再操作'
+          : '未能发布任务，请核对配置和执行环境');
+        return;
+      }
+      message.success(published.config.executionMethod === 'CRON'
+        ? '任务已发布，可在任务列表执行或开启调度'
+        : '任务已发布，可在任务列表执行一次');
+      saving.value = false;
+      await router.push(LIST_PATH);
+      return;
+    }
+    if (action === 'draft') {
+      message.success('草稿已保存');
       saving.value = false;
       await router.push(LIST_PATH);
       return;
@@ -413,14 +574,28 @@ async function saveStep(final = false) {
     }
   } catch {
     if (current()) {
-      error.value = validating
-        ? '草稿已保存，执行预检失败，请重试'
-        : '配置保存失败，请检查后重试';
+      error.value = {
+        publish: '发布未确认，请刷新任务详情核对当前状态',
+        save: '配置保存失败，请检查后重试',
+        validate: '草稿已保存，执行预检失败，请重试',
+      }[stage];
+      if (stage === 'publish' && existing.value) {
+        try {
+          const latest = await getWizard(existing.value.id);
+          if (current()) {
+            existing.value = latest;
+            config.value = restoreConfig(latest.config);
+          }
+        } catch {
+          if (current()) failed.value = true;
+        }
+      }
     }
   } finally {
     if (current()) saving.value = false;
   }
 }
+watch(config, () => { validationNotice.value = ''; }, { deep: true, flush: 'sync' });
 function previous() {
   if (!busy.value && step.value > 0) {
     step.value--;
@@ -496,11 +671,57 @@ watch(
             show-icon
             class="fws-error"
           />
+          <Alert
+            v-else-if="validationNotice"
+            type="success"
+            :title="validationNotice"
+            show-icon
+            class="fws-error"
+          />
+          <Alert
+            v-if="existing && !native"
+            title="历史配置可查看或保存草稿。请选择受管执行引擎新建任务并发布。"
+            type="info"
+            show-icon
+            class="fws-error"
+          />
+          <Alert
+            v-if="engineUnavailable"
+            :title="engineUnavailable"
+            type="warning"
+            show-icon
+            class="fws-error"
+          />
+          <Alert
+            v-if="optionError || failed"
+            :title="optionError || '配置状态读取失败'"
+            type="warning"
+            show-icon
+            class="fws-error"
+          >
+            <template #action><Button size="small" @click="load">重新加载</Button></template>
+          </Alert>
           <Spin :spinning="loading" class="fws-body-spin">
             <fieldset ref="scrollArea" class="fws-scroll" :disabled="!writable">
               <template v-if="step === 0">
                 <h2 class="fws-section-title">基础信息</h2>
                 <div class="fws-basic-grid">
+                  <div v-if="native" class="fws-field">
+                    <label for="fws-engine" class="fws-required">执行引擎</label>
+                    <Select
+                      id="fws-engine"
+                      :value="currentEngine"
+                      :options="existing ? [{ label: fullSyncEngineLabels[currentEngine], value: currentEngine }] : executionEngines"
+                      :disabled="!!existing"
+                      :popup-match-select-width="false"
+                      @update:value="setEngine"
+                    >
+                      <template #optionRender="{ option }">
+                        <div>{{ option.label }}</div>
+                        <div v-if="option.data.description" class="text-muted-foreground max-w-64 whitespace-normal text-xs">{{ option.data.description }}</div>
+                      </template>
+                    </Select>
+                  </div>
                   <div class="fws-field">
                     <label for="fws-task-name" class="fws-required">任务名称</label><Input
                       id="fws-task-name"
@@ -532,11 +753,6 @@ watch(
                       placeholder="请输入责任人电话"
                     />
                   </div>
-                  <div class="fws-field">
-                    <label>任务状态</label><RadioGroup v-model:value="config.taskStatus">
-                      <Radio :value="0">未上线</Radio><Radio :value="1">已上线</Radio>
-                    </RadioGroup>
-                  </div>
                   <div class="fws-field fws-full-field">
                     <label for="fws-description">描述</label><TextArea
                       id="fws-description"
@@ -551,12 +767,22 @@ watch(
                 <h2 class="fws-section-title fws-database-heading">
                   数据库信息
                 </h2>
+                <p v-if="native" class="fws-section-description">
+                  由 DolphinScheduler 调度 {{ fullSyncEngineLabels[currentEngine] }}，将来源表同步到目标连接的已有物理表。可选连接取决于执行引擎对源库和目标库的支持。
+                  <template v-if="dbSwitch">两端使用管理员为 DB Switch 配置的数据连接。</template>
+                </p>
+                <p v-if="native && !sourceTypes.some((item) => !item.disabled)" class="fws-section-description">
+                  当前没有可作为源库的已启用连接。
+                </p>
+                <p v-if="native && !targetTypes.some((item) => !item.disabled)" class="fws-section-description">
+                  当前没有可作为目标库的已启用连接。
+                </p>
                 <div class="fws-basic-grid">
                   <div class="fws-field">
                     <label for="fws-source-type" class="fws-required">源库类型</label><Select
                       id="fws-source-type"
                       :value="sourceType"
-                      :options="databaseTypes"
+                      :options="sourceTypes"
                       placeholder="请选择源库类型"
                       @update:value="setSourceType"
                     >
@@ -585,7 +811,7 @@ watch(
                     <label for="fws-target-type" class="fws-required">目标库类型</label><Select
                       id="fws-target-type"
                       :value="targetType"
-                      :options="databaseTypes"
+                      :options="targetTypes"
                       placeholder="请选择目标库类型"
                       @update:value="setTargetType"
                     >
@@ -618,6 +844,10 @@ watch(
                   选择来源表:
                   用户可以点击中间向右的箭头按钮，将左侧已勾选的源端待同步表移动到待同步表队列中(任务执行时将对这些表执行同步传输)
                 </p>
+
+                <Alert v-if="tableError" :title="tableError" type="error" show-icon>
+                  <template #action><Button size="small" @click="loadTables">重试</Button></template>
+                </Alert>
 
                 <Spin :spinning="tableLoading">
                   <div class="fws-transfer">
@@ -757,12 +987,16 @@ watch(
                 ref="mappingStep"
                 v-else-if="step === 2"
                 :config="config"
+                :native="native"
                 :tables="tables"
                 @update:config="replaceConfig"
               />
               <PropertiesStep
                 v-else
                 :config="config"
+                :native="native"
+                :periodic-unavailable="periodicUnavailable"
+                :worker-groups="dbSwitch ? engineCapability?.workerGroups : undefined"
                 @update:config="replaceConfig"
               />
             </fieldset>
@@ -785,19 +1019,27 @@ watch(
               v-if="step < 3"
               class="fws-light-button"
               :loading="saving"
-              :disabled="!writable || tableLoading || !!optionError"
+              :disabled="!writable || tableLoading || !!optionError || (step === 1 && !!tableError)"
               @click="saveStep()"
             >
               下一步
-</Button><Button
-              v-else
-              type="primary"
-              :loading="saving"
-              :disabled="!writable"
-              @click="saveStep(true)"
-            >
-              保存
-            </Button>
+</Button><template v-else>
+              <Button :disabled="!writable || !!optionError" @click="saveStep('draft')">
+                保存草稿
+              </Button>
+              <Button v-if="native" :disabled="!writable || !!optionError || !!engineUnavailable" @click="saveStep('validate')">
+                执行预检
+              </Button>
+              <Button
+                v-if="native && canRelease"
+                type="primary"
+                :loading="saving"
+                :disabled="!writable || !!optionError || !!engineUnavailable"
+                @click="saveStep('publish')"
+              >
+                发布
+              </Button>
+            </template>
           </footer>
         </div>
       </div>

@@ -18,6 +18,7 @@ import {
 import { IconifyIcon } from '@vben/icons';
 
 import {
+  Alert,
   Button,
   Input,
   InputNumber,
@@ -27,20 +28,20 @@ import {
   Table,
 } from 'antdv-next';
 
-import {
-  getDatabaseTables,
-} from '#/api/dataforge/fullsync';
+import { getDatabaseTables } from '#/api/dataforge/fullsync';
 import { ACTION_ICON } from '#/components/table-action/icons';
+import { useObjectRequest } from '#/hooks/use-object-request';
 
 import ReferenceIcon from './reference-icon.vue';
 
 const props = withDefaults(
   defineProps<{
     config: FullSyncConfig;
+    native?: boolean;
     readonly?: boolean;
     tables: DatabaseTable[];
   }>(),
-  { readonly: false },
+  { native: false, readonly: false },
 );
 const emit = defineEmits<{ 'update:config': [config: FullSyncConfig] }>();
 const SqlEditor = defineAsyncComponent(
@@ -53,6 +54,34 @@ interface MappingRow extends FullSyncTableProperties {
   targetComment: string;
 }
 const query = ref('');
+const native = computed(() => props.native);
+const targetTables = ref<DatabaseTable[]>([]);
+const targetLoading = ref(false);
+const targetError = ref(false);
+const targetRequest = useObjectRequest(() => props.config.targetDatabaseId);
+const targetOptions = computed(() => targetTables.value.map((table) => ({
+  value: table.name,
+  label: table.comment ? `${table.name} / ${table.comment}` : table.name,
+})));
+
+async function loadTargetTables() {
+  const databaseId = props.config.targetDatabaseId;
+  targetTables.value = [];
+  targetError.value = false;
+  targetLoading.value = false;
+  if (!native.value || databaseId == null) return;
+  const current = targetRequest.begin();
+  targetLoading.value = true;
+  try {
+    const result = await getDatabaseTables(databaseId);
+    if (current()) targetTables.value = result;
+  } catch {
+    if (current()) targetError.value = true;
+  } finally {
+    if (current()) targetLoading.value = false;
+  }
+}
+watch(() => [native.value, props.config.targetDatabaseId], loadTargetTables, { immediate: true });
 const selected = ref<string[]>([]);
 const appendIds = ref<string[]>([]);
 watch(() => props.config.appendColumns?.length ?? 0, (length) => {
@@ -163,11 +192,11 @@ const columns = computed(() => [
   {
     key: 'actions',
     title: '操作',
-    width: props.readonly ? 100 : 220,
+    width: props.readonly || native.value ? 100 : 220,
     fixed: 'right' as const,
     align: 'center' as const,
   },
-]);
+].filter((column) => !native.value || !['bucketRule', 'partitionRule', 'replicaCount'].includes(column.key)));
 const appendColumns = [
   { key: 'index', title: '编号', width: 50, align: 'center' as const },
   { key: 'name', title: '字段名称', width: 230 },
@@ -201,19 +230,24 @@ function update(config: FullSyncConfig) {
 function patchRow(source: string, patch: FullSyncTableProperties) {
   const old = rows.value.find((row) => row.source === source);
   const next = { ...props.config.tableProperties?.[source], ...patch };
+  const targetTableName = patch.targetTable ?? old?.targetTable ?? source;
   update({
     ...props.config,
     mapperType: 'SINGLE',
     tableProperties: { ...props.config.tableProperties, [source]: next },
     configMap: {
       ...props.config.configMap,
-      [source]: {
+      [source]: native.value ? { targetTableName } : {
         ...props.config.configMap?.[source],
-        targetTableName: patch.targetTable ?? old?.targetTable ?? source,
+        targetTableName,
         targetTableComment: patch.targetComment ?? old?.targetComment ?? '',
       },
     },
   });
+}
+function selectTarget(source: string, name: unknown) {
+  const table = targetTables.value.find((entry) => entry.name === name);
+  if (table) patchRow(source, { targetTable: table.name, targetComment: table.comment ?? '' });
 }
 function applyRows(
   sources: string[],
@@ -224,9 +258,15 @@ function applyRows(
   for (const row of rows.value.filter((item) =>
     sources.includes(item.source),
   )) {
-    const next = { ...row, ...patch(row) };
+    const next = {
+      ...props.config.tableProperties?.[row.source],
+      sourceComment: row.sourceComment,
+      targetTable: row.targetTable,
+      targetComment: row.targetComment,
+      ...patch(row),
+    };
     properties[row.source] = next;
-    configMap[row.source] = {
+    configMap[row.source] = native.value ? { targetTableName: next.targetTable } : {
       ...configMap[row.source],
       targetTableName: next.targetTable,
       targetTableComment: next.targetComment,
@@ -285,15 +325,35 @@ function openPrefix() {
   prefixDialog.value = true;
 }
 function savePrefix() {
+  if (native.value) {
+    matchTargetTables(targetTables.value, prefix.value);
+    prefixDialog.value = false;
+    return;
+  }
   applyRows(targets(), (row) => ({
     targetTable: `${prefix.value}${row.source}`,
   }));
   prefixDialog.value = false;
 }
 function resetRows() {
-  applyRows(targets(), () => ({ targetTable: '', targetComment: '', partitionRule: '', bucketRule: '', replicaCount: 1 }));
+  applyRows(targets(), () => native.value
+    ? { targetTable: '', targetComment: '' }
+    : { targetTable: '', targetComment: '', partitionRule: '', bucketRule: '', replicaCount: 1 });
+}
+function matchTargetTables(tables: DatabaseTable[], targetPrefix = '') {
+  const byName = new Map(tables.map((table) => [table.name, table]));
+  const matched = targets().filter((source) => byName.has(`${targetPrefix}${source}`));
+  applyRows(matched, (row) => {
+    const table = byName.get(`${targetPrefix}${row.source}`)!;
+    return { targetTable: table.name, targetComment: table.comment ?? '' };
+  });
+  message.info(`已匹配 ${matched.length} 张目标表`);
 }
 async function autoMatch() {
+  if (native.value) {
+    matchTargetTables(targetTables.value);
+    return;
+  }
   if (!props.config.targetDatabaseId) {
     message.warning('请先选择目标数据库');
     return;
@@ -405,35 +465,43 @@ function removeColumn(index: number) {
   });
 }
 defineExpose({
-  validate: () =>
-    rows.value.every((row) => row.targetTable.trim()) &&
-    (props.config.appendColumns ?? []).every(
-      (column) => column.name.trim() && column.type,
-    ),
+  validate: () => native.value
+    ? !targetLoading.value && !targetError.value && rows.value.every(
+        (row) => targetTables.value.some((table) => table.name === row.targetTable),
+      )
+    : rows.value.every((row) => row.targetTable.trim()) &&
+      (props.config.appendColumns ?? []).every((column) => column.name.trim() && column.type),
 });
 </script>
 
 <template>
   <div class="fsm-step">
     <h3 class="fsm-heading">配置多表映射</h3>
-    <p class="fsm-description">
+    <p v-if="native" class="fsm-description">
+      为每张来源表选择已有的目标物理表。发布前会校验字段和目标库的写入策略。
+    </p>
+    <p v-else class="fsm-description">
       可以批量配置目标表前缀、分区、分桶、副本规则、添加固定字段等
     </p>
+    <Alert v-if="targetError" type="error" title="目标表加载失败" show-icon>
+      <template #action><Button size="small" @click="loadTargetTables">重试</Button></template>
+    </Alert>
     <div class="fsm-toolbar">
       <div v-if="!readonly" class="fsm-toolbar-buttons">
-        <Button class="fsm-primary" disabled>新增</Button>
+        <Button v-if="!native" class="fsm-primary" disabled>新增</Button>
         <Button
           class="fsm-primary"
           :loading="matching"
-          :disabled="!selected.length"
+          :disabled="!selected.length || targetLoading || targetError"
           @click="autoMatch"
           >
 自动匹配目标表
 </Button>
-        <Button class="fsm-primary" :disabled="!selected.length" @click="openPrefix">
-配置目标表默认前缀
+        <Button class="fsm-primary" :disabled="!selected.length || targetLoading || targetError" @click="openPrefix">
+          {{ native ? '按前缀匹配目标表' : '配置目标表默认前缀' }}
 </Button>
         <Button
+          v-if="!native"
           class="fsm-primary"
           :disabled="!selected.length"
           @click="openRule('partitionRule')"
@@ -441,6 +509,7 @@ defineExpose({
 目标表分区设置
 </Button>
         <Button
+          v-if="!native"
           class="fsm-primary"
           :disabled="!selected.length"
           @click="openRule('bucketRule')"
@@ -465,7 +534,7 @@ defineExpose({
       :data-source="visibleRows"
       :pagination="false"
       :row-selection="selection"
-      :scroll="{ x: 1450 }"
+      :scroll="{ x: native ? 900 : 1450 }"
       row-key="source"
       size="small"
     >
@@ -473,6 +542,19 @@ defineExpose({
         <template v-if="column.key === 'index'">{{ index + 1 }}</template>
         <template v-else-if="column.key === 'targetTable'">
           <span v-if="readonly">{{ record.targetTable }}</span>
+          <Select
+            v-else-if="native"
+            :value="record.targetTable || undefined"
+            :options="targetOptions"
+            :loading="targetLoading"
+            :disabled="targetLoading || targetError"
+            class="w-full"
+            placeholder="请选择已有目标表"
+            show-search
+            option-filter-prop="label"
+            :aria-label="`${record.source}目标物理表名称`"
+            @update:value="selectTarget(record.source, $event)"
+          />
           <Input
             v-else
             :value="record.targetTable"
@@ -482,7 +564,7 @@ defineExpose({
           />
         </template>
         <template v-else-if="column.key === 'targetComment'">
-          <span v-if="readonly">{{ record.targetComment }}</span>
+          <span v-if="readonly || native">{{ record.targetComment || '-' }}</span>
           <Input
             v-else
             :value="record.targetComment"
@@ -516,10 +598,10 @@ defineExpose({
         </template>
         <template v-else-if="column.key === 'actions'">
           <div class="fsm-actions">
-            <button type="button" @click="editRow(record)">
+            <button v-if="!native" type="button" @click="editRow(record)">
               {{ readonly ? '配置详情' : '配置' }}
             </button>
-            <button v-if="!readonly" type="button" disabled>
+            <button v-if="!readonly && !native" type="button" disabled>
               设计流程
             </button>
             <button
@@ -535,7 +617,7 @@ defineExpose({
       </template>
       <template #emptyText><div class="fsm-empty">暂无记录</div></template>
     </Table>
-    <section class="fsm-append">
+    <section v-if="!native" class="fsm-append">
       <h3 class="fsm-heading">追加字段</h3>
       <p class="fsm-description">
         自动建目标表时，将在原表基础上追加以下字段：
@@ -693,7 +775,7 @@ defineExpose({
     <Modal
       v-model:open="prefixDialog"
       class="fsm-dialog fsm-prefix-dialog"
-      title="配置目标表默认前缀"
+      :title="native ? '按前缀匹配目标表' : '配置目标表默认前缀'"
       :width="520"
       centered
       ok-text="确定"

@@ -8,10 +8,13 @@ import {
 import { requestClient } from '#/api/request';
 
 export type Id = number | string;
+export type FullSyncManagedEngine = 'DATAX' | 'DBSWITCH';
 export interface DatabaseOption {
   id: Id;
   name: string;
   type: string;
+  productId?: string;
+  categoryCode?: string;
   databaseName?: string;
 }
 export interface DatabaseTable {
@@ -89,7 +92,7 @@ export interface FullSyncConfig {
   cron?: string;
   errorContinue?: boolean;
   dirtyDataStrategy?: 'CONTINUE' | 'IGNORE' | 'STOP';
-  engine?: 'DATAX' | 'FLINK' | 'SPARK';
+  engine?: 'FLINK' | 'SPARK' | FullSyncManagedEngine;
   executionStrategy?: string;
   taskPriority?: 'HIGH' | 'HIGHEST' | 'LOW' | 'LOWEST' | 'MEDIUM';
   workerGroup?: string;
@@ -118,9 +121,35 @@ export interface Wizard {
   currentStep: number;
   status: 'DRAFT' | 'FAILED' | 'SUBMITTED' | 'SUBMITTING' | 'UNKNOWN';
   config: FullSyncConfig;
+  managed?: boolean;
+  nativeDatax?: boolean;
+  repeatable?: boolean;
+  dataAccessId?: Id;
+  dsWorkflowCode?: Id;
+  dsScheduleId?: Id;
+  dsInstanceId?: Id;
+  lastError?: string;
   creator?: string;
   createTime?: number;
   updateTime?: number;
+}
+export interface FullSyncInstance {
+  id: Id;
+  name: string;
+  status: 'FAILURE' | 'RUNNING' | 'STOP_REQUESTED' | 'STOPPED' | 'SUCCESS' | 'UNKNOWN' | 'WAITING';
+  canStop?: boolean;
+  startTime?: null | string;
+  endTime?: null | string;
+}
+export interface FullSyncEngineCapability {
+  code: FullSyncManagedEngine;
+  available: boolean;
+  description: string;
+  workerGroups?: string[];
+  sourceProducts?: string[];
+  targetProducts?: string[];
+  periodicTargetProducts?: string[];
+  targetsBySource?: Record<string, string[]>;
 }
 export interface WizardPageParams {
   pageNo: number;
@@ -131,6 +160,25 @@ export interface WizardPageParams {
 }
 const base = '/dataforge/full-sync/wizard';
 export const LIST_PATH = '/develop/integrate/full-sync';
+export const DATAX_EXECUTION_MODE = 'DOLPHIN_DATAX';
+export const DBSWITCH_EXECUTION_MODE = 'DOLPHIN_DBSWITCH';
+export const fullSyncEngineLabels = { DATAX: 'DataX', DBSWITCH: 'DB Switch' };
+export function isManagedExecutionMode(mode?: string) {
+  return mode === DATAX_EXECUTION_MODE || mode === DBSWITCH_EXECUTION_MODE;
+}
+export function isManagedFullSync(wizard: Wizard) {
+  return wizard.managed ?? wizard.nativeDatax ?? false;
+}
+export function fullSyncEngineLabel(wizard: Wizard) {
+  const label = fullSyncEngineLabels[wizard.config.executionMode === DATAX_EXECUTION_MODE ? 'DATAX' : 'DBSWITCH'];
+  return isManagedFullSync(wizard) ? label : `${label}（历史）`;
+}
+export function hasFullSyncInstanceHistory(wizard: Wizard) {
+  return wizard.dsWorkflowCode != null && isManagedExecutionMode(wizard.config.executionMode);
+}
+export function isPublishedFullSync(wizard: Wizard) {
+  return wizard.status === 'SUBMITTED' && wizard.config.taskStatus === 1;
+}
 export function createDefaultConfig(): FullSyncConfig {
   return {
     taskName: '',
@@ -141,7 +189,7 @@ export function createDefaultConfig(): FullSyncConfig {
     engineType: 1,
     accessMode: 2,
     includeOrExclude: 1,
-    executionMode: 'DBSWITCH',
+    executionMode: DATAX_EXECUTION_MODE,
     mapperType: 'SINGLE',
     configMap: {},
     tableProperties: {},
@@ -150,26 +198,23 @@ export function createDefaultConfig(): FullSyncConfig {
     scheduleEnabled: false,
     executionMethod: 'MANUAL',
     cron: '',
-    errorContinue: true,
-    dirtyDataStrategy: 'IGNORE',
-    engine: 'SPARK',
-    executionStrategy: 'PARALLEL',
+    errorContinue: false,
+    dirtyDataStrategy: 'STOP',
+    engine: 'DATAX',
+    executionStrategy: 'SERIAL_WAIT',
     taskPriority: 'MEDIUM',
     workerGroup: 'default',
     retryTimes: 0,
     retryInterval: 1,
     delayTime: 0,
-    driverCores: 1,
-    driverMemory: '512m',
-    executorCount: 1,
-    executorMemory: '512m',
-    executorCores: 1,
-    yarnQueue: '',
-    writeMode: 'CREATE_NEW',
+    targetSyncExit: true,
   };
 }
 export function getWizardPage(params: WizardPageParams) {
   return requestClient.get<PageResult<Wizard>>(`${base}/page`, { params });
+}
+export function getFullSyncCapabilities() {
+  return requestClient.get<FullSyncEngineCapability[]>(`${base}/capabilities`);
 }
 export function getWizard(id: Id) {
   return requestClient.get<Wizard>(`${base}/${encodeURIComponent(String(id))}`);
@@ -199,11 +244,59 @@ export function validateWizard(id: Id) {
     `${base}/${encodeURIComponent(String(id))}/validate`,
   );
 }
+export function publishWizard(id: Id, expectedRevision: Id) {
+  return requestClient.post<Wizard>(
+    `${base}/${encodeURIComponent(String(id))}/submit`,
+    { expectedRevision, trigger: false },
+  );
+}
+export function scheduleWizard(id: Id, expectedRevision: Id, enabled: boolean) {
+  return requestClient.post<Wizard>(
+    `${base}/${encodeURIComponent(String(id))}/schedule`,
+    { expectedRevision, enabled },
+  );
+}
+export function runWizardOnce(id: Id, expectedRevision: Id) {
+  return requestClient.post<Wizard>(
+    `${base}/${encodeURIComponent(String(id))}/run`,
+    { expectedRevision },
+  );
+}
+export function offlineWizard(id: Id, expectedRevision: Id) {
+  return requestClient.post<Wizard>(
+    `${base}/${encodeURIComponent(String(id))}/offline`,
+    { expectedRevision },
+  );
+}
+export function reconcileWizard(id: Id, expectedRevision: Id) {
+  return requestClient.post<Wizard>(
+    `${base}/${encodeURIComponent(String(id))}/reconcile`,
+    { expectedRevision },
+  );
+}
+export function getWizardInstances(id: Id, pageNo: number, pageSize: number) {
+  return requestClient.get<PageResult<FullSyncInstance>>(
+    `${base}/${encodeURIComponent(String(id))}/instances`,
+    { params: { pageNo, pageSize } },
+  );
+}
+export function getWizardInstanceLog(id: Id, instanceId: Id) {
+  return requestClient.get<{ available: boolean; message: string }>(
+    `${base}/${encodeURIComponent(String(id))}/instances/${encodeURIComponent(String(instanceId))}/log`,
+  );
+}
+export function stopWizardInstance(id: Id, instanceId: Id) {
+  return requestClient.post<boolean>(
+    `${base}/${encodeURIComponent(String(id))}/instances/${encodeURIComponent(String(instanceId))}/stop`,
+  );
+}
 export async function getDatabaseOptions(): Promise<DatabaseOption[]> {
   const databases = await getDatabaseSimpleList();
   return databases.map((item) => ({
     id: item.id,
     name: item.name || String(item.id),
+    ...(item.productId ? { productId: item.productId } : {}),
+    ...(item.categoryCode ? { categoryCode: item.categoryCode } : {}),
     type:
       item.databaseTypeName ||
       item.productId ||

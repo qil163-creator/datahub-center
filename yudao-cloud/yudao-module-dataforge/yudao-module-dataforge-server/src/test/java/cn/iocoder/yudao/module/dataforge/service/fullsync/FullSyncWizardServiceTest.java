@@ -3,25 +3,29 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardConfigVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardSaveReqVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardPageReqVO;
+import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardSubmitReqVO;
+import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardCommandReqVO;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fullsync.FullSyncWizardDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fullsync.FullSyncWizardMapper;
-import cn.iocoder.yudao.module.dataforge.service.access.DataAccessService;
 import cn.iocoder.yudao.module.dataforge.service.database.DatabaseService;
-import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerClient;
-import cn.iocoder.yudao.framework.dolphinscheduler.api.DataSourceApi;
-import cn.iocoder.yudao.framework.dolphinscheduler.api.TaskDefinitionApi;
-import cn.iocoder.yudao.framework.dolphinscheduler.api.WorkflowDefinitionApi;
-import cn.iocoder.yudao.framework.dolphinscheduler.request.CreateWorkflowDefinitionRequest;
-import cn.hutool.json.JSONUtil;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
-import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.TransactionCallback;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,21 +43,27 @@ class FullSyncWizardServiceTest {
     @Mock
     private DatabaseService databaseService;
     @Mock
-    private DataAccessService dataAccessService;
+    private FullSyncPlanCompiler planCompiler;
     @Mock
-    private DolphinSchedulerClient dolphinSchedulerClient;
+    private FullSyncDsRuntime runtime;
     @Mock
     private TransactionTemplate transactionTemplate;
 
     private FullSyncWizardService service;
+
+    @BeforeAll
+    static void initializeMapperMetadata() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "full-sync-test"),
+                FullSyncWizardDO.class);
+    }
 
     @BeforeEach
     void setUp() {
         service = new FullSyncWizardService();
         ReflectionTestUtils.setField(service, "mapper", mapper);
         ReflectionTestUtils.setField(service, "databaseService", databaseService);
-        ReflectionTestUtils.setField(service, "dataAccessService", dataAccessService);
-        ReflectionTestUtils.setField(service, "dolphinSchedulerClient", dolphinSchedulerClient);
+        ReflectionTestUtils.setField(service, "planCompiler", planCompiler);
+        ReflectionTestUtils.setField(service, "runtime", runtime);
         ReflectionTestUtils.setField(service, "transactionTemplate", transactionTemplate);
     }
 
@@ -74,8 +84,8 @@ class FullSyncWizardServiceTest {
         assertEquals(9L, result.getId());
         assertEquals(1, result.getCurrentStep());
         assertEquals(FullSyncWizardService.STATUS_DRAFT, result.getStatus());
-        verifyNoInteractions(dolphinSchedulerClient);
-        verifyNoInteractions(dataAccessService);
+        verifyNoInteractions(runtime);
+        verifyNoInteractions(planCompiler);
     }
 
     @Test
@@ -91,21 +101,54 @@ class FullSyncWizardServiceTest {
     }
 
     @Test
+    void createsManagedDbSwitchDraftFromEngineWithoutCallingDs() {
+        var config = config();
+        config.setEngine("DBSWITCH");
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(1);
+        request.setConfig(config);
+        doAnswer(invocation -> {
+            invocation.<FullSyncWizardDO>getArgument(0).setId(9L);
+            return 1;
+        }).when(mapper).insert(any(FullSyncWizardDO.class));
+
+        var result = service.create(request);
+
+        assertEquals("DOLPHIN_DBSWITCH", result.getConfig().getExecutionMode());
+        assertTrue(result.isManaged());
+        assertFalse(result.isNativeDatax());
+        verifyNoInteractions(runtime);
+    }
+
+    @Test
+    void dbSwitchEngineCannotClaimLegacyOrDataxMode() {
+        var config = config();
+        config.setEngine("DBSWITCH");
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(1);
+        request.setConfig(config);
+
+        for (String mode : List.of("DBSWITCH", "DOLPHIN_DATAX")) {
+            config.setExecutionMode(mode);
+            assertThrows(RuntimeException.class, () -> service.create(request));
+        }
+        verifyNoInteractions(mapper, runtime);
+    }
+
+    @Test
     void validationReturnsThePublishedExecutionRestrictionBeforeSubmission() {
         var wizard = new FullSyncWizardDO();
         var config = config();
         wizard.setConfigJson(cn.iocoder.yudao.framework.common.util.json.JsonUtils.toJsonString(config));
         wizard.setCurrentStep(4);
+        wizard.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
         when(mapper.selectById(17L)).thenReturn(wizard);
-        var table = new cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableRespVO();
-        table.setTableName("users");
-        when(databaseService.getTableList(11L)).thenReturn(java.util.List.of(table));
         doThrow(new cn.iocoder.yudao.framework.common.exception.ServiceException(1_500_013_034, "不支持覆盖已有目标表"))
-                .when(dataAccessService).validateDbSwitchConfiguration(any());
+                .when(planCompiler).compile(eq(17L), any());
         var result = service.validate(17L);
         assertFalse(result.getValid());
         assertTrue(result.getMessages().contains("不支持覆盖已有目标表"));
-        verify(dataAccessService, never()).createDataAccess(any());
+        verifyNoInteractions(runtime);
     }
 
     @Test
@@ -134,7 +177,7 @@ class FullSyncWizardServiceTest {
         assertEquals(row.getCreateTime(), result.getList().getFirst().getCreateTime());
         assertEquals(config.getTableProperties(), result.getList().getFirst().getConfig().getTableProperties());
         assertEquals("负责人", result.getList().getFirst().getConfig().getResponsibleName());
-        verifyNoInteractions(databaseService, dataAccessService, dolphinSchedulerClient);
+        verifyNoInteractions(databaseService, planCompiler, runtime);
     }
 
     @Test
@@ -157,7 +200,7 @@ class FullSyncWizardServiceTest {
         }
 
         verify(mapper, never()).deleteById(any(Long.class));
-        verifyNoInteractions(dataAccessService, dolphinSchedulerClient);
+        verifyNoInteractions(planCompiler, runtime);
     }
 
     @Test
@@ -167,7 +210,7 @@ class FullSyncWizardServiceTest {
         service.delete(9L, 2L);
 
         verify(mapper).deleteById(9L);
-        verifyNoInteractions(databaseService, dataAccessService, dolphinSchedulerClient);
+        verifyNoInteractions(databaseService, planCompiler, runtime);
     }
 
     @Test
@@ -202,47 +245,113 @@ class FullSyncWizardServiceTest {
         row.setId(9L);
         row.setRevision(2L);
         row.setStatus(FullSyncWizardService.STATUS_DRAFT);
+        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
+        row.setCurrentStep(4);
+        row.setConfigJson(JsonUtils.toJsonString(config()));
         return row;
     }
 
     @Test
-    void dolphinSubmitBuildsDataxTaskParamsWithoutCredentials() {
-        String rawScript = "{\"job\":{\"content\":[{\"reader\":{\"name\":\"mysqlreader\"},"
-                + "\"writer\":{\"name\":\"mysqlwriter\"}}]}}";
-        FullSyncWizardConfigVO config = config();
-        config.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
+    void clientCannotSaveExternalExecutionIdentityOrRawParameters() {
+        var config = config();
         config.setDsProjectCode(100L);
-        config.setDsWorkerGroup("default");
-        config.setDsTenantCode("tenant_default");
         config.setDsSourceDatasourceCode(11L);
         config.setDsTargetDatasourceCode(12L);
-        config.setDataxJobJson(rawScript);
-        FullSyncWizardDO wizard = new FullSyncWizardDO();
-        wizard.setId(9L);
-        wizard.setRevision(2L);
+        config.setDsWorkerGroup("outside");
+        config.setDsTenantCode("outside");
+        config.setDataxJobJson("{\"job\":{}}");
+        config.setNativePlanFingerprint("forged");
+        config.setTaskStatus(1);
+        config.setScheduleEnabled(true);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(1);
+        request.setConfig(config);
+        doAnswer(invocation -> {
+            invocation.<FullSyncWizardDO>getArgument(0).setId(9L);
+            return 1;
+        }).when(mapper).insert(any(FullSyncWizardDO.class));
 
-        DataSourceApi dataSources = mock(DataSourceApi.class);
-        TaskDefinitionApi taskDefinitions = mock(TaskDefinitionApi.class);
-        WorkflowDefinitionApi workflows = mock(WorkflowDefinitionApi.class);
-        when(dolphinSchedulerClient.dataSource()).thenReturn(dataSources);
-        when(dolphinSchedulerClient.taskDefinition()).thenReturn(taskDefinitions);
-        when(dolphinSchedulerClient.workflowDefinition()).thenReturn(workflows);
-        when(taskDefinitions.genTaskCodeList(100L, 1)).thenReturn(JSONUtil.parseObj("{\"data\":[222] }"));
-        when(workflows.createWorkflowDefinition(eq(100L), any(CreateWorkflowDefinitionRequest.class)))
-                .thenReturn(JSONUtil.parseObj("{\"data\":{\"code\":333}}"));
+        var response = service.create(request);
 
-        ReflectionTestUtils.invokeMethod(service, "submitDolphin", wizard, config, false);
+        assertTrue(response.isNativeDatax());
+        assertNull(response.getConfig().getDsProjectCode());
+        assertNull(response.getConfig().getDataxJobJson());
+        assertNull(response.getConfig().getNativePlanFingerprint());
+        assertEquals(0, response.getConfig().getTaskStatus());
+        assertFalse(response.getConfig().getScheduleEnabled());
+        verifyNoInteractions(planCompiler, runtime);
+    }
 
-        ArgumentCaptor<CreateWorkflowDefinitionRequest> request = ArgumentCaptor.forClass(
-                CreateWorkflowDefinitionRequest.class);
-        verify(workflows).createWorkflowDefinition(eq(100L), request.capture());
-        var node = JSONUtil.parseArray(request.getValue().getTaskDefinitionJson()).getJSONObject(0);
-        assertEquals("DATAX", node.getStr("taskType"));
-        assertEquals(rawScript, node.getJSONObject("taskParams").getStr("rawScript"));
-        assertTrue(node.getJSONObject("taskParams").containsKey("localParams"));
-        assertFalse(request.getValue().getTaskDefinitionJson().toLowerCase().contains("password"));
-        verify(dataSources).queryDataSource(11);
-        verify(dataSources).queryDataSource(12);
+    @Test
+    void publishPersistsDefinitionBeforeReleaseAndDoesNotStartExecution() {
+        var row = draft();
+        var stored = store(row);
+        var plan = new FullSyncPlanCompiler.Plan(100L, "default", "datahub", -1L, 22, 23, "POSTGRESQL", "POSTGRESQL", List.of(),
+                "verified", false);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(plan);
+        when(runtime.createWorkflow(any(), any(), eq(plan.nodes()), eq(-1L))).thenReturn(333L);
+        doAnswer(input -> {
+            assertEquals(333L, stored.get().getDsWorkflowCode());
+            return null;
+        }).when(runtime).release(any(), eq(true));
+        when(runtime.online(any())).thenReturn(true);
+        var request = new FullSyncWizardSubmitReqVO();
+        request.setExpectedRevision(2L);
+
+        var result = service.submit(9L, request);
+
+        assertEquals("SUBMITTED", result.getStatus());
+        assertEquals(333L, result.getDsWorkflowCode());
+        assertEquals(1, result.getConfig().getTaskStatus());
+        assertFalse(result.getConfig().getScheduleEnabled());
+        assertFalse(result.getRepeatable());
+        assertNull(result.getConfig().getNativePlanFingerprint());
+        verify(runtime, never()).trigger(any(), any(), any());
+    }
+
+    @Test
+    void unknownRunRequiresMatchingRemoteInstanceAndNeverResubmits() {
+        var row = draft();
+        var config = config();
+        config.setNativePlanFingerprint("verified");
+        config.setNativePlanRepeatable(false);
+        row.setConfigJson(JsonUtils.toJsonString(config));
+        row.setStatus("UNKNOWN");
+        row.setDsProjectCode(100L);
+        row.setDsWorkflowCode(333L);
+        row.setSubmitRequestId("RUN:old-token");
+        var stored = store(row);
+        var request = new FullSyncWizardCommandReqVO();
+        request.setExpectedRevision(2L);
+        when(runtime.findTriggeredInstance(any())).thenReturn(null, 456);
+
+        assertThrows(RuntimeException.class, () -> service.reconcile(9L, request));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        var recovered = service.reconcile(9L, request);
+
+        assertEquals("SUBMITTED", recovered.getStatus());
+        assertEquals(456, recovered.getDsInstanceId());
+        verify(runtime, never()).trigger(any(), any(), any());
+    }
+
+    private AtomicReference<FullSyncWizardDO> store(FullSyncWizardDO row) {
+        var stored = new AtomicReference<>(row);
+        when(mapper.selectById(9L)).thenAnswer(invocation -> BeanUtils.toBean(stored.get(), FullSyncWizardDO.class));
+        when(mapper.lock(9L)).thenAnswer(invocation -> BeanUtils.toBean(stored.get(), FullSyncWizardDO.class));
+        when(mapper.updateById(any(FullSyncWizardDO.class))).thenAnswer(invocation -> {
+            var saved = invocation.<FullSyncWizardDO>getArgument(0);
+            stored.set(BeanUtils.toBean(saved, FullSyncWizardDO.class));
+            return 1;
+        });
+        lenient().when(transactionTemplate.execute(any())).thenAnswer(invocation ->
+                invocation.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
+        doAnswer(invocation -> {
+            invocation.<Consumer<org.springframework.transaction.TransactionStatus>>getArgument(0).accept(null);
+            return null;
+        }).when(transactionTemplate).executeWithoutResult(any());
+        return stored;
     }
 
     private static FullSyncWizardConfigVO config() {

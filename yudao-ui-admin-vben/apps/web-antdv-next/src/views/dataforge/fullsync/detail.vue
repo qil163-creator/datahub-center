@@ -25,14 +25,19 @@ import {
 } from 'antdv-next';
 
 import {
+  fullSyncEngineLabel,
   getDatabaseOptions,
   getResponsibleUsers,
   getWizard,
+  hasFullSyncInstanceHistory,
+  isManagedFullSync,
+  isPublishedFullSync,
   LIST_PATH,
 } from '#/api/dataforge/fullsync';
 import DetailBackButton from '#/components/detail-back-button/index.vue';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
+import InstanceHistory from './modules/instance-history.vue';
 import { useFullSyncScope } from './use-scope';
 
 import '#/components/detail-fill-table.css';
@@ -57,7 +62,7 @@ const creatorName = computed(
     task.value?.creator ||
     '-',
 );
-const tab = ref('mappings');
+const tab = ref(route.query.tab === 'instances' ? 'instances' : 'mappings');
 const loading = ref(false);
 const failed = ref(false);
 const configOpen = ref(false);
@@ -72,12 +77,24 @@ const config = computed(() => task.value?.config);
 const properties = computed(
   () => config.value?.tableProperties?.[selectedTable.value] ?? {},
 );
-const tabs = [
+const native = computed(() => !!task.value && isManagedFullSync(task.value));
+const hasInstanceHistory = computed(() => !!task.value && hasFullSyncInstanceHistory(task.value));
+const tabs = computed(() => [
   { key: 'mappings', label: '多表映射' },
-  { key: 'columns', label: '追加字段' },
+  ...(native.value ? [] : [{ key: 'columns', label: '追加字段' }]),
   { key: 'info', label: '基本信息' },
-];
-const mappingColumns = [
+  ...(hasInstanceHistory.value ? [{ key: 'instances', label: '同步实例' }] : []),
+]);
+const publicationState = computed(() => {
+  if (!task.value) return '';
+  if (!native.value) return task.value.config.taskStatus === 1 ? '已上线' : '未上线';
+  if (task.value.status === 'UNKNOWN') return '结果待核对';
+  if (task.value.status === 'SUBMITTING') return '处理中';
+  if (task.value.status === 'FAILED') return '提交失败';
+  if (task.value.status === 'DRAFT') return '草稿';
+  return isPublishedFullSync(task.value) ? '已上线' : '已下线';
+});
+const mappingColumns = computed(() => [
   { key: 'index', title: '编号', width: 50 },
   { key: 'source', title: '来源物理表名称', width: 240 },
   { key: 'sourceComment', title: '来源中文表名称', width: 240 },
@@ -87,7 +104,7 @@ const mappingColumns = [
   { key: 'bucketRule', title: '分桶规则', width: 120 },
   { key: 'replicaCount', title: '副本数量', width: 120 },
   { key: 'actions', title: '操作', fixed: 'right' as const, width: 120 },
-];
+].filter((column) => !native.value || !['actions', 'bucketRule', 'partitionRule', 'replicaCount'].includes(column.key)));
 const columnColumns = [
   { title: '编号', key: 'index', width: 70 },
   { title: '字段名称', dataIndex: 'name' },
@@ -118,7 +135,7 @@ const format = (value?: number) =>
   value ? formatDate(value, 'YYYY-MM-DD HH:mm') : '-';
 const basicInfo = computed(() => {
   const c = config.value;
-  if (!c) return [];
+  if (!c || !task.value) return [];
   const priority: Record<string, string> = {
     HIGHEST: '最高',
     HIGH: '高',
@@ -131,6 +148,7 @@ const basicInfo = computed(() => {
     STOP: '暂停任务',
     CONTINUE: '继续执行',
   };
+  const scheduleStatus = c.scheduleEnabled ? '已开启' : '未开启';
   return [
     ['责任人', c.responsibleName],
     ['责任人电话', c.responsiblePhone],
@@ -148,13 +166,17 @@ const basicInfo = computed(() => {
     ['失败重试次数', c.retryTimes],
     ['失败重试间隔', c.retryInterval],
     ['延迟执行时间', c.delayTime],
-    ['执行引擎', c.engine],
-    ['Driver核心数', c.driverCores],
-    ['Driver内存数', c.driverMemory],
-    ['Executor数量', c.executorCount],
-    ['Executor内存数', c.executorMemory],
-    ['Executor核心数', c.executorCores],
-    ['Yarn队列', c.yarnQueue],
+    ['执行引擎', fullSyncEngineLabel(task.value)],
+    ...(native.value ? [
+      ['调度状态', c.executionMethod === 'CRON' ? scheduleStatus : '手动执行'],
+    ] : [
+      ['Driver核心数', c.driverCores],
+      ['Driver内存数', c.driverMemory],
+      ['Executor数量', c.executorCount],
+      ['Executor内存数', c.executorMemory],
+      ['Executor核心数', c.executorCores],
+      ['Yarn队列', c.yarnQueue],
+    ]),
   ];
 });
 async function load() {
@@ -164,7 +186,10 @@ async function load() {
   failed.value = false;
   try {
     const result = await getWizard(id.value);
-    if (current()) task.value = result;
+    if (current()) {
+      task.value = result;
+      if (tab.value === 'instances' && !hasInstanceHistory.value) tab.value = 'mappings';
+    }
     const [options, userResult] = await Promise.allSettled([
       getDatabaseOptions(),
       getResponsibleUsers(),
@@ -204,6 +229,9 @@ watch(
   },
   { immediate: true },
 );
+watch(() => route.query.tab, (value) => {
+  tab.value = value === 'instances' && (!task.value || hasInstanceHistory.value) ? 'instances' : 'mappings';
+});
 </script>
 <template>
   <ConfigProvider
@@ -226,9 +254,16 @@ watch(
           <section v-if="task && config" class="fs-panel fs-detail-header">
             <div class="fs-detail-heading">
               <span class="fs-id">{{ task.id }}</span><strong>{{ config.taskName }}</strong><span class="fs-tag blue">{{
-                config.taskStatus === 1 ? '已上线' : '未上线'
-              }}</span><DetailBackButton @click="router.push(LIST_PATH)" />
+                publicationState
+              }}</span><span class="fs-tag purple">{{ fullSyncEngineLabel(task) }}</span><DetailBackButton @click="router.push(LIST_PATH)" />
             </div>
+            <Alert
+              v-if="task.status === 'UNKNOWN' || task.lastError"
+              :title="task.status === 'UNKNOWN' ? '调度器操作结果待核对' : '最近一次操作提示'"
+              :description="task.lastError"
+              type="warning"
+              show-icon
+            />
             <div class="fs-description-grid">
               <div class="fs-description-label">源数据库</div>
               <div>
@@ -319,6 +354,7 @@ watch(
               <div class="fs-empty">暂无记录</div>
             </template>
           </Table>
+          <InstanceHistory v-else-if="tab === 'instances' && hasInstanceHistory && task" :task-id="task.id" />
           <div v-else class="fs-info-grid">
             <template v-for="(entry, index) in basicInfo" :key="index">
               <div class="fs-description-label">{{ entry[0] }}</div>

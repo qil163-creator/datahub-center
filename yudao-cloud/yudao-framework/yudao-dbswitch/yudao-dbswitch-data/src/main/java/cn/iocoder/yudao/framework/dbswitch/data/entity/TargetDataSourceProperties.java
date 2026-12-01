@@ -156,7 +156,7 @@ public class TargetDataSourceProperties implements Cloneable {
 
     /**
      * 显式写入模式。空值沿用配置控制，drop/truncate 默认关闭。
-     * CREATE_NEW / STRICT_COPY 由新调用方显式传入，禁止隐式覆盖已有表。
+     * CREATE_NEW / STRICT_COPY 禁止覆盖已有表，APPEND_EXISTING / UPSERT_EXISTING 仅写入已有表。
      */
     private String writeMode;
 

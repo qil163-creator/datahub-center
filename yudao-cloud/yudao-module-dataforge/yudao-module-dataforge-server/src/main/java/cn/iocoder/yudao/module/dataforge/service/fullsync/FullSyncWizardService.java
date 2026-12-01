@@ -1,24 +1,15 @@
 package cn.iocoder.yudao.module.dataforge.service.fullsync;
 
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.json.JSONArray;
-import cn.hutool.json.JSONObject;
-import cn.hutool.json.JSONUtil;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
-import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerClient;
-import cn.iocoder.yudao.framework.dolphinscheduler.request.CreateWorkflowDefinitionRequest;
-import cn.iocoder.yudao.framework.dolphinscheduler.request.CreateScheduleRequest;
-import cn.iocoder.yudao.framework.dolphinscheduler.request.TriggerWorkflowDefinitionRequest;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.*;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fullsync.FullSyncWizardDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fullsync.FullSyncWizardMapper;
-import cn.iocoder.yudao.module.dataforge.service.access.DataAccessService;
 import cn.iocoder.yudao.module.dataforge.service.database.DatabaseService;
-import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableRespVO;
 import cn.iocoder.yudao.module.dataforge.service.access.config.AccessNameMapping;
 import jakarta.annotation.Resource;
 import org.springframework.scheduling.support.CronExpression;
@@ -41,8 +32,7 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
 /**
  * 整库同步四步向导服务。
  *
- * <p>向导草稿只保存配置，不触发任何外部调度器；提交时才根据执行模式进入 DB Switch
- * 或 DolphinScheduler DataX 边界。</p>
+ * <p>草稿与 DolphinScheduler 的发布、周期调度和人工执行分别维护，异步提交结果未知时保留记录供对账。</p>
  */
 @Service
 @Validated
@@ -50,6 +40,7 @@ public class FullSyncWizardService {
 
     public static final String EXECUTION_MODE_DB_SWITCH = "DBSWITCH";
     public static final String EXECUTION_MODE_DOLPHIN_DATAX = "DOLPHIN_DATAX";
+    public static final String EXECUTION_MODE_DOLPHIN_DBSWITCH = "DOLPHIN_DBSWITCH";
 
     public static final String STATUS_DRAFT = "DRAFT";
     public static final String STATUS_SUBMITTING = "SUBMITTING";
@@ -64,13 +55,17 @@ public class FullSyncWizardService {
     private DatabaseService databaseService;
 
     @Resource
-    private DataAccessService dataAccessService;
+    private FullSyncDsRuntime runtime;
 
     @Resource
-    private DolphinSchedulerClient dolphinSchedulerClient;
+    private FullSyncPlanCompiler planCompiler;
 
     @Resource
     private TransactionTemplate transactionTemplate;
+
+    public List<String> dbSwitchWorkerGroups() {
+        return planCompiler.dbSwitchWorkerGroups();
+    }
 
     /** 具有查询权限的用户可查看平台范围内的配置；不触发源端访问或执行。 */
     public PageResult<FullSyncWizardRespVO> page(FullSyncWizardPageReqVO req) {
@@ -102,8 +97,8 @@ public class FullSyncWizardService {
 
     /** 创建第 1 步草稿，不触发数据源访问或调度器提交。 */
     public FullSyncWizardRespVO create(FullSyncWizardSaveReqVO req) {
-        FullSyncWizardConfigVO config = normalize(req.getConfig());
-        validateStep(config, 1, true);
+        FullSyncWizardConfigVO config = requestConfig(req.getConfig(), managedMode(req.getConfig()));
+        validateStep(config, 1);
         FullSyncWizardDO wizard = new FullSyncWizardDO();
         wizard.setCurrentStep(1);
         wizard.setRevision(1L);
@@ -123,12 +118,18 @@ public class FullSyncWizardService {
     @Transactional(rollbackFor = Exception.class)
     public FullSyncWizardRespVO saveStep(Long id, FullSyncWizardSaveReqVO req) {
         FullSyncWizardDO old = requireForUpdate(id);
-        checkRevision(old, req.getExpectedRevision());
+        checkCommandRevision(old, req.getExpectedRevision());
         if (!STATUS_DRAFT.equals(old.getStatus()) && !STATUS_FAILED.equals(old.getStatus())) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
-        FullSyncWizardConfigVO config = normalize(req.getConfig());
-        validateStep(config, req.getStep(), true);
+        String expectedMode = old.getExecutionMode();
+        boolean convertible = old.getDataAccessId() == null && old.getDsWorkflowCode() == null
+                && old.getDsScheduleId() == null && old.getDsInstanceId() == null;
+        if (convertible && (managedModeValue(expectedMode) || managedModeValue(req.getConfig().getExecutionMode()))) {
+            expectedMode = managedMode(req.getConfig());
+        }
+        FullSyncWizardConfigVO config = requestConfig(req.getConfig(), expectedMode);
+        validateStep(config, req.getStep());
         FullSyncWizardDO update = new FullSyncWizardDO();
         update.setId(id);
         update.setCurrentStep(Math.max(old.getCurrentStep() == null ? 1 : old.getCurrentStep(), req.getStep()));
@@ -158,34 +159,17 @@ public class FullSyncWizardService {
         List<String> messages = new ArrayList<>();
         int sourceCount = 0;
         try {
-            validateStep(config, 4, true);
-            List<DatabaseTableRespVO> tables = databaseService.getTableList(config.getSourceDatabaseId());
-            sourceCount = tables == null ? 0 : tables.size();
-            Set<String> available = new HashSet<>();
-            if (tables != null) {
-                tables.forEach(t -> {
-                    if (t != null && StrUtil.isNotBlank(t.getTableName())) {
-                        available.add(t.getTableName());
-                    }
-                });
-            }
-            List<String> selected = config.getSourceSelectedTables();
-            if (selected == null || selected.isEmpty()) {
-                messages.add("至少选择一张来源表");
-            } else if (selected.stream().anyMatch(StrUtil::isBlank)
-                    || new HashSet<>(selected).size() != selected.size()) {
-                messages.add("来源表清单不能包含空表名或重复表名");
-            } else if (!available.containsAll(selected)) {
-                messages.add("来源表清单已变化，请重新加载后选择");
-            }
-            validateMappings(config, messages);
-            if (EXECUTION_MODE_DB_SWITCH.equals(config.getExecutionMode()) && messages.isEmpty()) {
-                dataAccessService.validateDbSwitchConfiguration(config);
-            }
+            requireNative(wizard, config);
+            validateStep(config, 4);
+            planCompiler.compile(id, config);
+            var sourceTables = databaseService.getTableList(config.getSourceDatabaseId());
+            sourceCount = sourceTables == null ? 0 : sourceTables.size();
         } catch (ServiceException ex) {
             messages.add(ex.getMessage());
+        } catch (IllegalArgumentException ex) {
+            messages.add("同步参数或受管数据源绑定无法通过校验");
         } catch (RuntimeException ex) {
-            messages.add("来源表元数据读取失败");
+            messages.add("无法核对表结构或同步运行配置");
         }
         FullSyncWizardValidateRespVO result = new FullSyncWizardValidateRespVO();
         result.setValid(messages.isEmpty());
@@ -197,202 +181,322 @@ public class FullSyncWizardService {
         return result;
     }
 
-    /**
-     * 提交向导。DBSWITCH 进入本平台 DataAccess；DOLPHIN_DATAX 创建 DS 3.4 DATAX 节点，
-     * 仅在外部响应包含工作流编码（及触发时的实例编号）后报告成功。
-     */
+    /** 发布经验证的整库同步定义。运行和启用周期调度使用独立入口。 */
     public FullSyncWizardRespVO submit(Long id, FullSyncWizardSubmitReqVO req) {
-        FullSyncWizardDO prepared = transactionTemplate.execute(status -> prepareSubmit(id, req == null ? null : req.getExpectedRevision()));
-        if (prepared == null) {
-            throw exception(FULL_SYNC_WIZARD_NOT_EXISTS);
+        Long expected = req == null ? null : req.getExpectedRevision();
+        if (req != null && Boolean.TRUE.equals(req.getTrigger())) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请先发布任务，再使用人工执行入口");
         }
-        FullSyncWizardConfigVO config = parseConfig(prepared);
-        try {
-            FullSyncSubmitResult result = EXECUTION_MODE_DOLPHIN_DATAX.equals(config.getExecutionMode())
-                    ? submitDolphin(prepared, config, req == null || !Boolean.FALSE.equals(req.getTrigger()))
-                    : submitDbSwitch(prepared, config);
-            transactionTemplate.executeWithoutResult(status -> markSubmitted(prepared.getId(), prepared.getRevision(), result));
-        } catch (Exception ex) {
-            transactionTemplate.executeWithoutResult(status -> markUnknown(prepared.getId(), prepared.getRevision(),
-                    safeError(ex)));
-            if (ex instanceof ServiceException serviceException) {
-                throw serviceException;
+        var current = require(id);
+        checkCommandRevision(current, expected);
+        var config = parseConfig(current);
+        requireNative(current, config);
+        validateStep(config, 4);
+        var plan = compile(id, config);
+        verifyDatasources(plan);
+        if (current.getDsWorkflowCode() != null) {
+            requireFrozenPlan(current, config, plan);
+            if (STATUS_SUBMITTED.equals(current.getStatus()) && config.getTaskStatus() == 1) {
+                return toResp(current, List.of());
             }
-            throw exception(FULL_SYNC_WIZARD_DS_SUBMIT_FAILED, safeError(ex));
+        }
+        var prepared = transactionTemplate.execute(status -> {
+            var row = begin(id, expected, "PUBLISH", STATUS_DRAFT, STATUS_SUBMITTED);
+            config.setNativePlanFingerprint(plan.fingerprint());
+            config.setNativePlanRepeatable(plan.repeatable());
+            config.setTaskStatus(0);
+            config.setScheduleEnabled(false);
+            row.setConfigJson(JsonUtils.toJsonString(config));
+            row.setDsProjectCode(plan.projectCode());
+            row.setDsWorkerGroup(plan.workerGroup());
+            row.setDsTenantCode(plan.executionUser());
+            if (plan.sourceDatasourceId() != null) {
+                row.setDsSourceDatasourceCode(plan.sourceDatasourceId().longValue());
+                row.setDsTargetDatasourceCode(plan.targetDatasourceId().longValue());
+            }
+            mapper.updateById(row);
+            return row;
+        });
+        try {
+            if (prepared.getDsWorkflowCode() == null) {
+                prepared.setDsWorkflowCode(runtime.createWorkflow(prepared, config, plan.nodes(), plan.environmentCode()));
+                persistRemoteReferences(prepared);
+            }
+            runtime.release(prepared, true);
+            if (!runtime.online(prepared)) {
+                throw new IllegalStateException("DS 尚未确认工作流上线");
+            }
+            config.setTaskStatus(1);
+            complete(prepared, config, STATUS_SUBMITTING);
+        } catch (RuntimeException failure) {
+            throw uncertain(prepared, failure);
         }
         return get(id);
     }
 
-    private FullSyncWizardDO prepareSubmit(Long id, Long expectedRevision) {
-        FullSyncWizardDO wizard = requireForUpdate(id);
-        checkRevision(wizard, expectedRevision);
-        // UNKNOWN 表示外部调用结果不可判定。必须先由运维对账，不能自动重试并制造第二个 DS 工作流。
-        if (!STATUS_DRAFT.equals(wizard.getStatus()) && !STATUS_FAILED.equals(wizard.getStatus())) {
+    public FullSyncWizardRespVO schedule(Long id, FullSyncWizardCommandReqVO request) {
+        if (request.getEnabled() == null) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请选择是否启用周期调度");
+        }
+        boolean enable = request.getEnabled();
+        var current = require(id);
+        var config = controlConfig(current, request);
+        if (!"CRON".equals(config.getExecutionMethod())) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
-        FullSyncWizardConfigVO config = parseConfig(wizard);
-        validateStep(config, 4, true);
-        if (EXECUTION_MODE_DB_SWITCH.equals(config.getExecutionMode())) {
-            dataAccessService.validateDbSwitchConfiguration(config);
+        Long environment = runtime.environmentCode(config.getEngine());
+        if (enable) {
+            var plan = compile(id, config);
+            requireFrozenPlan(current, config, plan);
+            verifyDatasources(plan);
+            verifyOnline(current);
+            environment = plan.environmentCode();
         }
-        wizard.setStatus(STATUS_SUBMITTING);
-        wizard.setRevision(wizard.getRevision() + 1);
-        wizard.setSubmitRequestId(UUID.randomUUID().toString());
-        wizard.setLastError(null);
-        mapper.updateById(wizard);
-        return wizard;
-    }
-
-    private FullSyncSubmitResult submitDbSwitch(FullSyncWizardDO wizard, FullSyncWizardConfigVO config) {
-        Long dataAccessId = wizard.getDataAccessId();
-        if (dataAccessId == null) {
-            dataAccessId = dataAccessService.createDataAccess(config);
-        } else {
-            config.setId(dataAccessId);
-            dataAccessService.updateDataAccess(config);
-        }
-        dataAccessService.releaseDataAccess(dataAccessId);
-        return new FullSyncSubmitResult(dataAccessId, null, null, null);
-    }
-
-    private FullSyncSubmitResult submitDolphin(FullSyncWizardDO wizard, FullSyncWizardConfigVO config,
-            boolean trigger) {
-        requireDolphinConfig(config);
-        verifyDolphinDataSources(config);
-        JSONObject datax = parseDatax(config.getDataxJobJson());
-        Long project = config.getDsProjectCode();
-        Long taskCode = firstTaskCode(project);
-        JSONObject taskParams = new JSONObject()
-                .set("localParams", new JSONArray())
-                .set("rawScript", datax.toString())
-                .set("resourceList", new JSONArray());
-        JSONObject node = new JSONObject()
-                .set("code", taskCode).set("version", 1).set("name", config.getTaskName())
-                .set("taskType", "DATAX").set("taskParams", taskParams).set("flag", "YES")
-                .set("taskPriority", StrUtil.blankToDefault(config.getDsTaskPriority(), "MEDIUM"))
-                .set("workerGroup", StrUtil.blankToDefault(config.getDsWorkerGroup(), "default"))
-                .set("failRetryTimes", 0).set("failRetryInterval", 1)
-                .set("timeoutFlag", "CLOSE").set("timeout", 0).set("delayTime", 0)
-                .set("environmentCode", -1).set("taskExecuteType", "BATCH");
-        CreateWorkflowDefinitionRequest request = new CreateWorkflowDefinitionRequest()
-                .setName(config.getTaskName()).setDescription(config.getDescription())
-                .setGlobalParams(new JSONObject()
-                        .set("source_datasource_code", config.getDsSourceDatasourceCode())
-                        .set("target_datasource_code", config.getDsTargetDatasourceCode()).toString())
-                .setLocations("[]").setTimeout(0).setExecutionType(
-                        StrUtil.blankToDefault(config.getDsExecutionType(), "SERIAL_WAIT"))
-                .setTaskDefinitionJson(new JSONArray().put(node).toString())
-                .setTaskRelationJson(new JSONArray().put(new JSONObject()
-                        .set("preTaskCode", 0).set("preTaskVersion", 0).set("postTaskCode", taskCode)
-                        .set("postTaskVersion", 1).set("conditionType", "NONE")
-                        .set("conditionParams", new JSONObject())).toString());
-        JSONObject created = dolphinSchedulerClient.workflowDefinition().createWorkflowDefinition(project, request);
-        JSONObject createdData = created == null ? null : created.getJSONObject("data");
-        Long workflowCode = createdData == null ? null : createdData.getLong("code");
-        if (workflowCode == null || workflowCode <= 0) {
-            throw new IllegalStateException("DS 创建流程未返回 workflow code");
-        }
-        // 先保存工作流编码，再调用后续 DS 接口；发布或触发发生未知结果时，运维仍可按编码对账。
-        persistExternalReference(wizard.getId(), wizard.getRevision(), workflowCode, null);
-        dolphinSchedulerClient.workflowDefinition().releaseWorkflowDefinition(project, workflowCode, "ONLINE",
-                config.getTaskName());
-        Integer scheduleId = null;
-        if (Objects.equals(config.getTaskType(), 3)) {
-            String schedule = new JSONObject().set("startTime", System.currentTimeMillis())
-                    .set("endTime", 4102444800000L).set("crontab", config.getCron())
-                    .set("timezoneId", java.time.ZoneId.systemDefault().getId()).toString();
-            JSONObject scheduled = dolphinSchedulerClient.schedule().createSchedule(project,
-                    new CreateScheduleRequest().setWorkflowDefinitionCode(workflowCode).setSchedule(schedule)
-                            .setWarningType("NONE").setFailureStrategy("END")
-                            .setWorkerGroup(config.getDsWorkerGroup()).setTenantCode(config.getDsTenantCode())
-                            .setWorkflowInstancePriority(StrUtil.blankToDefault(config.getDsTaskPriority(), "MEDIUM")));
-            JSONObject scheduleData = scheduled == null ? null : scheduled.getJSONObject("data");
-            scheduleId = scheduleData == null ? null : scheduleData.getInt("id");
-            if (scheduleId == null || scheduleId <= 0) {
-                throw new IllegalStateException("DS 创建调度未返回 schedule id");
-            }
-            // 调度创建成功但发布失败时保留 schedule id，避免丢失外部状态。
-            persistExternalReference(wizard.getId(), wizard.getRevision(), workflowCode, scheduleId);
-            dolphinSchedulerClient.schedule().publishScheduleOnline(project, scheduleId);
-        }
-        Integer instanceId = null;
-        if (trigger) {
-            TriggerWorkflowDefinitionRequest triggerRequest = new TriggerWorkflowDefinitionRequest()
-                    .setWorkflowDefinitionCode(workflowCode).setScheduleTime("").setFailureStrategy("END")
-                    .setWarningType("NONE").setExecType("START_PROCESS")
-                    .setWorkflowInstancePriority(StrUtil.blankToDefault(config.getDsTaskPriority(), "MEDIUM"))
-                    .setWorkerGroup(StrUtil.blankToDefault(config.getDsWorkerGroup(), "default"))
-                    .setTenantCode(config.getDsTenantCode()).setDryRun(0);
-            JSONObject triggered = dolphinSchedulerClient.executor().triggerWorkflowDefinition(project, triggerRequest);
-            JSONArray ids = triggered == null ? null : triggered.getJSONArray("data");
-            if (ids == null || ids.size() != 1) {
-                throw new IllegalStateException("DS 触发未返回唯一工作流实例编号");
-            }
-            long raw = ids.getLong(0);
-            if (raw <= 0 || raw > Integer.MAX_VALUE) {
-                throw new IllegalStateException("DS 返回的工作流实例编号无效");
-            }
-            instanceId = (int) raw;
-        }
-        return new FullSyncSubmitResult(null, workflowCode, instanceId, scheduleId);
-    }
-
-    private void verifyDolphinDataSources(FullSyncWizardConfigVO config) {
-        if (config.getDsSourceDatasourceCode() > Integer.MAX_VALUE
-                || config.getDsTargetDatasourceCode() > Integer.MAX_VALUE) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "数据源编号超出 DS 3.4 接口范围");
-        }
-        dolphinSchedulerClient.dataSource().queryDataSource(config.getDsSourceDatasourceCode().intValue());
-        dolphinSchedulerClient.dataSource().queryDataSource(config.getDsTargetDatasourceCode().intValue());
-    }
-
-    private Long firstTaskCode(Long projectCode) {
-        JSONArray codes = dolphinSchedulerClient.taskDefinition().genTaskCodeList(projectCode, 1)
-                .getJSONArray("data");
-        if (codes == null || codes.size() != 1 || codes.getLong(0) == null || codes.getLong(0) <= 0) {
-            throw new IllegalStateException("DS 未返回有效任务编码");
-        }
-        return codes.getLong(0);
-    }
-
-    private void requireDolphinConfig(FullSyncWizardConfigVO config) {
-        if (config.getDsProjectCode() == null || config.getDsProjectCode() <= 0) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "projectCode");
-        }
-        if (StrUtil.isBlank(config.getDsWorkerGroup())) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "workerGroup");
-        }
-        if (StrUtil.isBlank(config.getDsTenantCode())) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "tenantCode");
-        }
-        if (config.getDsSourceDatasourceCode() == null || config.getDsSourceDatasourceCode() <= 0
-                || config.getDsTargetDatasourceCode() == null || config.getDsTargetDatasourceCode() <= 0) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "DS 数据源编号");
-        }
-        parseDatax(config.getDataxJobJson());
-    }
-
-    private JSONObject parseDatax(String raw) {
-        if (StrUtil.isBlank(raw)) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "DataX rawScript");
-        }
-        String lower = raw.toLowerCase(Locale.ROOT);
-        if (lower.contains("\"password\"") || lower.contains("\"passwd\"") || lower.contains("\"secret\"")
-                || lower.contains("\"token\"")) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "rawScript 不得包含连接凭据，请使用 DS 数据源中心引用");
-        }
-        JSONObject root;
+        var prepared = prepareControl(id, request, enable ? "SCHEDULE_ON" : "SCHEDULE_OFF");
         try {
-            root = JSONUtil.parseObj(raw);
-        } catch (RuntimeException ex) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "rawScript 必须是 JSON 对象");
+            var existing = runtime.findSchedule(prepared);
+            Integer scheduleId = existing.id();
+            if (enable && scheduleId == null) {
+                scheduleId = runtime.createSchedule(prepared, config, environment);
+            }
+            if (scheduleId != null) {
+                prepared.setDsScheduleId(scheduleId);
+                persistRemoteReferences(prepared);
+                if (existing.online() != enable) {
+                    runtime.setSchedule(prepared, scheduleId, enable);
+                }
+            }
+            if (runtime.findSchedule(prepared).online() != enable) {
+                throw new IllegalStateException("DS 尚未确认调度状态");
+            }
+            config.setScheduleEnabled(enable);
+            complete(prepared, config, STATUS_SUBMITTING);
+        } catch (RuntimeException failure) {
+            throw uncertain(prepared, failure);
         }
-        JSONObject job = root.getJSONObject("job");
-        JSONArray content = job == null ? null : job.getJSONArray("content");
-        if (job == null || content == null || content.isEmpty()) {
-            throw exception(FULL_SYNC_WIZARD_DS_NOT_CONFIGURED, "rawScript 必须包含 job.content");
+        return get(id);
+    }
+
+    public FullSyncWizardRespVO run(Long id, FullSyncWizardCommandReqVO request) {
+        var current = require(id);
+        var config = controlConfig(current, request);
+        var plan = compile(id, config);
+        requireFrozenPlan(current, config, plan);
+        if (!plan.repeatable() && current.getDsInstanceId() != null) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "当前目标只支持一次全量追加；再次执行前请核对原实例和目标数据");
         }
-        return root;
+        verifyDatasources(plan);
+        verifyOnline(current);
+        var prepared = prepareControl(id, request, "RUN");
+        try {
+            prepared.setDsInstanceId(runtime.trigger(prepared, config, plan.environmentCode()));
+            persistRemoteReferences(prepared);
+            complete(prepared, config, STATUS_SUBMITTING);
+        } catch (RuntimeException failure) {
+            throw uncertain(prepared, failure);
+        }
+        return get(id);
+    }
+
+    public FullSyncWizardRespVO offline(Long id, FullSyncWizardCommandReqVO request) {
+        var config = controlConfig(require(id), request);
+        if (Boolean.TRUE.equals(config.getScheduleEnabled())) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请先停用周期调度，再下线工作流");
+        }
+        var prepared = prepareControl(id, request, "OFFLINE");
+        try {
+            if (runtime.findSchedule(prepared).online()) {
+                throw new IllegalStateException("DS 周期调度仍在运行");
+            }
+            runtime.release(prepared, false);
+            if (runtime.online(prepared)) {
+                throw new IllegalStateException("DS 尚未确认工作流下线");
+            }
+            config.setTaskStatus(0);
+            complete(prepared, config, STATUS_SUBMITTING);
+        } catch (RuntimeException failure) {
+            throw uncertain(prepared, failure);
+        }
+        return get(id);
+    }
+
+    /** 以远端真实工作流、调度记录及唯一启动参数处理未知回执，不重新执行写操作。 */
+    public FullSyncWizardRespVO reconcile(Long id, FullSyncWizardCommandReqVO request) {
+        var row = require(id);
+        checkCommandRevision(row, request.getExpectedRevision());
+        boolean staleSubmission = STATUS_SUBMITTING.equals(row.getStatus()) && row.getUpdateTime() != null
+                && row.getUpdateTime().isBefore(java.time.LocalDateTime.now().minusMinutes(10));
+        if (!STATUS_UNKNOWN.equals(row.getStatus()) && !staleSubmission) {
+            throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
+        }
+        var config = parseConfig(row);
+        requireNative(row, config);
+        try {
+            String action = StrUtil.subBefore(row.getSubmitRequestId(), ':', false);
+            if (row.getDsWorkflowCode() == null && "PUBLISH".equals(action)) {
+                row.setDsWorkflowCode(runtime.findCreatedWorkflow(row, config));
+            }
+            if (row.getDsWorkflowCode() == null) {
+                throw new IllegalStateException("尚未确认工作流身份");
+            }
+            if ("RUN".equals(action)) {
+                Integer instanceId = runtime.findTriggeredInstance(row);
+                if (instanceId == null) {
+                    throw new IllegalStateException("尚未确认运行实例身份");
+                }
+                row.setDsInstanceId(instanceId);
+            }
+            boolean online = runtime.online(row);
+            var schedule = runtime.findSchedule(row);
+            if (!knownOutcome(action, online, schedule.online())) {
+                throw new IllegalStateException("DS 尚未确认请求所对应的状态");
+            }
+            config.setTaskStatus(online ? 1 : 0);
+            row.setDsScheduleId(schedule.id());
+            config.setScheduleEnabled(schedule.online());
+            complete(row, config, row.getStatus());
+        } catch (RuntimeException failure) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "结果仍待核对，系统未再次提交执行");
+        }
+        return get(id);
+    }
+
+    private boolean knownOutcome(String action, boolean online, boolean scheduleOnline) {
+        return switch (action) {
+            case "PUBLISH" -> online;
+            case "OFFLINE" -> !online && !scheduleOnline;
+            case "SCHEDULE_ON" -> online && scheduleOnline;
+            case "SCHEDULE_OFF" -> !scheduleOnline;
+            case "RUN" -> true;
+            default -> false;
+        };
+    }
+
+    private FullSyncWizardConfigVO controlConfig(FullSyncWizardDO row, FullSyncWizardCommandReqVO request) {
+        checkCommandRevision(row, request.getExpectedRevision());
+        var config = parseConfig(row);
+        requireNative(row, config);
+        if (!STATUS_SUBMITTED.equals(row.getStatus()) || row.getDsWorkflowCode() == null
+                || row.getDsProjectCode() == null || config.getTaskStatus() != 1) {
+            throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
+        }
+        return config;
+    }
+
+    private FullSyncWizardDO prepareControl(Long id, FullSyncWizardCommandReqVO request, String action) {
+        return transactionTemplate.execute(status -> {
+            var row = begin(id, request.getExpectedRevision(), action, STATUS_SUBMITTED);
+            mapper.updateById(row);
+            return row;
+        });
+    }
+
+    private FullSyncWizardDO begin(Long id, Long expected, String action, String... statuses) {
+        var row = requireForUpdate(id);
+        checkCommandRevision(row, expected);
+        if (!List.of(statuses).contains(row.getStatus())) {
+            throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
+        }
+        row.setStatus(STATUS_SUBMITTING);
+        row.setRevision(row.getRevision() + 1);
+        row.setSubmitRequestId(action + ":" + UUID.randomUUID());
+        row.setLastError(null);
+        return row;
+    }
+
+    private FullSyncPlanCompiler.Plan compile(Long id, FullSyncWizardConfigVO config) {
+        try {
+            return planCompiler.compile(id, config);
+        } catch (IllegalArgumentException invalid) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "同步参数或受管数据源绑定无法通过校验");
+        }
+    }
+
+    private void verifyDatasources(FullSyncPlanCompiler.Plan plan) {
+        if (plan.sourceDatasourceId() == null) {
+            return;
+        }
+        try {
+            runtime.verifyDatasources(plan);
+        } catch (RuntimeException failure) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法确认受管 DolphinScheduler 数据源");
+        }
+    }
+
+    private void verifyOnline(FullSyncWizardDO row) {
+        boolean online;
+        try {
+            online = runtime.online(row);
+        } catch (RuntimeException failure) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对 DolphinScheduler 工作流发布状态");
+        }
+        if (!online) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "DolphinScheduler 工作流当前未上线");
+        }
+    }
+
+    private void requireFrozenPlan(FullSyncWizardDO row, FullSyncWizardConfigVO config, FullSyncPlanCompiler.Plan plan) {
+        if (!Objects.equals(config.getNativePlanFingerprint(), plan.fingerprint())
+                || !Objects.equals(row.getDsProjectCode(), plan.projectCode())
+                || !Objects.equals(row.getDsWorkerGroup(), plan.workerGroup())
+                || !Objects.equals(row.getDsTenantCode(), plan.executionUser())) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "运行配置已变更，请停用调度后新建并发布任务");
+        }
+    }
+
+    private void requireNative(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
+        if (!isNative(row, config)) {
+            throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID,
+                    "历史运行配置仅供查看，请使用 DolphinScheduler 受管任务");
+        }
+    }
+
+    private boolean isNative(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
+        return managedModeValue(config.getExecutionMode())
+                && (config.getNativePlanFingerprint() != null
+                    || (row.getDsWorkflowCode() == null && row.getDsProjectCode() == null
+                        && row.getDataAccessId() == null && config.getDataxJobJson() == null));
+    }
+
+    private static boolean managedModeValue(String mode) {
+        return EXECUTION_MODE_DOLPHIN_DATAX.equals(mode) || EXECUTION_MODE_DOLPHIN_DBSWITCH.equals(mode);
+    }
+
+    private static String managedMode(FullSyncWizardConfigVO config) {
+        return switch (Objects.toString(config.getEngine(), "")) {
+            case "DATAX" -> EXECUTION_MODE_DOLPHIN_DATAX;
+            case "DBSWITCH" -> EXECUTION_MODE_DOLPHIN_DBSWITCH;
+            default -> throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请选择 DataX 或 DB Switch 执行引擎");
+        };
+    }
+
+    private FullSyncWizardConfigVO requestConfig(FullSyncWizardConfigVO config, String mode) {
+        if (config.getExecutionMode() != null && !mode.equals(config.getExecutionMode())) {
+            throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID, config.getExecutionMode());
+        }
+        config.setExecutionMode(mode);
+        if (managedModeValue(mode) && !mode.equals(managedMode(config))) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "执行引擎与任务执行模式不一致");
+        }
+        clearExternalInputs(config);
+        config.setTaskStatus(0);
+        config.setScheduleEnabled(false);
+        return normalize(config);
+    }
+
+    private static void clearExternalInputs(FullSyncWizardConfigVO config) {
+        config.setNativePlanFingerprint(null);
+        config.setNativePlanRepeatable(null);
+        config.setDataxJobJson(null);
+        config.setDsProjectCode(null);
+        config.setDsWorkerGroup(null);
+        config.setDsTenantCode(null);
+        config.setDsSourceDatasourceCode(null);
+        config.setDsTargetDatasourceCode(null);
+        config.setDsExecutionType(null);
+        config.setDsTaskPriority(null);
+        config.setSeatunnelConfig(null);
+        config.setApiMappings(null);
     }
 
     private FullSyncWizardConfigVO normalize(FullSyncWizardConfigVO config) {
@@ -407,9 +511,8 @@ public class FullSyncWizardService {
         return config;
     }
 
-    private void validateStep(FullSyncWizardConfigVO config, int step, boolean checkTables) {
-        if (!EXECUTION_MODE_DB_SWITCH.equals(config.getExecutionMode())
-                && !EXECUTION_MODE_DOLPHIN_DATAX.equals(config.getExecutionMode())) {
+    private void validateStep(FullSyncWizardConfigVO config, int step) {
+        if (!EXECUTION_MODE_DB_SWITCH.equals(config.getExecutionMode()) && !managedModeValue(config.getExecutionMode())) {
             throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID, config.getExecutionMode());
         }
         if (StrUtil.isBlank(config.getTaskName())) {
@@ -431,20 +534,6 @@ public class FullSyncWizardService {
                     != config.getSourceSelectedTables().size()) {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 2 步来源表不能包含空表名或重复表名");
             }
-            if (checkTables) {
-                List<DatabaseTableRespVO> tables = databaseService.getTableList(config.getSourceDatabaseId());
-                Set<String> available = new HashSet<>();
-                if (tables != null) {
-                    tables.forEach(t -> {
-                        if (t != null && StrUtil.isNotBlank(t.getTableName())) {
-                            available.add(t.getTableName());
-                        }
-                    });
-                }
-                if (!available.containsAll(config.getSourceSelectedTables())) {
-                    throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 2 步包含不存在或已变化的来源表");
-                }
-            }
         }
         if (step >= 3) {
             List<String> messages = new ArrayList<>();
@@ -455,14 +544,16 @@ public class FullSyncWizardService {
         }
         if (step >= 4) {
             if (!List.of(2, 3).contains(config.getTaskType())) {
-                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步任务类型仅支持一次性全量或周期增量");
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步任务类型仅支持一次性全量或周期全量");
             }
             if (config.getTaskType() == 3
                     && (StrUtil.isBlank(config.getCron()) || !CronExpression.isValidExpression(config.getCron()))) {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步周期任务必须填写有效 Cron");
             }
-            if (EXECUTION_MODE_DOLPHIN_DATAX.equals(config.getExecutionMode())) {
-                requireDolphinConfig(config);
+            if (managedModeValue(config.getExecutionMode())
+                    && (!Set.of("MANUAL", "CRON").contains(config.getExecutionMethod())
+                        || "CRON".equals(config.getExecutionMethod()) != (config.getTaskType() == 3))) {
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "执行方式与任务类型不一致");
             }
         }
     }
@@ -508,15 +599,17 @@ public class FullSyncWizardService {
         return wizard;
     }
 
-    private void checkRevision(FullSyncWizardDO wizard, Long expectedRevision) {
-        if (expectedRevision != null && !Objects.equals(expectedRevision, wizard.getRevision())) {
+    private void checkCommandRevision(FullSyncWizardDO wizard, Long expectedRevision) {
+        if (expectedRevision == null || !Objects.equals(expectedRevision, wizard.getRevision())) {
             throw exception(FULL_SYNC_WIZARD_REVISION_CONFLICT);
         }
     }
 
     private FullSyncWizardConfigVO parseConfig(FullSyncWizardDO wizard) {
         try {
-            return normalize(JsonUtils.parseObject(wizard.getConfigJson(), FullSyncWizardConfigVO.class));
+            var config = JsonUtils.parseObject(wizard.getConfigJson(), FullSyncWizardConfigVO.class);
+            config.setExecutionMode(wizard.getExecutionMode());
+            return normalize(config);
         } catch (RuntimeException ex) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "草稿配置损坏");
         }
@@ -524,67 +617,69 @@ public class FullSyncWizardService {
 
     private FullSyncWizardRespVO toResp(FullSyncWizardDO wizard, List<String> messages) {
         FullSyncWizardRespVO result = BeanUtils.toBean(wizard, FullSyncWizardRespVO.class);
-        result.setConfig(parseConfig(wizard));
+        var config = parseConfig(wizard);
+        boolean managed = isNative(wizard, config);
+        result.setManaged(managed);
+        result.setNativeDatax(managed && EXECUTION_MODE_DOLPHIN_DATAX.equals(config.getExecutionMode()));
+        result.setRepeatable(config.getNativePlanRepeatable());
+        clearExternalInputs(config);
+        if (STATUS_DRAFT.equals(wizard.getStatus()) || STATUS_UNKNOWN.equals(wizard.getStatus())
+                || STATUS_SUBMITTING.equals(wizard.getStatus())) {
+            config.setTaskStatus(0);
+            config.setScheduleEnabled(false);
+        }
+        result.setConfig(config);
         result.setValidationMessages(messages);
         return result;
     }
 
-    private void markSubmitted(Long id, Long revision, FullSyncSubmitResult result) {
-        FullSyncWizardDO update = require(id);
-        if (!Objects.equals(update.getRevision(), revision) || !STATUS_SUBMITTING.equals(update.getStatus())) {
-            return;
-        }
-        update.setStatus(STATUS_SUBMITTED);
-        update.setRevision(revision + 1);
-        update.setDataAccessId(result.dataAccessId());
-        update.setDsWorkflowCode(result.workflowCode());
-        update.setDsInstanceId(result.instanceId());
-        update.setDsScheduleId(result.scheduleId());
-        update.setLastError(null);
-        mapper.updateById(update);
-    }
-
-    /**
-     * 持久化已经由 DS 返回的外部引用，不推进向导 revision，供未知结果对账使用。
-     *
-     * @param id 向导编号
-     * @param revision 提交事务生成的 revision
-     * @param workflowCode DS 工作流编码
-     * @param scheduleId DS 调度编号，可为空
-     */
-    private void persistExternalReference(Long id, Long revision, Long workflowCode, Integer scheduleId) {
+    private void persistRemoteReferences(FullSyncWizardDO row) {
         transactionTemplate.executeWithoutResult(status -> {
-            FullSyncWizardDO current = require(id);
-            if (!Objects.equals(current.getRevision(), revision) || !STATUS_SUBMITTING.equals(current.getStatus())) {
-                return;
-            }
-            FullSyncWizardDO update = new FullSyncWizardDO();
-            update.setId(id);
-            update.setDsWorkflowCode(workflowCode);
-            if (scheduleId != null) {
-                update.setDsScheduleId(scheduleId);
-            }
-            mapper.updateById(update);
+            var current = requireForUpdate(row.getId());
+            requireOperation(current, row, STATUS_SUBMITTING);
+            current.setDsWorkflowCode(row.getDsWorkflowCode());
+            current.setDsScheduleId(row.getDsScheduleId());
+            current.setDsInstanceId(row.getDsInstanceId());
+            current.setDataAccessId(row.getDataAccessId());
+            mapper.updateById(current);
         });
     }
 
-    private void markUnknown(Long id, Long revision, String message) {
-        FullSyncWizardDO update = require(id);
-        if (!Objects.equals(update.getRevision(), revision)) {
-            return;
+    private void complete(FullSyncWizardDO row, FullSyncWizardConfigVO config, String previousStatus) {
+        transactionTemplate.executeWithoutResult(status -> {
+            var current = requireForUpdate(row.getId());
+            requireOperation(current, row, previousStatus);
+            current.setStatus(STATUS_SUBMITTED);
+            current.setRevision(row.getRevision() + 1);
+            current.setConfigJson(JsonUtils.toJsonString(config));
+            current.setDsWorkflowCode(row.getDsWorkflowCode());
+            current.setDsScheduleId(row.getDsScheduleId());
+            current.setDsInstanceId(row.getDsInstanceId());
+            current.setDataAccessId(row.getDataAccessId());
+            mapper.updateById(current);
+            mapper.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate(FullSyncWizardDO.class)
+                    .eq(FullSyncWizardDO::getId, row.getId()).set(FullSyncWizardDO::getLastError, null));
+        });
+    }
+
+    private RuntimeException uncertain(FullSyncWizardDO row, RuntimeException failure) {
+        // 外部错误可能回显任务参数，仅保留异常类别，禁止自动重试未知操作。
+        String message = "运行控制结果待核对：" + failure.getClass().getSimpleName();
+        transactionTemplate.executeWithoutResult(status -> {
+            var current = requireForUpdate(row.getId());
+            requireOperation(current, row, STATUS_SUBMITTING);
+            current.setStatus(STATUS_UNKNOWN);
+            current.setRevision(row.getRevision() + 1);
+            current.setLastError(message);
+            mapper.updateById(current);
+        });
+        return exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, message);
+    }
+
+    private void requireOperation(FullSyncWizardDO current, FullSyncWizardDO row, String expectedStatus) {
+        if (!Objects.equals(current.getRevision(), row.getRevision()) || !expectedStatus.equals(current.getStatus())
+                || !Objects.equals(current.getSubmitRequestId(), row.getSubmitRequestId())) {
+            throw exception(FULL_SYNC_WIZARD_REVISION_CONFLICT);
         }
-        update.setStatus(STATUS_UNKNOWN);
-        update.setRevision(revision + 1);
-        update.setLastError(message);
-        mapper.updateById(update);
-    }
-
-    private static String safeError(Exception ex) {
-        // 外部调度器异常可能回显任务参数；只持久化异常类型，避免 rawScript 或凭据进入错误字段。
-        return "外部提交结果待核对：" + ex.getClass().getSimpleName();
-    }
-
-    private record FullSyncSubmitResult(Long dataAccessId, Long workflowCode, Integer instanceId, Integer scheduleId) {
     }
 }
-

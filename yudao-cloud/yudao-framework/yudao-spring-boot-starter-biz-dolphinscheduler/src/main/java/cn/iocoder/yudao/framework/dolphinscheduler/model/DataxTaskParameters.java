@@ -108,7 +108,7 @@ public final class DataxTaskParameters {
     }
 
     public static Map<String, Object> build(Options options) {
-        var types = Set.of("MYSQL", "POSTGRESQL", "ORACLE", "SQLSERVER");
+        var types = Set.of("MYSQL", "POSTGRESQL", "ORACLE", "SQLSERVER", "CLICKHOUSE");
         if (options.sourceId() <= 0 || options.targetId() <= 0 || !types.contains(options.sourceType())
                 || !types.contains(options.targetType()) || options.sql() == null || options.sql().isBlank()
                 || options.targetTable() == null || options.targetTable().isBlank()) {

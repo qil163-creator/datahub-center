@@ -16,5 +16,6 @@
         <module>yudao-dbswitch-driver</module>
         <module>yudao-dbswitch-product</module>
         <module>yudao-dbswitch-data</module>
+        <module>yudao-dbswitch-runner</module>
     </modules>
 </project>

@@ -268,6 +268,7 @@ public class MigrationService {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.properties = Objects.requireNonNull(properties, "properties is null").snapshot();
         this.targetSqlAuthorizer = targetSqlAuthorizer;
+        validateExistingTargetWrite(this.properties);
         if (targetSqlAuthorizer != null) {
             validateAuthorizedConfiguration(this.properties);
             if (recordTransformer != null) {
@@ -285,6 +286,39 @@ public class MigrationService {
                     this.properties.getTarget()) && (source.getPoolSize() == null || source.getPoolSize() < 2)) {
                 throw new IllegalArgumentException("TiDB cursor source pool requires two connections per active table");
             }
+        }
+    }
+
+    /** 已有表写入模式不开放隐式建表、清空、删表或自定义脚本。 */
+    private static void validateExistingTargetWrite(MigrationRequest request) {
+        var target = request.getTarget();
+        if (!cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes.requiresExistingTarget(
+                target.getWriteMode())) {
+            return;
+        }
+        var columns = request.getExpectedPhysicalColumns();
+        if (target.getTargetProductType() == null || !target.getTargetProductType().isUseSql()
+                || request.getSource().size() != 1 || columns.isEmpty()
+                || new java.util.HashSet<>(columns).size() != columns.size()
+                || !Boolean.TRUE.equals(target.getSyncExist()) || !Boolean.TRUE.equals(target.getWriterEngineInsert())
+                || Boolean.TRUE.equals(target.getOnlyCreate()) || Boolean.TRUE.equals(target.getTargetDrop())
+                || Boolean.TRUE.equals(target.getTargetTruncateData()) || Boolean.TRUE.equals(target.getChangeDataSync())
+                || Boolean.TRUE.equals(target.getPreserveIdentityValues()) || hasScript(target.getBeforeSqlScripts())
+                || hasScript(target.getAfterSqlScripts())) {
+            throw new IllegalArgumentException("已有表写入要求一个结构化来源和非破坏性写入配置");
+        }
+        var source = request.getSource().getFirst();
+        var tables = source.getSourceTableNames();
+        if (source.getSourceProductType() == null || !source.getSourceProductType().isUseSql()
+                || !SourceType.TABLE.getCode().equals(source.getSourceType()) || tables == null || tables.size() != 1
+                || !Integer.valueOf(1).equals(source.getIncludeOrExclude())
+                || hasScript(source.getBeforeSqlScripts()) || hasScript(source.getAfterSqlScripts())) {
+            throw new IllegalArgumentException("已有表写入要求指定唯一的物理来源表");
+        }
+        if (cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes.UPSERT_EXISTING.equals(
+                target.getWriteMode()) && (source.getSourcePrimaryKeys() == null
+                || source.getSourcePrimaryKeys().isEmpty())) {
+            throw new IllegalArgumentException("已有表 UPSERT 要求明确指定主键");
         }
     }
 
@@ -567,7 +601,7 @@ public class MigrationService {
                                         && cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes.failOnMissingSource(
                                         target.getWriteMode())) {
                                     throw new IllegalStateException(
-                                            "CREATE_NEW/STRICT_COPY 未匹配到唯一源对象，拒绝把空结果标为成功");
+                                            "显式写入模式未匹配到唯一源对象，拒绝把空结果标为成功");
                                 }
                                 try {
                                     CompletableFuture.allOf(futures.toArray(new CompletableFuture[]{})).get();

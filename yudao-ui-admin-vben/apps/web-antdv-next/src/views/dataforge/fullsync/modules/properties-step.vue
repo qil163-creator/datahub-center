@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { FullSyncConfig } from '#/api/dataforge/fullsync';
 
+import { computed } from 'vue';
+
 import {
   Button,
   Input,
@@ -10,15 +12,33 @@ import {
   Select,
 } from 'antdv-next';
 
+import { DBSWITCH_EXECUTION_MODE } from '#/api/dataforge/fullsync';
 import { CronTab } from '#/components/cron-tab';
 
-const props = defineProps<{ config: FullSyncConfig }>();
+const props = defineProps<{
+  config: FullSyncConfig;
+  native: boolean;
+  periodicUnavailable: string;
+  workerGroups?: string[];
+}>();
 const emit = defineEmits<{ 'update:config': [config: FullSyncConfig] }>();
+const dbSwitch = computed(() => props.native && props.config.executionMode === DBSWITCH_EXECUTION_MODE);
+const workerOptions = computed(() => props.workerGroups?.map((group) => ({ label: group, value: group })));
 function patch<K extends keyof FullSyncConfig>(
   key: K,
   value: FullSyncConfig[K],
 ) {
   emit('update:config', { ...props.config, [key]: value });
+}
+function setExecutionMethod(value: unknown) {
+  if (value !== 'MANUAL' && value !== 'CRON') return;
+  if (value === 'CRON' && props.periodicUnavailable) return;
+  emit('update:config', {
+    ...props.config,
+    executionMethod: value,
+    ...(props.native ? { taskType: value === 'CRON' ? 3 : 2 } : {}),
+    ...(props.native && value === 'MANUAL' ? { cron: '', retryTimes: 0, scheduleEnabled: false } : {}),
+  });
 }
 const priorities = [
   { label: '最高', value: 'HIGHEST' },
@@ -33,10 +53,13 @@ const strategies = [
   { label: '串行抛弃', value: 'SERIAL_DISCARD' },
   { label: '串行优先', value: 'SERIAL_PRIORITY' },
 ];
+const availableStrategies = computed(() => props.native
+  ? strategies.filter((item) => item.value !== 'PARALLEL')
+  : strategies);
 function setStrategy(value: unknown) {
   if (
     typeof value === 'string' &&
-    strategies.some((item) => item.value === value)
+    availableStrategies.value.some((item) => item.value === value)
   )
     patch('executionStrategy', value);
 }
@@ -47,11 +70,16 @@ function setPriority(value: unknown) {
   )
     patch('taskPriority', value as FullSyncConfig['taskPriority']);
 }
+function setWorkerGroup(value: unknown) {
+  if (typeof value === 'string' && props.workerGroups?.includes(value)) {
+    patch('workerGroup', value);
+  }
+}
 const engines = [
   {
     value: 'SPARK',
     tag: '分布式',
-    description: '适合批处理、大规模数据计算。若为每日全量同步，可选“SPARK”。',
+    description: '适合批处理和大规模数据计算。',
   },
   {
     value: 'FLINK',
@@ -61,8 +89,7 @@ const engines = [
   {
     value: 'DATAX',
     tag: '轻量级',
-    description:
-      '轻量级数据同步引擎，单机运行，部署简单，适合关联数据抽取与导入场景。',
+    description: '由 DolphinScheduler Worker 执行 DataX 数据写入。',
   },
 ] as const;
 const numericFields = [
@@ -129,6 +156,9 @@ const resourceFields = [
     numeric: false,
   },
 ] as const;
+const visibleNumericFields = computed(() => numericFields.filter(
+  (item) => !props.native || item.key === 'delayTime' || props.config.executionMethod === 'CRON',
+));
 </script>
 
 <template>
@@ -138,19 +168,23 @@ const resourceFields = [
       设置任务的运行频率，例如每天、每小时或按自定义 Cron
       表达式执行，让任务按照计划自动触发。
     </p>
+    <p v-if="native" class="fws-section-description">
+      手动任务使用追加写入，仅允许发起一次。周期任务要求两端使用相同的非空主键，运行时按主键插入或更新，保留目标表独有的数据。
+    </p>
+    <p v-if="periodicUnavailable" class="fws-section-description">{{ periodicUnavailable }}</p>
     <div class="fws-schedule-row">
       <label class="fws-required">执行方式</label>
       <RadioGroup
         :value="config.executionMethod"
-        @update:value="patch('executionMethod', $event)"
+        @update:value="setExecutionMethod"
       >
         <Radio value="MANUAL">手动执行</Radio>
-        <Radio value="CRON">Cron表单式</Radio>
+        <Radio value="CRON" :disabled="!!periodicUnavailable">Cron表单式</Radio>
       </RadioGroup>
       <template v-if="config.executionMethod === 'CRON'">
         <label class="fws-required fws-cron-label">调度周期</label>
         <CronTab
-          :model-value="config.cron || '0 0 0 * * ?'"
+          :model-value="config.cron || ''"
           class="fws-cron-input"
           modal-class="fws-cron-modal"
           :modal-width="912"
@@ -168,7 +202,10 @@ const resourceFields = [
     <p class="fws-section-description">
       用于控制任务在执行异常或数据异常发生时的处理方式。
     </p>
-    <div class="fws-policy-row">
+    <p v-if="native" class="fws-section-description">
+      出现连接、写入或脏数据错误时停止同步。请在同步实例中核对每张表的执行结果。
+    </p>
+    <div v-else class="fws-policy-row">
       <div class="fws-policy-label">
         <strong class="fws-required">错误处理策略：</strong>
         <p>创建数据表、数据库连接异常等非数据基本错误。</p>
@@ -200,7 +237,7 @@ const resourceFields = [
         </button>
       </div>
     </div>
-    <div class="fws-policy-row">
+    <div v-if="!native" class="fws-policy-row">
       <div class="fws-policy-label">
         <strong class="fws-required">脏数据处理策略：</strong>
         <p>主键冲突、必填字段为空等情况。</p>
@@ -247,11 +284,11 @@ const resourceFields = [
     </div>
 
     <h2 class="fws-section-title">执行参数配置</h2>
-    <p class="fws-section-description">
+    <p v-if="!native" class="fws-section-description">
       在这里您可以为任务设置执行引擎、失败处理策略以及运行所需的计算资源。
     </p>
     <div class="fws-resource-grid">
-      <div class="fws-field fws-engine-field">
+      <div v-if="!native" class="fws-field fws-engine-field">
         <label class="fws-required">执行引擎</label>
         <div class="fws-engine-options" role="radiogroup" aria-label="执行引擎">
           <button
@@ -285,7 +322,7 @@ const resourceFields = [
         <div>
           <Select
             :value="config.executionStrategy"
-            :options="strategies"
+            :options="availableStrategies"
             placeholder="请选择执行策略"
             @update:value="setStrategy"
           />
@@ -307,15 +344,24 @@ const resourceFields = [
       <div class="fws-field">
         <label>Worker分组</label>
         <div>
-          <Input
+          <Select
+            v-if="dbSwitch && workerOptions?.length"
             :value="config.workerGroup"
-            disabled
-            placeholder="请输入Worker分组"
+            :options="workerOptions"
+            placeholder="请选择Worker分组"
+            @update:value="setWorkerGroup"
           />
-          <p class="fws-field-hint">指定执行任务的计算资源池</p>
+          <Input
+            v-else
+            :value="config.workerGroup"
+            :disabled="!native || dbSwitch"
+            placeholder="请输入Worker分组"
+            @update:value="patch('workerGroup', $event)"
+          />
+          <p class="fws-field-hint">{{ native ? '使用管理员为当前引擎配置的 Worker 分组' : '指定执行任务的计算资源池' }}</p>
         </div>
       </div>
-      <div v-for="field in numericFields" :key="field.key" class="fws-field">
+      <div v-for="field in visibleNumericFields" :key="field.key" class="fws-field">
         <label>{{ field.label }}</label>
         <div>
           <div class="fws-unit-input">
@@ -331,6 +377,7 @@ const resourceFields = [
           <p class="fws-field-hint">{{ field.hint }}</p>
         </div>
       </div>
+      <template v-if="!native">
       <div v-for="field in resourceFields" :key="field.key" class="fws-field">
         <label>{{ field.label }}</label>
         <div>
@@ -350,6 +397,7 @@ const resourceFields = [
           <p class="fws-field-hint">{{ field.hint }}</p>
         </div>
       </div>
+      </template>
     </div>
   </section>
 </template>

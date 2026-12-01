@@ -20,6 +20,9 @@ public class MigrationRequest {
 
     private TargetDataSourceProperties target = new TargetDataSourceProperties();
 
+    /** 已有表模式的发布字段清单，执行时必须重新核对。 */
+    private List<String> expectedPhysicalColumns = List.of();
+
     /** 默认为空：跨产品的 LOSSY 列需要针对确切表范围确认预览结果。 */
     private List<cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.LossyMappingAcknowledgement>
             typeMappingAcknowledgements = List.of();
@@ -32,6 +35,7 @@ public class MigrationRequest {
         result.source = java.util.Objects.requireNonNull(source, "source").stream()
                 .map(SourceDataSourceProperties::copy).toList();
         result.target = java.util.Objects.requireNonNull(target, "target").copy();
+        result.expectedPhysicalColumns = List.copyOf(expectedPhysicalColumns);
         result.typeMappingAcknowledgements = List.copyOf(typeMappingAcknowledgements);
         cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.LossyMappingAcknowledgement
                 .requireUnique(result.typeMappingAcknowledgements);

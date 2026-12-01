@@ -114,6 +114,9 @@ public interface ErrorCodeConstants {
     ErrorCode FULL_SYNC_WIZARD_DS_NOT_CONFIGURED = new ErrorCode(1_500_013_032, "DolphinScheduler DataX 模式未配置完整：{}");
     ErrorCode FULL_SYNC_WIZARD_DS_SUBMIT_FAILED = new ErrorCode(1_500_013_033, "DolphinScheduler DataX 提交失败：{}");
     ErrorCode DATA_ACCESS_EXECUTION_MODE_UNSUPPORTED = new ErrorCode(1_500_013_034, "同步执行配置不支持：{}");
+    ErrorCode FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED = new ErrorCode(1_500_013_035,
+            "无法读取整库同步实例，请核对调度服务及工作流归属");
+    ErrorCode FULL_SYNC_WIZARD_DS_CONTROL_FAILED = new ErrorCode(1_500_013_036, "整库同步运行控制失败：{}");
 
     // ========== 数据同步执行记录 1_500_014_000 ==========
     ErrorCode DATA_ACCESS_TASK_NOT_EXISTS = new ErrorCode(1_500_014_000, "数据同步执行记录不存在");

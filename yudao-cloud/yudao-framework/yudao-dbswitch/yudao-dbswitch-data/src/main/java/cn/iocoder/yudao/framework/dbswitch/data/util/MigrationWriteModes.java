@@ -2,13 +2,17 @@ package cn.iocoder.yudao.framework.dbswitch.data.util;
 
 /**
  * 显式写入模式。null/空保持历史默认（可 truncate、目标存在则覆盖）。
- * 生命周期新路径必须传 CREATE_NEW 或 STRICT_COPY。
+ * 新调用方明确指定新建表或追加到已有表。
  */
 public final class MigrationWriteModes {
 
     public static final String CREATE_NEW = "CREATE_NEW";
 
     public static final String STRICT_COPY = "STRICT_COPY";
+
+    public static final String APPEND_EXISTING = "APPEND_EXISTING";
+
+    public static final String UPSERT_EXISTING = "UPSERT_EXISTING";
 
     /**
      * 初始化 {@code MigrationWriteModes}。
@@ -20,14 +24,19 @@ public final class MigrationWriteModes {
      * 判断当前配置是否由调用方显式指定。
      */
     public static boolean isExplicit(String writeMode) {
-        return CREATE_NEW.equals(writeMode) || STRICT_COPY.equals(writeMode);
+        return failIfTargetExists(writeMode) || requiresExistingTarget(writeMode);
+    }
+
+    /** 要求目标已存在，禁止任何隐式创建行为。 */
+    public static boolean requiresExistingTarget(String writeMode) {
+        return APPEND_EXISTING.equals(writeMode) || UPSERT_EXISTING.equals(writeMode);
     }
 
     /**
      * 返回目标对象已存在时是否拒绝继续的配置。
      */
     public static boolean failIfTargetExists(String writeMode) {
-        return isExplicit(writeMode);
+        return CREATE_NEW.equals(writeMode) || STRICT_COPY.equals(writeMode);
     }
 
     /**
