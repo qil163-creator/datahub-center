@@ -6,6 +6,9 @@ import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.ModelFieldItem;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.materialized.ModelMaterializedPublishReqVO;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.materialized.ModelMaterializedRepublishReqVO;
+import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.materialized.ModelMaterializedPreviewReqVO;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import static cn.iocoder.yudao.module.modeling.enums.ErrorCodeConstants.MODEL_MATERIALIZED_PREVIEW_STALE;
 import cn.iocoder.yudao.module.modeling.dal.dataobject.model.LogicModelDO;
 import cn.iocoder.yudao.module.modeling.dal.dataobject.model.ModelDeploymentAttemptDO;
 import cn.iocoder.yudao.module.modeling.dal.dataobject.model.ModelMaterializedDO;
@@ -52,7 +55,7 @@ class ModelMaterializedDatabaseTest {
                 var fixture = fixture(runtime, info, table, List.of(
                         field("id", "bigint", null, false), field("name", "varchar", 200, true), note));
 
-                fixture.service().publish(request(ModelMaterializedDO.MODE_INCREMENT));
+                fixture.service().publish(confirmed(fixture, ModelMaterializedDO.MODE_INCREMENT));
                 var row = insertedRow(fixture);
                 assertEquals(ModelMaterializedDO.STATUS_SUCCESS, row.getStatus());
                 assertTrue(row.getDdlSql().contains("note"));
@@ -90,6 +93,11 @@ class ModelMaterializedDatabaseTest {
                 var retry = new ModelMaterializedRepublishReqVO();
                 retry.setId(91L);
                 retry.setPublishMode(ModelMaterializedDO.MODE_INCREMENT);
+                var repeated = fixture.service().preview(new ModelMaterializedPreviewReqVO().setId(91L)
+                        .setPublishMode(retry.getPublishMode()));
+                assertTrue(repeated.getDdlStatements().isEmpty());
+                assertEquals(0, repeated.getDiff().getSummary().getModified(), repeated.getDiff().toString());
+                retry.setPlanToken(repeated.getPlanToken());
                 assertEquals(91L, fixture.service().republish(retry));
                 assertEquals(ModelMaterializedDO.STATUS_SUCCESS, row.getStatus());
                 assertTrue(row.getDdlSql().isEmpty());
@@ -119,7 +127,7 @@ class ModelMaterializedDatabaseTest {
                 var fixture = fixture(runtime, info, table,
                         List.of(field("id", "bigint", null, true), field("name", "varchar", 80, false)));
 
-                fixture.service().publish(request(ModelMaterializedDO.MODE_REBUILD));
+                fixture.service().publish(confirmed(fixture, ModelMaterializedDO.MODE_REBUILD));
                 var row = insertedRow(fixture);
                 assertEquals(ModelMaterializedDO.STATUS_SUCCESS, row.getStatus());
                 assertEquals(0L, countRows(connection, target));
@@ -147,7 +155,7 @@ class ModelMaterializedDatabaseTest {
              var connection = DriverManager.getConnection(info.getJdbcUrl(), info.getUsername(), "")) {
             try {
                 var fixture = fixture(runtime, info, table, List.of(field("id", "bigint", null, true)));
-                fixture.service().publish(request(ModelMaterializedDO.MODE_INCREMENT));
+                fixture.service().publish(confirmed(fixture, ModelMaterializedDO.MODE_INCREMENT));
                 assertEquals(ModelMaterializedDO.STATUS_SUCCESS, insertedRow(fixture).getStatus());
                 execute(connection, "INSERT INTO " + target + " VALUES (1)");
                 assertEquals(1L, countRows(connection, target));
@@ -177,7 +185,7 @@ class ModelMaterializedDatabaseTest {
             try {
                 var fixture = fixture(runtime, info, table,
                         List.of(field("id", "bigint", null, true), businessDate, createdAt, status));
-                assertEquals(91L, fixture.service().publish(request(ModelMaterializedDO.MODE_INCREMENT)));
+                assertEquals(91L, fixture.service().publish(confirmed(fixture, ModelMaterializedDO.MODE_INCREMENT)));
                 var row = insertedRow(fixture);
                 assertEquals(ModelMaterializedDO.STATUS_SUCCESS, row.getStatus(), row.getMessage());
                 assertNotNull(row.getDdlSql());
@@ -195,6 +203,11 @@ class ModelMaterializedDatabaseTest {
                 var retry = new ModelMaterializedRepublishReqVO();
                 retry.setId(91L);
                 retry.setPublishMode(ModelMaterializedDO.MODE_INCREMENT);
+                var repeated = fixture.service().preview(new ModelMaterializedPreviewReqVO().setId(91L)
+                        .setPublishMode(retry.getPublishMode()));
+                assertTrue(repeated.getDdlStatements().isEmpty());
+                assertEquals(0, repeated.getDiff().getSummary().getModified(), repeated.getDiff().toString());
+                retry.setPlanToken(repeated.getPlanToken());
                 assertEquals(91L, fixture.service().republish(retry));
                 assertEquals(ModelMaterializedDO.STATUS_SUCCESS, row.getStatus(), row.getMessage());
                 assertTrue(row.getDdlSql().isEmpty());
@@ -281,6 +294,7 @@ class ModelMaterializedDatabaseTest {
         ReflectionTestUtils.setField(service, "tableNameResolver", names);
         ReflectionTestUtils.setField(service, "databaseResolver", databases);
         ReflectionTestUtils.setField(service, "ddlExecutor", ddl);
+        ReflectionTestUtils.setField(service, "impactService", mock(ModelMaterializedImpactService.class));
         return new Fixture(service, materialized, logs);
     }
 
@@ -288,6 +302,66 @@ class ModelMaterializedDatabaseTest {
         var row = ArgumentCaptor.forClass(ModelMaterializedDO.class);
         verify(fixture.materializedMapper()).insert(row.capture());
         return row.getValue();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProductTypeEnum.class, names = {"POSTGRESQL"})
+    void previewReadsTargetWithoutWritingRejectsDriftAndExecutesExactlyConfirmedDdl(ProductTypeEnum product) throws Exception {
+        var info = connectionInfo(product);
+        var table = uniqueTable();
+        var target = info.getSchema() + "." + table;
+        try (var runtime = DbSwitchRuntime.standalone();
+             var connection = DriverManager.getConnection(info.getJdbcUrl(), info.getUsername(), "")) {
+            try {
+                execute(connection, "CREATE TABLE " + target + " (id bigint PRIMARY KEY, old_column text)");
+                execute(connection, "INSERT INTO " + target + " VALUES (1, 'original')");
+                var fixture = fixture(runtime, info, table, List.of(
+                        field("id", "bigint", null, true), field("new_column", "varchar", 60, false)));
+                var mode = ModelMaterializedDO.MODE_INCREMENT;
+                var initial = fixture.service().preview(previewRequest(mode));
+                assertTrue(initial.getDiff().getHeaderChanges().stream().anyMatch(change ->
+                        "comment".equals(change.getKey()) && "Fixture model".equals(change.getAfter())));
+                assertTrue(initial.isHasData());
+                assertTrue(initial.isTableExists());
+                assertEquals(1, initial.getDiff().getSummary().getAdded());
+                assertEquals(1, initial.getDiff().getSummary().getRemoved());
+                verifyNoInteractions(fixture.materializedMapper(), fixture.logMapper());
+                try (var statement = connection.createStatement();
+                     var rows = statement.executeQuery("SELECT old_column FROM " + target)) {
+                    assertTrue(rows.next());
+                    assertEquals("original", rows.getString(1));
+                }
+                execute(connection, "ALTER TABLE " + target + " ADD COLUMN concurrent_column int");
+                var stale = request(mode).setPlanToken(initial.getPlanToken());
+                assertEquals(MODEL_MATERIALIZED_PREVIEW_STALE.getCode(), assertThrows(ServiceException.class,
+                        () -> fixture.service().publish(stale)).getCode());
+                verifyNoInteractions(fixture.materializedMapper(), fixture.logMapper());
+                var fresh = fixture.service().preview(previewRequest(mode));
+                assertNotEquals(initial.getPlanToken(), fresh.getPlanToken());
+                assertEquals(2, fresh.getDiff().getSummary().getRemoved());
+                fixture.service().publish(request(mode).setPlanToken(fresh.getPlanToken()));
+                var row = insertedRow(fixture);
+                assertEquals(ModelMaterializedDO.STATUS_SUCCESS, row.getStatus());
+                assertEquals(String.join(";\n", fresh.getDdlStatements()), row.getDdlSql());
+                assertEquals(1, countRows(connection, target));
+                execute(connection, "COMMENT ON TABLE " + target + " IS 'Changed in database'");
+                var commentOnly = fixture.service().preview(previewRequest(mode));
+                assertEquals(0, commentOnly.getDiff().getSummary().getModified());
+                assertEquals(1, commentOnly.getDiff().getSummary().getHeaderChanged());
+                assertEquals("Changed in database", commentOnly.getDiff().getHeaderChanges().getFirst().getBefore());
+                assertTrue(commentOnly.getDdlStatements().getFirst().startsWith("COMMENT ON TABLE"));
+            } finally {
+                execute(connection, "DROP TABLE IF EXISTS " + target);
+            }
+        }
+    }
+
+    private ModelMaterializedPreviewReqVO previewRequest(String mode) {
+        return new ModelMaterializedPreviewReqVO().setModelId(1L).setDatasourceId(3L).setPublishMode(mode);
+    }
+
+    private ModelMaterializedPublishReqVO confirmed(Fixture fixture, String mode) {
+        return request(mode).setPlanToken(fixture.service().preview(previewRequest(mode)).getPlanToken());
     }
 
     private ModelMaterializedPublishReqVO request(String mode) {

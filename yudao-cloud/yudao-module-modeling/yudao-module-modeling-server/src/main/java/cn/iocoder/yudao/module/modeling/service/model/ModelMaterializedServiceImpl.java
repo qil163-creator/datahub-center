@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.modeling.service.model;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageParam;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
@@ -51,6 +52,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.invalidParamException;
 import static cn.iocoder.yudao.module.modeling.enums.ErrorCodeConstants.*;
 
 /**
@@ -111,6 +113,9 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
 
     @Resource
     private ModelingDatabaseResolver databaseResolver;
+
+    @Resource
+    private ModelMaterializedImpactService impactService;
 
     /**
      * 物化发布分页。
@@ -304,6 +309,41 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
         return new PageResult<>(result, page.getTotal());
     }
 
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public ModelMaterializedPreviewRespVO preview(ModelMaterializedPreviewReqVO reqVO) {
+        Long modelId = reqVO.getModelId();
+        Long datasourceId = reqVO.getDatasourceId();
+        if (reqVO.getId() != null) {
+            if (modelId != null || datasourceId != null) {
+                throw invalidParamException("再次发布仅传物化编号和发布模式");
+            }
+            var row = requireRepublishable(reqVO.getId());
+            modelId = row.getModelId();
+            datasourceId = row.getDatasourceId();
+        } else if (modelId == null || datasourceId == null) {
+            throw invalidParamException("首次预检须指定逻辑模型和目标数据源");
+        }
+        var plan = prepare(modelId, datasourceId, normalizeMode(reqVO.getPublishMode()));
+        var preview = new ModelMaterializedPreviewRespVO().setModelId(modelId).setDatasourceId(datasourceId)
+                .setDatasourceName(plan.conn().getName()).setDatasourceType(plan.conn().getProductType().name())
+                .setSchemaName(plan.conn().getSchema()).setTableName(plan.tableName())
+                .setTableExists(plan.before().tableExists()).setHasData(plan.before().hasData())
+                .setPublishMode(plan.mode()).setBlockedReason(plan.blockedReason()).setDdlStatements(plan.ddl());
+        try {
+            var physical = ddlExecutor.previewPhysicalFields(plan.conn(), plan.tableName(), plan.comment(), plan.fields());
+            preview.setDiff(ModelFieldDiff.comparePhysicalFields(plan.before(), physical, plan.comment()));
+        } catch (ModelDdlExecutor.UnsupportedStructureException rejected) {
+            preview.setBlockedReason(rejected.getMessage());
+            preview.setDdlStatements(List.of());
+        }
+        if (preview.getBlockedReason() == null) {
+            preview.setPlanToken(plan.token());
+        }
+        preview.setImpact(impactService.inspect(datasourceId, plan.conn().getSchema(), plan.tableName()));
+        return preview;
+    }
+
     /**
      * 首次发布模型。
      *
@@ -314,7 +354,8 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Long publish(ModelMaterializedPublishReqVO reqVO) {
         String mode = normalizeMode(reqVO.getPublishMode());
-        return deploy(reqVO.getModelId(), reqVO.getDatasourceId(), mode, reqVO.getDescription(), reqVO.getRemark());
+        return deploy(reqVO.getModelId(), reqVO.getDatasourceId(), mode, reqVO.getDescription(), reqVO.getRemark(),
+                reqVO.getPlanToken());
     }
 
     /**
@@ -327,76 +368,107 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Long republish(ModelMaterializedRepublishReqVO reqVO) {
         String mode = normalizeMode(reqVO.getPublishMode());
-        ModelMaterializedDO row = requireMaterialized(reqVO.getId());
+        ModelMaterializedDO row = requireRepublishable(reqVO.getId());
+        return deploy(row.getModelId(), row.getDatasourceId(), mode, reqVO.getDescription(), reqVO.getRemark(),
+                reqVO.getPlanToken());
+    }
+
+    private ModelMaterializedDO requireRepublishable(Long id) {
+        var row = requireMaterialized(id);
         if (ModelMaterializedDO.STATUS_UNKNOWN.equals(row.getStatus()) || ModelMaterializedDO.STATUS_RUNNING.equals(
                 row.getStatus())) {
             throw exception(MODEL_MATERIALIZED_OUTCOME_UNKNOWN);
         }
-        return deploy(row.getModelId(), row.getDatasourceId(), mode, reqVO.getDescription(), reqVO.getRemark());
+        return row;
     }
 
-    /**
-     * 根据已发布模型快照生成目标 DDL，先保存部署意图再执行外部变更及结果核验。
-     *
-     * @param modelId 模型编号
-     * @param datasourceId 数据源编号
-     * @param mode 处理模式
-     * @param description 描述
-     * @param remark 备注
-     * @return 记录编号
-     */
-    private Long deploy(Long modelId, Long datasourceId, String mode, String description, String remark) {
+    /** 预检与发布共用相同的只读准备阶段。 */
+    private DeploymentPlan prepare(Long modelId, Long datasourceId, String mode) {
         LogicModelDO current = requireLogicModel(modelId);
         if (!Integer.valueOf(1).equals(current.getEnabled()) || !LogicModelDO.STATUS_PUBLISHED.equals(
                 current.getStatus())) {
             throw exception(MODEL_MATERIALIZED_MODEL_UNPUBLISHED);
         }
-        // 只冻结本次部署所需的任务输入，不建立模型历史版本。
-        LogicModelDO frozen = current;
-        hierarchyResolver.validateHierarchyOnPublish(frozen.getLayerId(), frozen.getSubjectDomainId(),
-                frozen.getDataDomainId(),
-                frozen.getTableType(), frozen.getBizCategoryId());
+        hierarchyResolver.validateHierarchyOnPublish(current.getLayerId(), current.getSubjectDomainId(),
+                current.getDataDomainId(),
+                current.getTableType(), current.getBizCategoryId());
         List<ModelFieldItem> fields = columnService.listByModelId(modelId);
         if (CollUtil.isEmpty(fields)) {
             throw exception(LOGIC_MODEL_FIELDS_EMPTY);
         }
-        typeConfigValidator.validateOnPublish(frozen.getTableType(), typeConfigValidator.parse(current.getTypeConfig()),
+        typeConfigValidator.validateOnPublish(current.getTableType(), typeConfigValidator.parse(current.getTypeConfig()),
                 fields);
         var conn = databaseResolver.resolve(datasourceId);
         requireSupported(conn);
         if (StrUtil.isBlank(conn.getConfigurationRevision())) {
             throw exception(MODEL_PUBLISH_CONTENT_CHANGED);
         }
-        String tableName = tableNameResolver.buildFullTableName(hierarchyResolver.findLayer(frozen.getLayerId()),
-                frozen.getCode());
+        String tableName = tableNameResolver.buildFullTableName(hierarchyResolver.findLayer(current.getLayerId()),
+                current.getCode());
         var before = ddlExecutor.observeTable(conn, datasourceId, tableName);
-        String comment = StrUtil.blankToDefault(frozen.getName(), tableName);
-        List<String> ddl;
-        if (ModelMaterializedDO.MODE_REBUILD.equals(mode)) {
-            if (conn.getProductType() == ProductTypeEnum.DORIS && before.tableExists()) {
-                throw exception(MODEL_MATERIALIZED_MODE_INVALID,
-                        "Doris 已有表不支持直接删除重建，请使用增量发布；键、分区或分桶调整须另行迁移");
-            }
-            var create = ddlExecutor.buildCreateTableDdl(tableName, comment, fields, conn, null);
-            ddl = conn.getProductType() == ProductTypeEnum.POSTGRESQL
-                    ? PostgresSchemaChanges.rebuildPlan(conn.getSchema(), tableName, create, before.tableExists()).steps()
-                    .stream().map(SqlScriptPlan.Step::sql).toList() : create;
-        } else if (before.tableExists()) {
-            ddl = ddlExecutor.buildSynchronizeTableDdl(tableName, comment, conn, fields);
+        String comment = StrUtil.blankToDefault(current.getName(), tableName);
+        String blockedReason = null;
+        List<String> ddl = List.of();
+        if (ModelMaterializedDO.MODE_REBUILD.equals(mode) && conn.getProductType() == ProductTypeEnum.DORIS
+                && before.tableExists()) {
+            blockedReason = "Doris 已有表不支持直接删除重建，请使用增量发布；键、分区或分桶调整须另行迁移";
         } else {
-            ddl = ddlExecutor.buildCreateTableDdl(tableName, comment, fields, conn, null);
-            if (CollUtil.isEmpty(ddl)) {
-                throw exception(LOGIC_MODEL_FIELDS_EMPTY);
+            try {
+                if (ModelMaterializedDO.MODE_INCREMENT.equals(mode) && before.tableExists()) {
+                    ddl = ddlExecutor.buildSynchronizeTableDdl(tableName, comment, conn, fields);
+                } else {
+                    ddl = ddlExecutor.buildCreateTableDdl(tableName, comment, fields, conn, null);
+                    if (ddl.isEmpty()) {
+                        throw exception(LOGIC_MODEL_FIELDS_EMPTY);
+                    }
+                    if (ModelMaterializedDO.MODE_REBUILD.equals(mode) && conn.getProductType() == ProductTypeEnum.POSTGRESQL) {
+                        ddl = PostgresSchemaChanges.rebuildPlan(conn.getSchema(), tableName, ddl, before.tableExists())
+                                .steps().stream().map(SqlScriptPlan.Step::sql).toList();
+                    }
+                }
+                if (!ddl.isEmpty()) {
+                    ddlExecutor.validateDdl(conn, tableName, ddl);
+                }
+            } catch (ModelDdlExecutor.UnsupportedStructureException rejected) {
+                blockedReason = rejected.getMessage();
+                ddl = List.of();
             }
         }
-        if (!ddl.isEmpty()) {
-            ddlExecutor.validateDdl(conn, tableName, ddl);
+        return new DeploymentPlan(current, fields, conn, ddlExecutor.physicalTargetKey(conn, tableName), datasourceId,
+                tableName, comment, mode, before, ddl, blockedReason);
+    }
+
+    private record DeploymentPlan(LogicModelDO model, List<ModelFieldItem> fields, ModelingDatabaseResolver.ConnectionInfo conn,
+                                  String targetKey, Long datasourceId, String tableName, String comment, String mode,
+                                  ModelDdlExecutor.TableObservation before, List<String> ddl, String blockedReason) {
+        String token() {
+            // 观测时间随请求变化，校验输入仅绑定稳定的物理身份、结构、设计与操作。
+            return DigestUtil.sha256Hex(JsonUtils.toJsonString(java.util.Arrays.asList(
+                    ModelDeploymentAttemptStore.taskModelInput(model), fields, datasourceId, conn.getConfigurationRevision(),
+                    targetKey, conn.getProductType(), conn.getSchema(), tableName, mode, before.nativePrecondition(),
+                    before.tableExists(), before.hasData(), before.observedSchemaHash(), before.tableComment(), ddl)));
         }
+    }
+
+    private Long deploy(Long modelId, Long datasourceId, String mode, String description, String remark, String token) {
+        var plan = prepare(modelId, datasourceId, mode);
+        if (plan.blockedReason() != null) {
+            throw exception(MODEL_MATERIALIZED_MODE_INVALID, plan.blockedReason());
+        }
+        if (!plan.token().equals(token)) {
+            throw exception(MODEL_MATERIALIZED_PREVIEW_STALE);
+        }
+        var current = plan.model();
+        var fields = plan.fields();
+        var before = plan.before();
+        var conn = plan.conn();
+        var tableName = plan.tableName();
+        var ddl = plan.ddl();
         var attempt = new ModelDeploymentAttemptDO();
         attempt.setModelId(modelId);
         attempt.setDesignRevision(current.getRevision());
         attempt.setDatasourceId(datasourceId);
-        attempt.setTargetKey(ddlExecutor.physicalTargetKey(conn, tableName));
+        attempt.setTargetKey(plan.targetKey());
         attempt.setSchemaName(conn.getSchema());
         attempt.setTableName(tableName);
         attempt.setConfigurationRevision(conn.getConfigurationRevision());
@@ -408,12 +480,12 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
         var desired = ModelMaterializedDO.builder().modelId(modelId).datasourceId(datasourceId)
                 .datasourceType(conn.getProductType().name()).datasourceName(conn.getName())
                 .schemaName(conn.getSchema()).tableName(tableName)
-                .modelName(frozen.getCode()).modelAlias(frozen.getName()).publishMode(mode).ddlSql(attempt.getDdlSql())
+                .modelName(current.getCode()).modelAlias(current.getName()).publishMode(mode).ddlSql(attempt.getDdlSql())
                 .designRevision(current.getRevision()).fieldsJson(attempt.getFieldsJson())
                 .description(description).remark(remark).build();
         // 先以短平台事务保存部署意图并占用目标，再执行外部 DDL，使进程中断后仍有可对账的依据。
         attempt = attemptStore.reserve(desired, attempt);
-        executeAndFinish(attempt, frozen, fields, conn, ddl, before);
+        executeAndFinish(attempt, current, fields, conn, ddl, before);
         return desired.getId();
     }
 

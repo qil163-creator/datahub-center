@@ -1051,7 +1051,6 @@ public class DataAssetServiceImpl implements DataAssetService {
             if (asset.getExternalCode() != null && (asset.getExternalCode().startsWith("qdata:market:")
                     || asset.getExternalCode().startsWith("qdata:asset:"))) {
                 importSnapshots.fillDisplay(asset);
-                asset.setMapDisplayScore("93.33");
             }
             if (asset.getShareAttribute() == null) {
                 asset.setShareAttribute(asset.getShareAttr());

@@ -30,7 +30,11 @@ public final class DorisSchemaSynchronization {
     public static SchemaSynchronization.Plan create(AbstractDatabase database, String schema, String table,
             String comment, List<ColumnDescription> columns, Map<String, String> properties) {
         try {
-            return planned(table, List.of(desired(database, schema, table, comment, columns, properties).ddl(schema, table)));
+            var definition = desired(database, schema, table, comment, columns, properties);
+            var physicalColumns = definition.columns().stream().map(column -> new SchemaSynchronization.DesiredColumn(
+                    column.name(), column.type(), column.nullable(), column.defaultSql(), column.comment())).toList();
+            return new SchemaSynchronization.Plan(ProductTypeEnum.DORIS, List.of(definition.ddl(schema, table)),
+                    List.of(), physicalColumns);
         } catch (IllegalArgumentException | UnsupportedOperationException unsupported) {
             return rejected(table, "DORIS_CREATE_DEFINITION_UNSUPPORTED");
         }
@@ -84,7 +88,8 @@ public final class DorisSchemaSynchronization {
             return description;
         }).toList();
         return new TableSchemaMetadata(columns, primary, source, MetadataValue.value(true),
-                MetadataValue.value(List.of("DORIS_NATIVE_LAYOUT:" + SqlScriptPlan.digest(table.ddl("_schema", "_table")))));
+                MetadataValue.value(List.of("DORIS_NATIVE_LAYOUT:" + SqlScriptPlan.digest(table.ddl("_schema", "_table")))),
+                table.comment());
     }
 
     /** 目录与逻辑列分别标准化后比较；键与依赖变化必须使用另行审核的重建计划。 */

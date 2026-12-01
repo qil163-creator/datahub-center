@@ -18,6 +18,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import Workspace from './index.vue';
 
+function initialUser(): { userInfo: null | { userId: string } } {
+  return { userInfo: { userId: '1' } };
+}
+
 const mock = vi.hoisted(() => ({
   access: {
     accessToken: 'session',
@@ -25,7 +29,7 @@ const mock = vi.hoisted(() => ({
     refreshToken: undefined as string | undefined,
     accessCodes: ['asset:data-asset:query', 'asset:data-asset:create'],
   },
-  user: { userInfo: { userId: '1' } as null | { userId: string } },
+  user: initialUser(),
   page: vi.fn(),
   facets: vi.fn(),
   categories: vi.fn(),
@@ -81,7 +85,7 @@ vi.mock('@vben/access', () => ({
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mock.push }) }));
 vi.mock('@vben/icons', () => ({ IconifyIcon: { render: () => null } }));
 vi.mock('@vben/utils', () => ({
-  formatDateTime: (value: unknown) => String(value ?? ''),
+  formatDateTime: (value?: number | string) => String(value ?? ''),
 }));
 vi.mock('#/api/asset/dataasset', () => ({
   getDataAssetPage: mock.page,
@@ -283,7 +287,7 @@ beforeEach(() => {
     refreshToken: undefined as string | undefined,
     accessCodes: ['asset:data-asset:query', 'asset:data-asset:create'],
   });
-  mock.user = reactive({ userInfo: { userId: '1' } });
+  mock.user = reactive(initialUser());
   mock.context.mockResolvedValue({
     dataDomains: [],
     subjectDomains: [],
@@ -318,6 +322,20 @@ afterEach(() => {
 });
 
 describe('asset map workspace', () => {
+  it('地图展示资产记录的健康分，保留零分且忽略旧服务的固定展示分', async () => {
+    mock.page.mockResolvedValue({
+      list: [
+        { ...row('有健康分'), externalCode: 'qdata:asset:1', mapDisplayScore: '93.33', healthScore: 82.5 },
+        { ...row('零分资产'), id: '2', healthScore: 0 },
+        { ...row('无健康分'), id: '3', externalCode: 'qdata:market:3', mapDisplayScore: '93.33' },
+      ],
+      total: 3,
+    });
+    mount();
+    await flush();
+    const scores = [...host.querySelectorAll('.asset-card__metrics [title="资产健康分"]')];
+    expect(scores.map((score) => score.textContent?.trim())).toEqual(['82.5分', '0分', '待评估']);
+  });
   it('空结果仍显示分页并支持更改每页数量', async () => {
     mock.page.mockResolvedValue({ list: [], total: 0 });
     mount();

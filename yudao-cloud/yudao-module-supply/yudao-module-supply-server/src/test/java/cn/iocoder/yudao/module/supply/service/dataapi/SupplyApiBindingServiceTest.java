@@ -29,6 +29,36 @@ class SupplyApiBindingServiceTest {
     }
 
     @Test
+    void publishedReferencesRequireTheSameResolvedPhysicalTable() {
+        var rows = mock(cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper.class);
+        ReflectionTestUtils.setField(service, "apiMapper", rows);
+        var simple = new cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.PublishedTableReference();
+        simple.setId(11L);
+        simple.setTableReference("orders");
+        var qualified = new cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.PublishedTableReference();
+        qualified.setId(12L);
+        qualified.setTableReference("ods.orders");
+        when(rows.selectPublishedTableReferences(3L, "ods", "orders", 201))
+                .thenReturn(List.of(simple, qualified));
+        var otherSchema = new cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryTableRespDTO();
+        otherSchema.setSchemaName("public");
+        otherSchema.setTableName("orders");
+        var actual = new cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryTableRespDTO();
+        actual.setSchemaName("ods");
+        actual.setTableName("orders");
+        when(metadata.resolveQueryTable(3L, "orders")).thenReturn(success(otherSchema));
+        when(metadata.resolveQueryTable(3L, "ods.orders")).thenReturn(success(actual));
+
+        var result = service.findTableReferences(3L, "ods", "orders");
+        assertThat(result.getApis()).extracting(api -> api.getId()).containsExactly(12L);
+        assertThat(result.isUnresolved()).isFalse();
+        when(metadata.resolveQueryTable(3L, "orders")).thenThrow(new IllegalStateException());
+        result = service.findTableReferences(3L, "ods", "orders");
+        assertThat(result.isUnresolved()).isTrue();
+        assertThat(result.getApis()).extracting(api -> api.getId()).containsExactly(12L);
+    }
+
+    @Test
     void preservesRealSchemaPhysicalCaseAndPublishedOutputAlias() {
         var result = service.resolve(api("[{\"name\":\"ID\",\"outputName\":\"citizenId\"}]"));
         assertThat(result.getSchemaName()).isEqualTo("Government");

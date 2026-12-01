@@ -1216,13 +1216,11 @@ function syncFilterValues() {
                         :src="mapSvg('column-count')"
                         alt=""
                         aria-hidden="true"
-                      />{{ asset.fieldCount ?? '-' }}列</span><i></i><span><img
+                      />{{ asset.fieldCount ?? '-' }}列</span><i></i><span title="资产健康分"><img
                         :src="mapSvg('map-score')"
                         alt=""
                         aria-hidden="true"
-                      />{{
-                        asset.mapDisplayScore ?? asset.healthScore ?? '-'
-                      }}分</span>
+                      />{{ asset.healthScore == null ? '待评估' : `${asset.healthScore}分` }}</span>
                   </div>
                 </header>
                 <div class="asset-card__facts">

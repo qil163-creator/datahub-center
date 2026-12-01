@@ -5,6 +5,7 @@ import cn.iocoder.yudao.framework.common.pojo.PageParam;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiCandidateRespDTO;
+import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyTableReferencesRespDTO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
 import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -103,6 +104,13 @@ public class SupplyDataApiApiImpl implements SupplyDataApiApi {
         return success(convertList(dataApiService.listOnlineTableQueryApis(databaseId), bindingService::describe));
     }
 
+
+    @Override
+    @org.springframework.security.access.prepost.PreAuthorize("@ss.hasPermission('supply:data-api:query')")
+    public CommonResult<SupplyTableReferencesRespDTO> getPublishedTableReferences(Long databaseId,
+            String schemaName, String tableName) {
+        return success(bindingService.findTableReferences(databaseId, schemaName, tableName));
+    }
 
     @Resource
     private ApiLogMapper apiLogMapper;

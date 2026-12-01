@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.governance.service.lineage;
 
+import cn.iocoder.yudao.module.governance.api.lineage.dto.TableLineageReferencesRespDTO;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
@@ -114,6 +115,60 @@ public class LineageQueryServiceImpl implements LineageQueryService {
                 candidates.stream().map(LineageNodeRespVO::getId).toList()));
         return candidates.stream().filter(node -> withEdges.contains(node.getId())).findFirst()
                 .orElse(candidates.get(0));
+    }
+
+    @Override
+    public TableLineageReferencesRespDTO getTableReferences(Long datasourceId, String schemaName, String tableName) {
+        TableLineageReferencesRespDTO result = new TableLineageReferencesRespDTO();
+        String key = LineageNodeKeys.tableKey(datasourceId, schemaName, tableName);
+        Set<Long> rootIds = new LinkedHashSet<>();
+        // 缺省命名空间的血缘只在元数据能唯一证明归属时纳入。
+        TableKey tableKey = new TableKey(datasourceId, schemaName, tableName);
+        TableMatch match = tableKeyResolver.resolve(List.of(tableKey)).get(tableKey);
+        if (match != null && tableName.equals(match.tableName())
+                && (Objects.equals(schemaName, match.schemaName()) || Objects.equals(schemaName, match.dbName()))) {
+            verifiedCandidates(List.of(match)).forEach(node -> rootIds.add(node.getId()));
+        }
+        // 血缘键会折叠大小写，不能把另一张仅名字大小写不同的表认成目标。
+        nodeMapper.selectListByNodeKeys(List.of(key)).stream()
+                .filter(node -> Objects.equals(tableName, node.getTableName())
+                        && Objects.equals(StrUtil.blankToDefault(schemaName, ""), StrUtil.blankToDefault(node.getSchemaName(), "")))
+                .forEach(node -> rootIds.add(node.getId()));
+        result.setLocated(!rootIds.isEmpty());
+        Map<Long, TableLineageReferencesRespDTO.Table> tables = new LinkedHashMap<>();
+        Set<TableLineageReferencesRespDTO.Task> tasks = new LinkedHashSet<>();
+        for (Long rootId : rootIds) {
+            LineageGraphReqVO request = new LineageGraphReqVO();
+            request.setNodeId(rootId);
+            request.setDepth(1);
+            LineageGraphRespVO graph = getGraph(request);
+            result.setTruncated(result.isTruncated() || Boolean.TRUE.equals(graph.getTruncated()));
+            Set<Long> downstream = new HashSet<>();
+            for (var edge : graph.getEdges()) {
+                boolean reads = rootId.equals(edge.getUpstreamNodeId());
+                if (!reads && !rootId.equals(edge.getDownstreamNodeId())) {
+                    continue;
+                }
+                if (reads) {
+                    downstream.add(edge.getDownstreamNodeId());
+                }
+                for (var source : edge.getSources()) {
+                    tasks.add(new TableLineageReferencesRespDTO.Task(source.getSourceId(), source.getSourceType(),
+                            source.getSourceName()));
+                }
+            }
+            for (var node : graph.getNodes()) {
+                if (downstream.contains(node.getId()) && !rootIds.contains(node.getId())
+                        && LineageNodeTypeEnum.TABLE.name().equals(node.getNodeType())) {
+                    tables.putIfAbsent(node.getId(), new TableLineageReferencesRespDTO.Table(node.getId(),
+                            node.getDatasourceId(), node.getSchemaName(), node.getTableName()));
+                }
+            }
+        }
+        result.setTruncated(result.isTruncated() || tables.size() > MAX_IMPACT_ITEMS || tasks.size() > MAX_IMPACT_ITEMS);
+        result.setTables(tables.values().stream().limit(MAX_IMPACT_ITEMS).toList());
+        result.setTasks(tasks.stream().limit(MAX_IMPACT_ITEMS).toList());
+        return result;
     }
 
     // ========== 表级血缘图 ==========

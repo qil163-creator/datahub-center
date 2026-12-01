@@ -162,6 +162,8 @@ public interface ErrorCodeConstants {
             "部署结果尚未确认，请先执行对账；禁止直接重建或覆盖");
     ErrorCode MODEL_MATERIALIZED_PRODUCT_UNSUPPORTED = new ErrorCode(1_500_044_006,
             "当前数据库产品未接入受控模型部署，目前支持 PostgreSQL 和 Doris 普通表");
+    ErrorCode MODEL_MATERIALIZED_PREVIEW_STALE = new ErrorCode(1_500_044_007,
+            "缺少有效的预检确认，或模型、目标结构、发布计划已变化，请重新预检");
 
     // ========== 统一模型设计与部署 1_500_046_000 ==========
     ErrorCode MODEL_DESIGN_REVISION_CONFLICT = new ErrorCode(1_500_046_023, "模型设计已变化，请重新加载后保存");

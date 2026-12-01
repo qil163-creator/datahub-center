@@ -40,7 +40,12 @@ public final class SchemaSynchronization {
 
     }
 
-    public record Plan(ProductTypeEnum product, List<String> statements, List<Diagnostic> diagnostics) {
+    public record Plan(ProductTypeEnum product, List<String> statements, List<Diagnostic> diagnostics,
+                       List<DesiredColumn> desiredColumns) {
+
+        public Plan(ProductTypeEnum product, List<String> statements, List<Diagnostic> diagnostics) {
+            this(product, statements, diagnostics, List.of());
+        }
 
         /**
          * 校验构造参数并初始化 {@code Plan}。
@@ -48,6 +53,7 @@ public final class SchemaSynchronization {
         public Plan {
             statements = List.copyOf(statements);
             diagnostics = List.copyOf(diagnostics);
+            desiredColumns = List.copyOf(desiredColumns);
             if (!diagnostics.isEmpty() && !statements.isEmpty()) {
                 throw new IllegalArgumentException("A rejected synchronization cannot expose partial SQL");
             }
@@ -176,7 +182,8 @@ public final class SchemaSynchronization {
                         : "ALTER TABLE " + relation + " COMMENT = " + GenerateSqlUtils.quoteMysqlComment(tableComment,
                         2048));
             }
-            return validatedPlan(product, table, statements);
+            var plan = validatedPlan(product, table, statements);
+            return plan.ready() ? new Plan(product, statements, List.of(), List.copyOf(desired.values())) : plan;
         } catch (IllegalArgumentException | UnsupportedOperationException unsupported) {
             return rejected(product, "UNSUPPORTED_OR_INVALID_CREATE_DEFINITION", table);
         }
@@ -365,7 +372,8 @@ public final class SchemaSynchronization {
         return new Plan(product, statements, List.of());
     }
 
-    private record DesiredColumn(String name, String type, boolean nullable, String defaultExpression, String comment) {
+    /** 经目标方言映射的物理列，与建表语句使用同一份定义。 */
+    public record DesiredColumn(String name, String type, boolean nullable, String defaultExpression, String comment) {
 
     }
 
@@ -509,7 +517,7 @@ public final class SchemaSynchronization {
     /**
      * 将当前类型名称及属性整理为规范表示。
      */
-    private static String canonicalType(ProductTypeEnum product, String type) {
+    public static String canonicalType(ProductTypeEnum product, String type) {
         String value = type.toLowerCase(Locale.ROOT).trim().replaceAll("\\s+", " ").replaceAll("\\s*([(),])\\s*", "$1");
         if (product == ProductTypeEnum.POSTGRESQL) {
             value = value.replace("varchar", "character varying")
@@ -524,7 +532,7 @@ public final class SchemaSynchronization {
     /**
      * 根据当前输入构建并返回 {@code java.math.BigDecimal}。
      */
-    private static String canonicalDefault(ProductTypeEnum product, String expression, String type) {
+    public static String canonicalDefault(ProductTypeEnum product, String expression, String type) {
         if (expression == null) {
             return "";
         }

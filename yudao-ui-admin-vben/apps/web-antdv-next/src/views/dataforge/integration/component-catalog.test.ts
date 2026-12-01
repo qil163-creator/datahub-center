@@ -3,9 +3,9 @@ import { reactive } from 'vue';
 import { describe, expect, it } from 'vitest';
 
 import {
+  componentCanConfigure,
   componentCapability,
   componentOf,
-  componentSupportsEngine,
   integrationComponents,
   newIntegrationNodeDefaults,
   nodeComponent,
@@ -34,7 +34,7 @@ describe('集成流程快照', () => {
     };
     const allowed = integrationComponents
       .filter((component) =>
-        componentSupportsEngine(component, 'FLINK', 'OFFLINE', capabilities),
+        componentCanConfigure(component, 'FLINK', 'OFFLINE', capabilities),
       )
       .map((component) => component.code);
     expect(allowed).toEqual([
@@ -52,7 +52,7 @@ describe('集成流程快照', () => {
       'insert-db',
     ]);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('rest-api')!,
         'FLINK',
         'OFFLINE',
@@ -60,7 +60,7 @@ describe('集成流程快照', () => {
       ),
     ).toBe(false);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('write-kafka')!,
         'FLINK',
         'OFFLINE',
@@ -80,11 +80,11 @@ describe('集成流程快照', () => {
     };
     expect(
       integrationComponents.filter((component) =>
-        componentSupportsEngine(component, 'FLINK', 'REALTIME', capabilities),
+        componentCanConfigure(component, 'FLINK', 'REALTIME', capabilities),
       ),
     ).toHaveLength(12);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('read-rabbitmq')!,
         'FLINK',
         'REALTIME',
@@ -92,7 +92,7 @@ describe('集成流程快照', () => {
       ),
     ).toBe(false);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('custom-token')!,
         'FLINK',
         'REALTIME',
@@ -100,7 +100,7 @@ describe('集成流程快照', () => {
       ),
     ).toBe(true);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('read-db')!,
         'SPARK',
         'REALTIME',
@@ -121,7 +121,7 @@ describe('集成流程快照', () => {
     expect(
       integrationComponents
         .filter((component) =>
-          componentSupportsEngine(component, 'DATAX', 'OFFLINE', capabilities),
+          componentCanConfigure(component, 'DATAX', 'OFFLINE', capabilities),
         )
         .map((component) => component.code),
     ).toEqual(['read-db', 'dedup-records', 'insert-db']);
@@ -130,7 +130,7 @@ describe('集成流程快照', () => {
     expect(integrationComponents).toHaveLength(49);
     expect(
       integrationComponents.filter((component) =>
-        componentSupportsEngine(component, 'SPARK', 'OFFLINE'),
+        componentCanConfigure(component, 'SPARK', 'OFFLINE'),
       ),
     ).toHaveLength(0);
     expect(componentOf('row-to-column')?.defaults?.mode).toBe('COL2ROW');
@@ -159,7 +159,7 @@ describe('集成流程快照', () => {
       ],
     };
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('field-split')!,
         'FLINK',
         'REALTIME',
@@ -175,7 +175,7 @@ describe('集成流程快照', () => {
       ),
     ).toEqual(capabilities.components[1]);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('read-kafka')!,
         'FLINK',
         'REALTIME',
@@ -183,7 +183,7 @@ describe('集成流程快照', () => {
       ),
     ).toBe(false);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('read-excel')!,
         'FLINK',
         'REALTIME',
@@ -191,7 +191,7 @@ describe('集成流程快照', () => {
       ),
     ).toBe(false);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('field-split')!,
         'SPARK',
         'REALTIME',
@@ -199,7 +199,7 @@ describe('集成流程快照', () => {
       ),
     ).toBe(false);
     expect(
-      componentSupportsEngine(
+      componentCanConfigure(
         componentOf('field-split')!,
         'FLINK',
         'OFFLINE',
@@ -215,14 +215,14 @@ describe('集成流程快照', () => {
       reason: '',
     };
     expect(
-      componentSupportsEngine(component, 'SPARK', 'OFFLINE', {
+      componentCanConfigure(component, 'SPARK', 'OFFLINE', {
         engine: 'SPARK',
         mode: 'OFFLINE',
         components: [capability, capability],
       }),
     ).toBe(false);
     expect(
-      componentSupportsEngine(component, 'SPARK', 'OFFLINE', {
+      componentCanConfigure(component, 'SPARK', 'OFFLINE', {
         engine: 'SPARK',
         mode: 'OFFLINE',
         components: [{ ...capability, status: 'UNKNOWN' as 'SUPPORTED' }],
@@ -337,7 +337,7 @@ describe('集成流程快照', () => {
         ],
       };
       expect(
-        componentSupportsEngine(
+        componentCanConfigure(
           componentOf('read-db')!,
           engine,
           'REALTIME',

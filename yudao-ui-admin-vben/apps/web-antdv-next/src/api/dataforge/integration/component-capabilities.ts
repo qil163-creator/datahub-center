@@ -2,7 +2,11 @@ import type { IntegrationApi } from './index';
 
 import { requestClient } from '#/api/request';
 
-export type IntegrationComponentStatus = 'PARTIAL' | 'SUPPORTED' | 'UNAVAILABLE';
+export type IntegrationComponentStatus =
+  | 'PARSE_ONLY'
+  | 'PARTIAL'
+  | 'SUPPORTED'
+  | 'UNAVAILABLE';
 
 export interface IntegrationComponentCapability {
   componentCode: string;

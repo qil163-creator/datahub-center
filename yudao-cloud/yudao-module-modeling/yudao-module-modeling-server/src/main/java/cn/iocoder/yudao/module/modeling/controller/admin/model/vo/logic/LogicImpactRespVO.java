@@ -18,7 +18,7 @@ public class LogicImpactRespVO {
     @Schema(description = "关联的逻辑模型关系")
     private List<RelationImpact> relations;
 
-    @Schema(description = "由本模型生成的物理模型")
+    @Schema(description = "本模型有部署记录的目标，发布结果见各项目状态")
     private List<PhysicalImpact> physicalModels;
 
     @Schema(description = "关联关系影响项")
@@ -52,7 +52,7 @@ public class LogicImpactRespVO {
     @Data
     public static class PhysicalImpact {
 
-        @Schema(description = "物理模型编号", example = "1")
+        @Schema(description = "物化部署记录编号", example = "1")
         private Long id;
 
         @Schema(description = "模型名称", example = "企业信息表")
@@ -64,7 +64,7 @@ public class LogicImpactRespVO {
         @Schema(description = "数据源名称", example = "数仓 PG")
         private String datasourceName;
 
-        @Schema(description = "状态", example = "PUBLISHED")
+        @Schema(description = "最近一次部署状态", example = "SUCCESS")
         private String status;
 
         @Schema(description = "启用状态：0-停用 1-启用", example = "1")

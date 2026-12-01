@@ -1,6 +1,7 @@
 import type { PageParam, PageResult } from '@vben/request';
 
 import type { ModelingModelApi } from '#/api/modeling/model';
+import type { TableModelApi } from '#/api/modeling/tablemodel';
 
 import { requestClient } from '#/api/request';
 
@@ -115,19 +116,57 @@ export namespace ModelMaterializedApi {
     sortOrder?: 'asc' | 'desc';
   }
 
+  export type PublishMode = 'INCREMENT' | 'REBUILD';
+
   export interface PublishReq {
     modelId: number | string;
     datasourceId: number | string;
-    publishMode: string;
+    publishMode: PublishMode;
+    planToken: string;
     description?: string;
     remark?: string;
   }
 
   export interface RepublishReq {
     id: number | string;
-    publishMode: string;
+    publishMode: PublishMode;
+    planToken: string;
     description?: string;
     remark?: string;
+  }
+
+  export type PreviewReq =
+    | Pick<PublishReq, 'datasourceId' | 'modelId' | 'publishMode'>
+    | Pick<RepublishReq, 'id' | 'publishMode'>;
+
+  export interface AffectedObject {
+    id?: number | string;
+    name: string;
+    detail?: string;
+  }
+
+  export interface Preview {
+    modelId: number | string;
+    datasourceId: number | string;
+    datasourceName?: string;
+    datasourceType: string;
+    schemaName?: string;
+    tableName: string;
+    tableExists: boolean;
+    hasData: boolean;
+    publishMode: PublishMode;
+    planToken?: string;
+    blockedReason?: string;
+    ddlStatements: string[];
+    diff?: null | TableModelApi.Diff;
+    impact: {
+      lineageAvailable: boolean;
+      apisAvailable: boolean;
+      tables: AffectedObject[];
+      tasks: AffectedObject[];
+      apis: AffectedObject[];
+      warnings: string[];
+    };
   }
 
   export type RecoveryStatus = 'FAIL' | 'SUCCESS' | 'UNKNOWN';
@@ -178,7 +217,12 @@ export const getModelMaterializedByModel = (
 ) =>
   requestClient.get<ModelMaterializedApi.Materialized>(
     '/modeling/model-materialized/get',
-    { params: materializedId === undefined ? { modelId } : { modelId, materializedId } },
+    {
+      params:
+        materializedId === undefined
+          ? { modelId }
+          : { modelId, materializedId },
+    },
   );
 
 export const getModelMaterializedDatabases = () =>
@@ -209,6 +253,15 @@ export const publishModelMaterialized = (
   requestClient.post<number | string>(
     '/modeling/model-materialized/publish',
     data,
+  );
+
+export const previewModelMaterialized = (
+  data: ModelMaterializedApi.PreviewReq,
+) =>
+  requestClient.post<ModelMaterializedApi.Preview>(
+    '/modeling/model-materialized/preview',
+    data,
+    { silentError: true },
   );
 
 export const republishModelMaterialized = (

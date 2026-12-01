@@ -154,7 +154,9 @@ public final class PostgresSchemaChanges {
             }
         }
         boolean exists;
-        try (var statement = connection.prepareStatement("SELECT pg_catalog.to_regclass(?) IS NOT NULL")) {
+        String tableComment;
+        try (var statement = connection.prepareStatement(
+                "SELECT relation IS NOT NULL, pg_catalog.obj_description(relation, 'pg_class') FROM pg_catalog.to_regclass(?) relation")) {
             statement.setQueryTimeout(options.timeoutSeconds());
             statement.setString(1, relation);
             try (var rows = statement.executeQuery()) {
@@ -162,6 +164,7 @@ public final class PostgresSchemaChanges {
                     throw new SQLException("Missing existence observation");
                 }
                 exists = rows.getBoolean(1);
+                tableComment = rows.getString(2);
             }
         }
         if (!exists) {
@@ -184,7 +187,7 @@ public final class PostgresSchemaChanges {
         if (!identity.equals(database.queryRelationFingerprint(connection, relation))) {
             throw new SQLException("Relation changed during observation");
         }
-        return new SchemaObservation(schema, table, scope, identity, hasData, metadata);
+        return new SchemaObservation(schema, table, scope, identity, hasData, metadata.withTableComment(tableComment));
     }
 
     /**

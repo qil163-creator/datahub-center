@@ -45,7 +45,6 @@ export namespace DataAssetApi {
     fileName?: string;
     fileType?: string;
     filePath?: string;
-    mapDisplayScore?: string;
     dbName?: string;
     schemaName?: string;
     tableName?: string;

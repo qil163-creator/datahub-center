@@ -643,8 +643,16 @@ public class LogicModelServiceImpl implements LogicModelService {
             impact.setRelationType(relation.getRelationType());
             return impact;
         }));
-        // 生成的物理模型
-        resp.setPhysicalModels(List.of());
+        resp.setPhysicalModels(convertList(materializedMapper.selectListByModelIds(List.of(id)), row -> {
+            LogicImpactRespVO.PhysicalImpact target = new LogicImpactRespVO.PhysicalImpact();
+            target.setId(row.getId());
+            target.setName(row.getModelAlias());
+            target.setTableName(StrUtil.isBlank(row.getSchemaName()) ? row.getTableName()
+                    : row.getSchemaName() + "." + row.getTableName());
+            target.setDatasourceName(row.getDatasourceName());
+            target.setStatus(row.getStatus());
+            return target;
+        }));
         return resp;
     }
 

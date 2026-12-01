@@ -42,6 +42,20 @@ class SchemaChangeFreshnessPostgreSqlTest {
         }
     }
 
+    @Test void tableCommentDriftRejectsTheConfirmedPlanUnderTheExecutionLock() throws Exception {
+        try (var connection = open(); var sql = connection.createStatement()) {
+            sql.execute("CREATE TABLE " + schema + ".sample(id int)");
+            var frozen = observe(connection).precondition();
+            sql.execute("COMMENT ON TABLE " + schema + ".sample IS 'concurrent edit'");
+            connection.setAutoCommit(false);
+            var statements = plan("ALTER TABLE " + schema + ".sample ADD COLUMN extra int");
+            assertThrows(SQLException.class, () -> PostgresSchemaChanges.execute(connection, database, statements,
+                    frozen, MetadataReadOptions.fresh(), ignored -> fail("表注释变化后仍执行了 DDL")));
+            connection.rollback();
+            assertEquals(1, observe(connection).metadata().columns().size());
+        }
+    }
+
     @Test void identicalShapeDropRecreateStillInvalidatesRelationIdentity() throws Exception {
         try (var connection = open(); var sql = connection.createStatement()) {
             sql.execute("CREATE TABLE " + schema + ".sample(id int)");

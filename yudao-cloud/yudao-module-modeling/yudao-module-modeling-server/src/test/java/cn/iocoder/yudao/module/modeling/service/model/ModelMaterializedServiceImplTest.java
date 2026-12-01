@@ -30,6 +30,7 @@ class ModelMaterializedServiceImplTest {
     @Mock LogicModelColumnService columnService;
     @Mock ModelDeploymentAttemptStore attemptStore;
     @Mock ModelTypeConfigValidator typeConfigValidator;
+    @Mock ModelMaterializedImpactService impactService;
     @Mock ModelHierarchyResolver hierarchyResolver;
     @Mock ModelTableNameResolver tableNameResolver;
     @Mock ModelDdlExecutor ddlExecutor;
@@ -65,10 +66,11 @@ class ModelMaterializedServiceImplTest {
         when(columnService.listByModelId(2L)).thenReturn(fields);
         when(databaseResolver.resolve(7L)).thenReturn(connection);
         when(tableNameResolver.buildFullTableName(any(), eq("customer"))).thenReturn("dwd_customer");
-        when(ddlExecutor.observeTable(connection, 7L, "dwd_customer")).thenReturn(before, after);
+        when(ddlExecutor.observeTable(connection, 7L, "dwd_customer")).thenReturn(before, before, after);
         when(ddlExecutor.physicalTargetKey(connection, "dwd_customer")).thenReturn("target");
         when(ddlExecutor.buildCreateTableDdl(eq("dwd_customer"), eq("客户模型"), anyList(), same(connection), isNull()))
                 .thenReturn(List.of("CREATE TABLE public.dwd_customer (id bigint)"));
+        when(ddlExecutor.previewPhysicalFields(any(), anyString(), anyString(), anyList())).thenReturn(fields);
         when(attemptStore.reserve(any(), any())).thenAnswer(call -> {
             ModelMaterializedDO desired = call.getArgument(0); desired.setId(100L);
             ModelDeploymentAttemptDO requested = call.getArgument(1);
@@ -104,7 +106,7 @@ class ModelMaterializedServiceImplTest {
 
     @Test void newerDraftDoesNotReplacePublishedFieldsOrNameAndRebuildRunsInOneFrozenTransaction() {
         prepared();
-        assertEquals(100L, service.publish(request("REBUILD")));
+        assertEquals(100L, service.publish(confirmedRequest("REBUILD")));
         var plan = ArgumentCaptor.forClass(List.class);
         verify(ddlExecutor).executeDdl(same(connection), plan.capture(), same(before), any());
         assertEquals(2, plan.getValue().size());
@@ -129,9 +131,9 @@ class ModelMaterializedServiceImplTest {
         when(ddlExecutor.buildSynchronizeTableDdl(eq("dwd_customer"), eq("客户模型"), same(connection), anyList()))
                 .thenReturn(statements);
 
-        assertEquals(100L, service.publish(request("INCREMENT")));
+        assertEquals(100L, service.publish(confirmedRequest("INCREMENT")));
 
-        verify(ddlExecutor).validateDdl(connection, "dwd_customer", statements);
+        verify(ddlExecutor, times(2)).validateDdl(connection, "dwd_customer", statements);
         verify(ddlExecutor).executeDdl(same(connection), eq(statements), same(before), any());
         verify(attemptStore).finish(attempt, "SUCCESS", "已核验任务输入部署成功");
     }
@@ -153,12 +155,12 @@ class ModelMaterializedServiceImplTest {
         connection.setProductType(ProductTypeEnum.DORIS);
         var absent = new ModelDdlExecutor.TableObservation(false, false, null, Instant.now(), List.of(),
                 new SchemaPrecondition("public", "dwd_customer", "scope", null, false, false, "absent"));
-        when(ddlExecutor.observeTable(connection, 7L, "dwd_customer")).thenReturn(absent, after);
+        when(ddlExecutor.observeTable(connection, 7L, "dwd_customer")).thenReturn(absent, absent, after);
         var statements = List.of("CREATE TABLE `public`.`dwd_customer` (`id` bigint) ENGINE=OLAP DUPLICATE KEY (`id`) DISTRIBUTED BY HASH (`id`) BUCKETS 10");
         when(ddlExecutor.buildCreateTableDdl(eq("dwd_customer"), eq("客户模型"), anyList(), same(connection), isNull()))
                 .thenReturn(statements);
 
-        assertEquals(100L, service.publish(request("REBUILD")));
+        assertEquals(100L, service.publish(confirmedRequest("REBUILD")));
 
         verify(ddlExecutor).executeDdl(same(connection), eq(statements), same(absent), any());
         verify(ddlExecutor).withLockedExpectedObservation(same(connection), eq("dwd_customer"), eq("客户模型"),
@@ -175,7 +177,7 @@ class ModelMaterializedServiceImplTest {
         doThrow(new ModelDdlExecutor.DdlExecutionException(ModelDdlExecutor.DdlOutcome.UNKNOWN)).when(ddlExecutor)
                 .executeDdl(any(), anyList(), any(), any());
 
-        service.publish(request("INCREMENT"));
+        service.publish(confirmedRequest("INCREMENT"));
 
         verify(attemptStore).finish(eq(attempt), eq("UNKNOWN"), anyString());
         verify(ddlExecutor, never()).dropTable(any(), any());
@@ -185,9 +187,9 @@ class ModelMaterializedServiceImplTest {
         prepared();
         current.setTableType("SOURCE");
 
-        assertEquals(100L, service.publish(request("REBUILD")));
+        assertEquals(100L, service.publish(confirmedRequest("REBUILD")));
 
-        verify(typeConfigValidator).validateOnPublish(eq("SOURCE"), any(), anyList());
+        verify(typeConfigValidator, times(2)).validateOnPublish(eq("SOURCE"), any(), anyList());
         verify(ddlExecutor).executeDdl(same(connection), anyList(), same(before), any());
         verify(attemptStore).finish(same(attempt), eq("SUCCESS"), anyString());
     }
@@ -195,7 +197,7 @@ class ModelMaterializedServiceImplTest {
     @Test void targetAlreadyOwnedPreventsSecondExternalExecution() {
         prepared();
         doThrow(new ServiceException(MODEL_MATERIALIZED_TARGET_BUSY)).when(attemptStore).reserve(any(), any());
-        assertThrows(ServiceException.class, () -> service.publish(request("REBUILD")));
+        assertThrows(ServiceException.class, () -> service.publish(confirmedRequest("REBUILD")));
         verify(ddlExecutor, never()).executeDdl(any(), anyList(), any(), any());
     }
 
@@ -203,7 +205,7 @@ class ModelMaterializedServiceImplTest {
         prepared();
         doThrow(new ModelDdlExecutor.DdlExecutionException(ModelDdlExecutor.DdlOutcome.UNKNOWN)).when(ddlExecutor)
                 .executeDdl(any(), anyList(), any(), any());
-        service.publish(request("REBUILD"));
+        service.publish(confirmedRequest("REBUILD"));
         verify(attemptStore).finish(eq(attempt), eq("UNKNOWN"), anyString());
         var row = ModelMaterializedDO.builder().id(100L).status("UNKNOWN").build();
         when(materializedMapper.selectById(100L)).thenReturn(row);
@@ -216,13 +218,13 @@ class ModelMaterializedServiceImplTest {
         prepared();
         doThrow(new ModelDdlExecutor.DdlExecutionException(ModelDdlExecutor.DdlOutcome.ROLLED_BACK)).when(ddlExecutor)
                 .executeDdl(any(), anyList(), any(), any());
-        service.publish(request("REBUILD"));
+        service.publish(confirmedRequest("REBUILD"));
         verify(attemptStore).finish(eq(attempt), eq("FAIL"), anyString());
     }
 
     @Test void failedPostDeploymentVerificationCannotPretendDdlWasRolledBack() {
         prepared(); locked(after, false);
-        service.publish(request("REBUILD"));
+        service.publish(confirmedRequest("REBUILD"));
         verify(attemptStore).finish(eq(attempt), eq("UNKNOWN"), anyString());
     }
 
@@ -288,6 +290,60 @@ class ModelMaterializedServiceImplTest {
         when(materializedMapper.selectById(100L)).thenReturn(ModelMaterializedDO.builder().id(100L).status("UNKNOWN").build());
         assertEquals(MODEL_MATERIALIZED_OUTCOME_UNKNOWN.getCode(), assertThrows(ServiceException.class, () -> service.reconcile(100L)).getCode());
         verifyNoInteractions(attemptStore, databaseResolver, ddlExecutor);
+    }
+
+    @Test void previewDoesNotReserveOrExecuteAndRejectsUnsupportedDorisRebuild() {
+        prepared();
+        connection.setProductType(ProductTypeEnum.DORIS);
+        var preview = service.preview(previewRequest("REBUILD"));
+        assertTrue(preview.isTableExists());
+        assertTrue(preview.getBlockedReason().contains("Doris"));
+        assertNull(preview.getPlanToken());
+        assertTrue(preview.getDdlStatements().isEmpty());
+        verify(impactService).inspect(7L, "public", "dwd_customer");
+        verifyNoInteractions(attemptStore, logMapper);
+        verify(ddlExecutor, never()).executeDdl(any(), anyList(), any(), any());
+    }
+
+    @Test void unavailablePhysicalDefinitionDoesNotAdvertiseExecutableSql() {
+        prepared();
+        when(ddlExecutor.previewPhysicalFields(any(), anyString(), anyString(), anyList()))
+                .thenThrow(new ModelDdlExecutor.UnsupportedStructureException("目标结构不受支持"));
+        var result = service.preview(previewRequest("REBUILD"));
+        assertEquals("目标结构不受支持", result.getBlockedReason());
+        assertNull(result.getDiff());
+        assertNull(result.getPlanToken());
+        assertTrue(result.getDdlStatements().isEmpty());
+        verifyNoInteractions(attemptStore, logMapper);
+    }
+
+    @Test void missingConfirmationCannotReserveOrExecute() {
+        prepared();
+        assertEquals(MODEL_MATERIALIZED_PREVIEW_STALE.getCode(), assertThrows(ServiceException.class,
+                () -> service.publish(request("REBUILD"))).getCode());
+        verifyNoInteractions(attemptStore);
+        verify(ddlExecutor, never()).executeDdl(any(), anyList(), any(), any());
+    }
+
+    @Test void republishPreviewUsesStoredTargetAndRejectsConflictingIdentifiers() {
+        prepared();
+        when(materializedMapper.selectById(100L)).thenReturn(ModelMaterializedDO.builder()
+                .id(100L).modelId(2L).datasourceId(7L).status("SUCCESS").build());
+        var request = new ModelMaterializedPreviewReqVO().setId(100L).setPublishMode("INCREMENT");
+        var result = service.preview(request);
+        assertNotNull(result.getPlanToken());
+        assertEquals(7L, result.getDatasourceId());
+        request.setModelId(99L);
+        assertThrows(ServiceException.class, () -> service.preview(request));
+        verifyNoInteractions(attemptStore);
+    }
+
+    private ModelMaterializedPreviewReqVO previewRequest(String mode) {
+        return new ModelMaterializedPreviewReqVO().setModelId(2L).setDatasourceId(7L).setPublishMode(mode);
+    }
+
+    private ModelMaterializedPublishReqVO confirmedRequest(String mode) {
+        return request(mode).setPlanToken(service.preview(previewRequest(mode)).getPlanToken());
     }
 
     private ModelMaterializedPublishReqVO request(String mode) {

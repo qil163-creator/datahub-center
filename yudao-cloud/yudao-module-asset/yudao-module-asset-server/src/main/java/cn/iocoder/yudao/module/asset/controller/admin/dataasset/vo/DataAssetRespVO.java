@@ -124,8 +124,6 @@ public class DataAssetRespVO {
 
     private String filePath;
 
-    private String mapDisplayScore;
-
     private Boolean retirementRequested;
 
     private String stopSupplyReason;

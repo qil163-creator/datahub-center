@@ -2,6 +2,7 @@ package cn.iocoder.yudao.framework.dbswitch.core.schema;
 
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.database.AbstractDatabase;
+import cn.iocoder.yudao.framework.dbswitch.core.model.TableSchemaMetadata;
 import cn.iocoder.yudao.framework.dbswitch.core.service.SqlScriptPlan;
 import cn.iocoder.yudao.framework.dbswitch.core.service.SqlStatementClassifier;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,19 @@ import static org.mockito.Mockito.*;
 
 /** 验证隐式提交不能冒充回滚，以及异步确认失败后的持久未知结果。 */
 class SchemaChangesOutcomeTest {
+
+    @Test
+    void newPreconditionTracksTableCommentAndHistoricalPreconditionKeepsItsOriginalScope() {
+        var metadata = new TableSchemaMetadata(List.of(), List.of()).withTableComment("原注释");
+        var before = new SchemaObservation("dw", "orders", "scope", "relation", false, metadata);
+        var changed = new SchemaObservation("dw", "orders", "scope", "relation", false,
+                metadata.withTableComment("新注释"));
+        assertFalse(before.sameState(changed));
+        assertFalse(before.precondition().matches(changed));
+        var old = new SchemaPrecondition("dw", "orders", "scope", "relation", before.precondition().tableExists(),
+                false, before.precondition().schemaFingerprint());
+        assertTrue(old.matches(changed));
+    }
 
     @Test
     void postgresCommitReceiptLossIsUnknownWithoutRollbackAssumption() throws Exception {

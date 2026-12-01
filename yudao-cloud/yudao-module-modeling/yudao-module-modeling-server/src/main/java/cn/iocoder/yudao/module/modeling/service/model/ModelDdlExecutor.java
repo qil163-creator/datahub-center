@@ -99,13 +99,11 @@ public class ModelDdlExecutor {
             ModelFieldItem field = new ModelFieldItem();
             field.setFieldName(column.getFieldName());
             field.setCnName(column.getFieldName());
-            field.setDataType(column.getFieldTypeName());
-            field.setDataPrecision(column.getPrecisionSize());
-            field.setDataScale(column.getScaleSize());
-            var length = column.getMetadataEvidence().characterLength().value();
-            if (length != null && length <= Integer.MAX_VALUE) {
-                field.setDataLength(length.intValue());
-            }
+            var evidence = column.getMetadataEvidence();
+            var product = observed.metadata().provenance().product();
+            String nativeType = StrUtil.blankToDefault(evidence.nativeType().value(), column.getFieldTypeName());
+            field.setDataType(SchemaSynchronization.canonicalType(product, nativeType));
+            field.setDefaultValue(SchemaSynchronization.canonicalDefault(product, evidence.defaultExpression().value(), nativeType));
             field.setNullableFlag(column.isNullable());
             field.setPkFlag(observed.metadata().primaryKeys().contains(column.getFieldName()));
             field.setComment(column.getRemarks());
@@ -115,13 +113,45 @@ public class ModelDdlExecutor {
         var precondition = observed.precondition();
         return new TableObservation(precondition.tableExists(), observed.hasData(),
                 precondition.tableExists() ? precondition.schemaFingerprint() : null,
-                Instant.now(), List.copyOf(fields), precondition);
+                Instant.now(), List.copyOf(fields), precondition, observed.metadata().primaryKeys(),
+                observed.metadata().tableComment());
+    }
+
+    /** 使用建表规划器给出的物理列做展示比对，包含方言类型长度、默认值及实际注释。 */
+    public List<ModelFieldItem> previewPhysicalFields(ModelingDatabaseResolver.ConnectionInfo conn, String table,
+            String comment, List<ModelFieldItem> fields) {
+        var product = conn.getProductType();
+        var plan = SchemaSynchronization.createPlan(dbSwitchRuntime.products().metadata(product),
+                conn.getSchema(), table, comment, convertList(fields, this::toPublishColumnDescription));
+        if (!plan.ready()) {
+            throw new UnsupportedStructureException("目标列定义未获数据库组件支持：" + plan.diagnostics());
+        }
+        var modelFields = fields.stream().collect(java.util.stream.Collectors.toMap(
+                ModelFieldItem::getFieldName, java.util.function.Function.identity()));
+        return plan.desiredColumns().stream().map(column -> new ModelFieldItem()
+                .setFieldName(column.name()).setDataType(SchemaSynchronization.canonicalType(product, column.type()))
+                .setCnName(modelFields.get(column.name()).getCnName())
+                .setPkFlag(Boolean.TRUE.equals(modelFields.get(column.name()).getPkFlag()))
+                .setNullableFlag(column.nullable()).setComment(column.comment())
+                .setDefaultValue(SchemaSynchronization.canonicalDefault(product, column.defaultExpression(), column.type())))
+                .toList();
+    }
+
+    static class UnsupportedStructureException extends IllegalArgumentException {
+        UnsupportedStructureException(String message) {
+            super(message);
+        }
     }
 
     /** 单次受控探测的值对象；比较时刻意不比较 observedAt。 */
     public record TableObservation(boolean tableExists, boolean hasData, String observedSchemaHash,
                                    Instant observedAt, List<ModelFieldItem> fields,
-                                   SchemaPrecondition nativePrecondition) {
+                                   SchemaPrecondition nativePrecondition, List<String> primaryKeys, String tableComment) {
+
+        public TableObservation(boolean tableExists, boolean hasData, String observedSchemaHash,
+                Instant observedAt, List<ModelFieldItem> fields, SchemaPrecondition nativePrecondition) {
+            this(tableExists, hasData, observedSchemaHash, observedAt, fields, nativePrecondition, null, null);
+        }
 
         /**
          * 创建表观测实例。
@@ -146,7 +176,7 @@ public class ModelDdlExecutor {
         public boolean sameDatabaseState(TableObservation other) {
             return other != null && tableExists == other.tableExists && hasData == other.hasData
                     && (nativePrecondition != null && other.nativePrecondition != null
-                    ? nativePrecondition.equals(other.nativePrecondition)
+                    ? nativePrecondition.matches(other.nativePrecondition)
                     : java.util.Objects.equals(observedSchemaHash, other.observedSchemaHash)
                     && java.util.Objects.equals(nativePrecondition, other.nativePrecondition));
         }
@@ -216,7 +246,7 @@ public class ModelDdlExecutor {
             var plan = SchemaSynchronization.createPlan(dbSwitchRuntime.products().metadata(conn.getProductType()),
                     conn.getSchema(), name, comment, columns, properties);
             if (!plan.ready()) {
-                throw new IllegalArgumentException("Doris 建表定义未获组件支持：" + plan.diagnostics());
+                throw new UnsupportedStructureException("Doris 建表定义未获组件支持：" + plan.diagnostics());
             }
             return plan.statements();
         }
@@ -225,7 +255,7 @@ public class ModelDdlExecutor {
             var plan = SchemaSynchronization.createPlan(dbSwitchRuntime.products().metadata(conn.getProductType()),
                     conn.getSchema(), name, comment, convertList(fields, this::toPublishColumnDescription));
             if (!plan.ready()) {
-                throw new IllegalArgumentException("建表结构未获数据库组件支持："
+                throw new UnsupportedStructureException("建表结构未获数据库组件支持："
                         + plan.diagnostics().stream().map(SchemaSynchronization.Diagnostic::code).toList());
             }
             return plan.statements();
@@ -250,7 +280,7 @@ public class ModelDdlExecutor {
             var plan = SchemaSynchronization.plan(connection, database, conn.getSchema(), tableName,
                     tableComment, convertList(fields, this::toPublishColumnDescription));
             if (!plan.ready()) {
-                throw new IllegalArgumentException("增量发布结构变更未获数据库组件支持："
+                throw new UnsupportedStructureException("增量发布结构变更未获数据库组件支持："
                         + plan.diagnostics().stream().map(SchemaSynchronization.Diagnostic::code).toList());
             }
             return plan.statements();

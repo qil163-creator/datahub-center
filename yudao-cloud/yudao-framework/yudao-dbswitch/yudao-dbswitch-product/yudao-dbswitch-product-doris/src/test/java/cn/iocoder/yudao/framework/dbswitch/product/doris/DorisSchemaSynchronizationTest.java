@@ -26,6 +26,11 @@ class DorisSchemaSynchronizationTest {
                 Map.of(DorisCreateTableOptions.TABLE_PROPERTY, layout.toJson()));
         assertTrue(plan.ready(), plan.diagnostics().toString());
         var table = DorisNativeSchema.parse(plan.statements().getFirst());
+        var physicalNote = plan.desiredColumns().getLast();
+        assertEquals("note", physicalNote.name());
+        assertEquals("varchar(80)", physicalNote.type());
+        assertEquals(table.column("note").defaultSql(), physicalNote.defaultExpression());
+        assertEquals(table.column("note").comment(), physicalNote.comment());
         assertTrue(table.unique());
         assertEquals(List.of("id"), table.keys());
         assertEquals(3, table.buckets());

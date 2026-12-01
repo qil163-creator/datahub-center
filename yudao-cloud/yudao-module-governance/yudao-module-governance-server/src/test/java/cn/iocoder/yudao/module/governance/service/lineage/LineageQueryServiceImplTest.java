@@ -122,6 +122,25 @@ class LineageQueryServiceImplTest {
     }
 
     @Test
+    void tableReferencesUseExactSourceAndNamespaceAndOnlyEdgesTouchingTheTarget() {
+        var target = node(2);
+        target.setSchemaName("ods");
+        when(nodeMapper.selectListByNodeKeys(List.of("TABLE|1|ods|t2"))).thenReturn(List.of(target));
+        edge(1, 2, 1);
+        edge(2, 3, 2);
+        edge(2, 4, 2);
+        edge(3, 4, 3);
+
+        var refs = service.getTableReferences(1L, "ods", "t2");
+        assertThat(refs.isLocated()).isTrue();
+        assertThat(refs.getTables()).extracting(table -> table.tableName()).containsExactly("t3", "t4");
+        assertThat(refs.getTasks()).extracting(task -> task.sourceId()).containsExactlyInAnyOrder(10L, 20L);
+        assertThat(service.getTableReferences(1L, "ods", "T2").isLocated()).isFalse();
+        assertThat(service.getTableReferences(2L, "ods", "t2").isLocated()).isFalse();
+        assertThat(service.getTableReferences(1L, "public", "t2").getTasks()).isEmpty();
+    }
+
+    @Test
     void graphHonoursDirectionDepthAndExpandableFlags() {
         // 1 → 2 → 3 → 4（链）, 5 → 3, 3 → 6
         edge(1, 2, 1);

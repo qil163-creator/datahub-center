@@ -306,6 +306,15 @@ class LineagePostgreSqlTest extends StandardPostgreSqlIntegrationTestBase {
         assertThat(dwd.getMetaTableId()).isEqualTo(501L);
         assertThat(dwd.getBusinessName()).isEqualTo("明细订单");
 
+        var references = queryService.getTableReferences(1L, "dwd", "orders");
+        assertThat(references.isLocated()).isTrue();
+        assertThat(references.getTables()).singleElement().satisfies(table -> {
+            assertThat(table.schemaName()).isEqualTo("ads");
+            assertThat(table.tableName()).isEqualTo("sales");
+        });
+        assertThat(references.getTasks()).extracting(task -> task.sourceId()).containsExactlyInAnyOrder(2L, 3L);
+        assertThat(queryService.getTableReferences(1L, "another_schema", "orders").isLocated()).isFalse();
+
         LineageGraphReqVO graph = new LineageGraphReqVO();
         graph.setNodeId(dwd.getId());
         graph.setDirection("BOTH");

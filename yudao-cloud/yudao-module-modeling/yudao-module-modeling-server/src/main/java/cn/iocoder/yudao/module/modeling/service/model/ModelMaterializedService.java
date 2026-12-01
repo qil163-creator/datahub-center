@@ -60,6 +60,9 @@ public interface ModelMaterializedService {
      */
     PageResult<ModelMaterializedLogRespVO> getLogPage(ModelMaterializedLogPageReqVO reqVO);
 
+    /** 在目标库只读生成本次物化计划。 */
+    ModelMaterializedPreviewRespVO preview(ModelMaterializedPreviewReqVO reqVO);
+
     /**
      * 首次发布模型。
      *

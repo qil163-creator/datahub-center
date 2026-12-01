@@ -2,6 +2,7 @@ import type { IntegrationApi } from '#/api/dataforge/integration';
 import type {
   IntegrationComponentCapabilities,
   IntegrationComponentCapability,
+  IntegrationComponentStatus,
 } from '#/api/dataforge/integration/component-capabilities';
 
 export interface IntegrationComponent {
@@ -41,6 +42,12 @@ export const flinkComponentCodes = new Set([
   'row-to-column',
   'value-map',
 ]);
+export const capabilityLabels = {
+  SUPPORTED: '可执行',
+  PARTIAL: '有条件支持',
+  PARSE_ONLY: '仅解析',
+  UNAVAILABLE: '不支持',
+} satisfies Record<IntegrationComponentStatus, string>;
 export function componentCapability(
   component: IntegrationComponent,
   engine?: IntegrationApi.Engine,
@@ -84,7 +91,7 @@ export function componentCapability(
     : [];
   const capability = matches.length === 1 ? matches[0] : undefined;
   return capability &&
-    ['PARTIAL', 'SUPPORTED', 'UNAVAILABLE'].includes(capability.status)
+    Object.hasOwn(capabilityLabels, capability.status)
     ? {
         ...capability,
         reason:
@@ -95,7 +102,7 @@ export function componentCapability(
       }
     : unavailable;
 }
-export const componentSupportsEngine = (
+export const componentCanConfigure = (
   component: IntegrationComponent,
   engine?: IntegrationApi.Engine,
   mode?: IntegrationApi.Mode,
@@ -226,10 +233,10 @@ export interface IntegrationFlow {
 export function parseIntegrationFlow(json?: string): IntegrationFlow {
   const value: unknown = JSON.parse(json || '{"nodes":[],"edges":[]}');
   if (!value || typeof value !== 'object')
-    throw new Error('流程内容必须为对象');
+    throw new TypeError('流程内容必须为对象');
   const data = value as Record<string, unknown>;
   if (!Array.isArray(data.nodes) || !Array.isArray(data.edges))
-    throw new Error('流程缺少节点或连线集合');
+    throw new TypeError('流程缺少节点或连线集合');
   const ids = new Set<string>();
   const nodes = data.nodes.map((raw: Record<string, unknown>) => {
     if (typeof raw.id !== 'string' || ids.has(raw.id))
@@ -241,23 +248,27 @@ export function parseIntegrationFlow(json?: string): IntegrationFlow {
       !Number.isFinite(raw.x) ||
       !Number.isFinite(raw.y)
     )
-      throw new Error('流程节点坐标无效');
+      throw new TypeError('流程节点坐标无效');
     const properties =
       raw.properties && typeof raw.properties === 'object'
         ? raw.properties
         : {};
     return {
       ...raw,
-      type: String(raw.type ?? 'integration-node'),
+      type: typeof raw.type === 'string' ? raw.type : 'integration-node',
       properties,
     } as IntegrationFlowNode;
   });
   const edges = data.edges.map((raw: Record<string, unknown>) => {
-    const sourceNodeId = String(raw.sourceNodeId ?? raw.source ?? '');
-    const targetNodeId = String(raw.targetNodeId ?? raw.target ?? '');
+    const source = raw.sourceNodeId ?? raw.source;
+    const target = raw.targetNodeId ?? raw.target;
+    const sourceNodeId =
+      typeof source === 'string' || typeof source === 'number' ? String(source) : '';
+    const targetNodeId =
+      typeof target === 'string' || typeof target === 'number' ? String(target) : '';
     if (!ids.has(sourceNodeId) || !ids.has(targetNodeId))
       throw new Error('流程存在悬空连线');
-    return { ...raw, sourceNodeId, targetNodeId } as IntegrationFlowEdge;
+    return { ...raw, sourceNodeId, targetNodeId };
   });
   return { ...data, nodes, edges };
 }

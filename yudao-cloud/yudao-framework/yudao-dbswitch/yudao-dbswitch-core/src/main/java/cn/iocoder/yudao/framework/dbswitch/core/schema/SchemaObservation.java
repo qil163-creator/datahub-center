@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.framework.dbswitch.core.schema;
 
 import cn.iocoder.yudao.framework.dbswitch.core.model.TableSchemaMetadata;
+import cn.iocoder.yudao.framework.dbswitch.core.service.SqlScriptPlan;
 
 import java.util.Objects;
 
@@ -25,6 +26,7 @@ public record SchemaObservation(String schemaName, String tableName, String scop
         return other != null && schemaName.equals(other.schemaName) && tableName.equals(other.tableName)
                 && scopeFingerprint.equals(other.scopeFingerprint)
                 && Objects.equals(relationFingerprint, other.relationFingerprint) && hasData == other.hasData
+                && Objects.equals(metadata.tableComment(), other.metadata.tableComment())
                 && SchemaFingerprint.of(metadata).equals(SchemaFingerprint.of(other.metadata));
     }
 
@@ -33,7 +35,8 @@ public record SchemaObservation(String schemaName, String tableName, String scop
      */
     public SchemaPrecondition precondition() {
         return new SchemaPrecondition(schemaName, tableName, scopeFingerprint, relationFingerprint,
-                Boolean.TRUE.equals(metadata.existence().value()), hasData, SchemaFingerprint.of(metadata));
+                Boolean.TRUE.equals(metadata.existence().value()), hasData, SchemaFingerprint.of(metadata),
+                metadata.tableComment() == null ? null : SqlScriptPlan.digest(metadata.tableComment()));
     }
 
     /**

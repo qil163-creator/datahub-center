@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.supply.api.dataapi;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiCandidateRespDTO;
+import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyTableReferencesRespDTO;
 import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiBindingRespDTO;
 import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiCallStatReqDTO;
 import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiCallStatRespDTO;
@@ -83,6 +84,17 @@ public interface SupplyDataApiApi {
     @Operation(summary = "列出已上线、单表向导、查询类 API 绑定")
     CommonResult<List<SupplyApiBindingRespDTO>> listTableQueryBindings(
             @RequestParam("databaseId") Long databaseId);
+
+    int MAX_TABLE_REFERENCES = 200;
+
+    /** 按发布快照查询直接绑定数据源默认命名空间内指定表的在线单表 API。 */
+    @GetMapping(PREFIX + "/published-table-references")
+    @Operation(summary = "列出直接绑定目标表的在线单表 API")
+    CommonResult<SupplyTableReferencesRespDTO> getPublishedTableReferences(
+            @RequestParam("databaseId") @jakarta.validation.constraints.Positive Long databaseId,
+            @RequestParam("schemaName") @jakarta.validation.constraints.Size(max = 128) String schemaName,
+            @RequestParam("tableName") @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 255) String tableName);
 
     /**
      * 按 API 统计开放网关真实调用（应用经网关调用，不含预览、管理端执行与测试运行），供资产运营分析。

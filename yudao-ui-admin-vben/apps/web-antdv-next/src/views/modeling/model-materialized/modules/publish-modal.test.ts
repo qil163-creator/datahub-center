@@ -23,6 +23,7 @@ vi.mock('#/api/dataforge/databasetype', () => ({
 vi.mock('#/api/modeling/model-materialized', () => ({
   getModelMaterialized: vi.fn(),
   getModelMaterializedDatabases: vi.fn(),
+  previewModelMaterialized: vi.fn(),
   publishModelMaterialized: vi.fn(),
   republishModelMaterialized: vi.fn(),
 }));
@@ -31,6 +32,40 @@ const modelId = '9007199254740993123';
 const datasourceId = '9007199254740993125';
 const newDatasourceId = '9007199254740993126';
 const materializedId = '9007199254740993127';
+const plan: api.ModelMaterializedApi.Preview = {
+  modelId,
+  datasourceId,
+  datasourceName: '原连接',
+  datasourceType: 'POSTGRESQL',
+  schemaName: 'warehouse',
+  tableName: 'orders',
+  tableExists: true,
+  hasData: true,
+  publishMode: 'INCREMENT',
+  planToken: 'checked-plan',
+  ddlStatements: ['ALTER TABLE warehouse.orders ADD COLUMN amount INT'],
+  diff: {
+    fromLabel: '目标表',
+    toLabel: '模型',
+    fields: [{ changeType: 'ADDED', fieldName: 'amount', changes: [] }],
+    headerChanges: [],
+    summary: {
+      added: 1,
+      removed: 0,
+      modified: 0,
+      unchanged: 0,
+      headerChanged: 0,
+    },
+  },
+  impact: {
+    lineageAvailable: true,
+    apisAvailable: true,
+    tables: [{ name: 'daily_orders' }],
+    tasks: [{ name: '订单汇总' }],
+    apis: [{ name: '订单查询' }],
+    warnings: ['未覆盖未登记的外部调用'],
+  },
+};
 const modal = ref<InstanceType<typeof PublishModal>>();
 const success = vi.fn();
 let app: App | undefined;
@@ -47,6 +82,11 @@ function dialog() {
 function button(text: string, element: Element = dialog()) {
   return [...element.querySelectorAll<HTMLButtonElement>('button')].find(
     (item) => item.textContent?.replaceAll(/\s/g, '') === text,
+  )!;
+}
+function modeRadio(label: string) {
+  return [...dialog().querySelectorAll<HTMLElement>('.ant-radio-wrapper')].find(
+    (item) => item.textContent?.trim() === label,
   )!;
 }
 async function mount() {
@@ -111,6 +151,11 @@ beforeEach(() => {
     },
   ]);
   vi.mocked(typeApi.getDatabaseTypeSimpleList).mockResolvedValue([]);
+  vi.mocked(api.previewModelMaterialized).mockImplementation(async (req) => ({
+    ...plan,
+    publishMode: req.publishMode,
+    planToken: `checked-${req.publishMode}`,
+  }));
   vi.mocked(api.publishModelMaterialized).mockResolvedValue(materializedId);
   vi.mocked(api.republishModelMaterialized).mockResolvedValue(materializedId);
   vi.mocked(api.getModelMaterialized).mockResolvedValue({
@@ -154,12 +199,9 @@ describe('发布模型弹窗真实控件与调用契约', () => {
     await flush();
     expect(dialog().querySelectorAll('.ant-form-item')).toHaveLength(5);
     expect(dialog().querySelector('textarea')!.maxLength).toBe(256);
-    expect(
-      dialog().querySelector<HTMLInputElement>('input[type="radio"]')!.checked,
-    ).toBe(true);
-    button('确认').click();
-    await flush();
-    expect(message.warning).toHaveBeenCalledWith('请选择数据库连接');
+    expect(modeRadio('增量发布').querySelector('input')!.checked).toBe(true);
+    expect(button('确认').disabled).toBe(true);
+    expect(api.previewModelMaterialized).not.toHaveBeenCalled();
     expect(api.publishModelMaterialized).not.toHaveBeenCalled();
   });
   it('原目标重发前二次确认，防止双击并保留完整记录编号', async () => {
@@ -170,6 +212,23 @@ describe('发布模型弹窗真实控件与调用契约', () => {
     expect(disabledInputs).toEqual(
       expect.arrayContaining(['PostgreSQL', 'localhost:5432']),
     );
+    expect(api.previewModelMaterialized).toHaveBeenCalledWith({
+      id: materializedId,
+      publishMode: 'INCREMENT',
+    });
+    for (const value of [
+      'warehouse / orders',
+      'amount',
+      plan.ddlStatements[0]!,
+      'daily_orders',
+      '订单汇总',
+      '订单查询',
+      plan.impact.warnings[0]!,
+    ]) {
+      expect(dialog().textContent).toContain(value);
+    }
+    modeRadio('删除重建').click();
+    await flush();
     button('确认').click();
     button('确认').click();
     await flush();
@@ -178,11 +237,15 @@ describe('发布模型弹窗真实控件与调用契约', () => {
     expect(document.querySelector('.ant-modal-confirm')!.textContent).toContain(
       '表内数据会丢失',
     );
+    expect(document.querySelector('.ant-modal-confirm')!.textContent).toContain(
+      'warehouse / orders',
+    );
     button('OK', document.querySelector('.ant-modal-confirm')!).click();
     await flush();
     expect(api.republishModelMaterialized).toHaveBeenCalledExactlyOnceWith({
       id: materializedId,
       publishMode: 'REBUILD',
+      planToken: 'checked-REBUILD',
       description: undefined,
     });
     expect(success).toHaveBeenCalledOnce();
@@ -194,7 +257,8 @@ describe('发布模型弹窗真实控件与调用契约', () => {
     expect(api.publishModelMaterialized).toHaveBeenCalledExactlyOnceWith({
       modelId,
       datasourceId: newDatasourceId,
-      publishMode: 'REBUILD',
+      publishMode: 'INCREMENT',
+      planToken: 'checked-INCREMENT',
       description: undefined,
     });
     expect(api.republishModelMaterialized).not.toHaveBeenCalled();
@@ -219,8 +283,110 @@ describe('发布模型弹窗真实控件与调用契约', () => {
       modelId,
       datasourceId,
       publishMode: 'INCREMENT',
+      planToken: 'checked-INCREMENT',
       description: undefined,
     });
+  });
+  it('旧连接的预检后返回，不能解除新连接的阻止状态', async () => {
+    let finish!: (result: typeof plan) => void;
+    vi.mocked(api.previewModelMaterialized)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockRejectedValueOnce({ data: { code: 1, msg: '目标结构读取失败' } });
+    await openRepublish();
+    expect(button('确认').disabled).toBe(true);
+    await chooseDatasource('新连接');
+    finish(plan);
+    await flush();
+    expect(dialog().textContent).toContain('目标结构读取失败');
+    expect(dialog().textContent).not.toContain(plan.ddlStatements[0]);
+    expect(button('确认').disabled).toBe(true);
+    button('重新预检').click();
+    await flush();
+    expect(button('确认').disabled).toBe(false);
+    expect(api.publishModelMaterialized).not.toHaveBeenCalled();
+  });
+  it('对 Doris 已有表禁选重建，无 DDL 的预检保留依赖提示', async () => {
+    vi.mocked(api.previewModelMaterialized).mockResolvedValueOnce({
+      ...plan,
+      datasourceType: 'DORIS',
+      ddlStatements: [],
+    });
+    await openRepublish();
+    expect(modeRadio('删除重建').querySelector('input')!.disabled).toBe(true);
+    expect(dialog().textContent).toContain('无需执行 DDL');
+    expect(dialog().textContent).toContain('未覆盖未登记的外部调用');
+    expect(api.republishModelMaterialized).not.toHaveBeenCalled();
+  });
+  it('增量发布涉及删列时在最终确认中提示数据丢失', async () => {
+    vi.mocked(api.previewModelMaterialized).mockResolvedValueOnce({
+      ...plan,
+      ddlStatements: ['ALTER TABLE warehouse.orders DROP COLUMN amount'],
+      diff: {
+        fields: [{ changeType: 'REMOVED', fieldName: 'amount', changes: [] }],
+        headerChanges: [],
+        summary: { added: 0, removed: 1, modified: 0, unchanged: 0, headerChanged: 0 },
+      },
+    });
+    await openRepublish();
+    button('确认').click();
+    await flush();
+    expect(document.querySelector('.ant-modal-confirm')?.textContent).toContain('本次增量发布将删除 1 个字段');
+    expect(api.republishModelMaterialized).not.toHaveBeenCalled();
+  });
+  it('不支持的结构与缺少血缘权限分别说明，禁止提交', async () => {
+    vi.mocked(api.previewModelMaterialized).mockResolvedValueOnce({
+      ...plan,
+      blockedReason: '目标方言不支持这些列定义',
+      ddlStatements: [],
+      diff: null,
+      planToken: undefined,
+      impact: {
+        lineageAvailable: false,
+        apisAvailable: true,
+        tables: [],
+        tasks: [],
+        apis: [],
+        warnings: ['缺少血缘查询权限'],
+      },
+    });
+    await openRepublish();
+    expect(dialog().textContent).toContain('目标方言不支持这些列定义');
+    expect(dialog().textContent).toContain('无法生成目标结构差异');
+    expect(dialog().textContent).toContain('未能核实');
+    expect(dialog().textContent).toContain('已检查范围内未发现');
+    expect(dialog().textContent).not.toContain('下游库表（0）');
+    expect(button('确认').disabled).toBe(true);
+  });
+  it('提交时目标已变化，重新预检并经用户再次确认后使用新计划', async () => {
+    vi.mocked(api.previewModelMaterialized)
+      .mockResolvedValueOnce({ ...plan, planToken: 'before-change' })
+      .mockResolvedValueOnce({
+        ...plan,
+        planToken: 'after-change',
+        ddlStatements: ['ALTER TABLE warehouse.orders ADD COLUMN region INT'],
+      });
+    vi.mocked(api.republishModelMaterialized).mockRejectedValueOnce({
+      data: { msg: '方案已过期' },
+    });
+    await openRepublish();
+    await confirm();
+    await vi.waitUntil(
+      () => document.querySelector('.ant-modal-confirm') === null,
+    );
+    expect(dialog().textContent).toContain('方案已过期');
+    expect(dialog().textContent).toContain('ADD COLUMN region');
+    expect(api.republishModelMaterialized).toHaveBeenCalledTimes(1);
+    await confirm();
+    expect(api.republishModelMaterialized).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: materializedId,
+        planToken: 'after-change',
+      }),
+    );
   });
   it('批量顺序提交并保留失败项，重试不再提交已成功模型', async () => {
     let finish!: (value: string) => void;
@@ -245,7 +411,9 @@ describe('发布模型弹窗真实控件与调用契约', () => {
     expect(api.publishModelMaterialized).toHaveBeenCalledTimes(2);
     expect(dialog().textContent).toContain('模型二');
     expect(dialog().textContent).toContain('第二个模型失败');
-    await vi.waitUntil(() => document.querySelector('.ant-modal-confirm') === null);
+    await vi.waitUntil(
+      () => document.querySelector('.ant-modal-confirm') === null,
+    );
     vi.mocked(api.publishModelMaterialized).mockResolvedValue(materializedId);
     await confirm();
     expect(api.publishModelMaterialized).toHaveBeenCalledTimes(3);
@@ -265,7 +433,9 @@ describe('发布模型弹窗真实控件与调用契约', () => {
     await flush();
     harness.access.refreshToken = '2';
     await flush();
-    await vi.waitUntil(() => document.querySelector('.ant-modal-root') === null);
+    await vi.waitUntil(
+      () => document.querySelector('.ant-modal-root') === null,
+    );
     finish([{ id: datasourceId, name: '过期连接' }]);
     await earlier;
     await modal.value!.open(modelId);

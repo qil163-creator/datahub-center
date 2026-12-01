@@ -188,8 +188,13 @@
   color: #777;
 }
 
-.qi-palette-status.available {
+.qi-palette-item[data-capability-status="SUPPORTED"] .qi-palette-status {
   color: #2f62ff;
+}
+
+.qi-palette-item[data-capability-status="PARTIAL"] .qi-palette-status,
+.qi-palette-item[data-capability-status="PARSE_ONLY"] .qi-palette-status {
+  color: #925400;
 }
 
 .qi-chevron {

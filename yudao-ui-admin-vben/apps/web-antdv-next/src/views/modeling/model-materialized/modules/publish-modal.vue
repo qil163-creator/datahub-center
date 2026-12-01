@@ -5,6 +5,7 @@ import type { ModelMaterializedApi } from '#/api/modeling/model-materialized';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import {
+  Button,
   Form,
   FormItem,
   Input,
@@ -18,6 +19,7 @@ import { getDatabaseTypeSimpleList } from '#/api/dataforge/databasetype';
 import {
   getModelMaterialized,
   getModelMaterializedDatabases,
+  previewModelMaterialized,
   publishModelMaterialized,
   republishModelMaterialized,
 } from '#/api/modeling/model-materialized';
@@ -25,16 +27,24 @@ import {
 import { useModelingRequest } from '../../modelcommon/use-modeling-request';
 import { isUnresolvedMaterialization, materializedStatus } from '../state';
 import DatabasePicker from './database-picker.vue';
+import PublishPreview from './publish-preview.vue';
 
 defineOptions({ name: 'ModelMaterializedPublishModal' });
 const emit = defineEmits<{ success: [] }>();
 type Row = ModelMaterializedApi.Materialized;
+type Target = Pick<Row, 'modelAlias' | 'modelId'>;
+type CheckedTarget = Target & {
+  error?: string;
+  plan?: ModelMaterializedApi.Preview;
+};
 const open = ref(false);
 const submitting = ref(false);
 const confirming = ref(false);
 const republishId = ref<number | string>();
 const originalDatasourceId = ref<number | string>();
-const rows = ref<Array<{ modelAlias?: string; modelId: number | string }>>([]);
+const rows = ref<Target[]>([]);
+const checked = ref<CheckedTarget[]>([]);
+const checking = ref(false);
 const batch = ref(false);
 const databases = ref<ModelMaterializedApi.Database[]>([]);
 const catalog = ref<FoundationDatabaseTypeApi.DatabaseType[]>([]);
@@ -45,7 +55,7 @@ const failures = ref<
 >([]);
 const form = reactive({
   datasourceId: undefined as number | string | undefined,
-  publishMode: 'REBUILD',
+  publishMode: 'INCREMENT' as ModelMaterializedApi.PublishMode,
   description: '',
 });
 const busy = computed(() => submitting.value || confirming.value);
@@ -65,6 +75,69 @@ const session = useModelingRequest(
   },
 );
 const optionRequest = useModelingRequest(() => open.value);
+const previewRequest = useModelingRequest(() => open.value);
+const sameTargetId = computed(() =>
+  String(originalDatasourceId.value) === String(form.datasourceId)
+    ? republishId.value
+    : undefined,
+);
+const previewReady = computed(
+  () =>
+    !checking.value &&
+    checked.value.length > 0 &&
+    checked.value.length === rows.value.length &&
+    checked.value.every(({ plan }) => plan?.planToken && !plan.blockedReason),
+);
+const existingDoris = computed(() =>
+  checked.value.some(
+    ({ plan }) => plan?.datasourceType === 'DORIS' && plan.tableExists,
+  ),
+);
+function targetName(plan: ModelMaterializedApi.Preview) {
+  return [
+    plan.datasourceName || String(plan.datasourceId),
+    plan.schemaName,
+    plan.tableName,
+  ]
+    .filter(Boolean)
+    .join(' / ');
+}
+async function loadPreview() {
+  const current = previewRequest.begin();
+  checked.value = [];
+  const datasourceId = form.datasourceId;
+  const id = sameTargetId.value;
+  const publishMode = form.publishMode;
+  checking.value =
+    open.value && datasourceId !== undefined && rows.value.length > 0;
+  if (!checking.value || datasourceId === undefined) return;
+  try {
+    for (const target of rows.value) {
+      let result: CheckedTarget;
+      try {
+        const plan = await previewModelMaterialized(
+          id === undefined
+            ? { modelId: target.modelId, datasourceId, publishMode }
+            : { id, publishMode },
+        );
+        result = { ...target, plan };
+      } catch (error) {
+        result = {
+          ...target,
+          error: errorMessage(error),
+        };
+      }
+      if (!current()) return;
+      checked.value.push(result);
+    }
+  } finally {
+    if (current()) checking.value = false;
+  }
+}
+watch(
+  [open, rows, sameTargetId, () => form.datasourceId, () => form.publishMode],
+  loadPreview,
+);
 let confirmation: ReturnType<typeof Modal.confirm> | undefined;
 let submission = 0;
 function clearConfirmation() {
@@ -111,10 +184,7 @@ async function loadOptions() {
     if (current()) optionsLoading.value = false;
   }
 }
-function reset(
-  targets: Array<{ modelAlias?: string; modelId: number | string }>,
-  isBatch: boolean,
-) {
+function reset(targets: Target[], isBatch: boolean) {
   session.begin();
   rows.value = targets;
   batch.value = isBatch;
@@ -123,7 +193,7 @@ function reset(
   failures.value = [];
   Object.assign(form, {
     datasourceId: undefined,
-    publishMode: 'REBUILD',
+    publishMode: 'INCREMENT',
     description: '',
   });
   open.value = true;
@@ -166,9 +236,19 @@ async function openRepublish(row: Row) {
   await loadOptions();
 }
 function errorMessage(error: unknown) {
-  return error instanceof Error
-    ? error.message
-    : '请求失败，请查看发布日志后重试';
+  if (error && typeof error === 'object' && 'data' in error) {
+    const body = error.data;
+    if (
+      body &&
+      typeof body === 'object' &&
+      'msg' in body &&
+      typeof body.msg === 'string' &&
+      body.msg
+    ) {
+      return body.msg;
+    }
+  }
+  return error instanceof Error ? error.message : '请求失败，请重试';
 }
 function submit() {
   if (busy.value) return;
@@ -184,17 +264,26 @@ function submit() {
     message.warning('请选择要发布的模型');
     return;
   }
+  if (!previewReady.value) return;
   const current = session.begin();
-  const targets = rows.value.map((row) => ({ ...row }));
+  const targets = checked.value.flatMap(({ plan, ...row }) =>
+    plan?.planToken
+      ? [
+          {
+            ...row,
+            planToken: plan.planToken,
+            target: targetName(plan),
+            tableExists: plan.tableExists,
+          },
+        ]
+      : [],
+  );
   const payload = {
     datasourceId: form.datasourceId,
     publishMode: form.publishMode,
     description: form.description || undefined,
   };
-  const id =
-    String(originalDatasourceId.value) === String(form.datasourceId)
-      ? republishId.value
-      : undefined;
+  const id = sameTargetId.value;
   const execute = async () => {
     if (!current() || submitting.value) return;
     const execution = ++submission;
@@ -209,10 +298,12 @@ function submit() {
             id === undefined
               ? await publishModelMaterialized({
                   modelId: target.modelId,
+                  planToken: target.planToken,
                   ...payload,
                 })
               : await republishModelMaterialized({
                   id,
+                  planToken: target.planToken,
                   publishMode: payload.publishMode,
                   description: payload.description,
                 });
@@ -230,7 +321,6 @@ function submit() {
           }
         } catch (error) {
           if (!current()) break;
-          if (!batch.value) throw error;
           failures.value.push({
             modelId: target.modelId,
             name: target.modelAlias || String(target.modelId),
@@ -239,12 +329,12 @@ function submit() {
         }
       }
       if (!current()) return;
-      emit('success');
+      if (submitted > 0) emit('success');
       if (failures.value.length > 0) {
         const ids = new Set(
           failures.value.map((failure) => String(failure.modelId)),
         );
-        rows.value = targets.filter((target) =>
+        rows.value = rows.value.filter((target) =>
           ids.has(String(target.modelId)),
         );
         message.warning(
@@ -266,13 +356,23 @@ function submit() {
     }
   };
   confirming.value = true;
+  const rebuilding = payload.publishMode === 'REBUILD';
+  const existingTargets = targets.filter((target) => target.tableExists);
+  const dropsExisting = rebuilding && existingTargets.length > 0;
+  const names = (dropsExisting ? existingTargets : targets)
+    .map((target) => target.target)
+    .join('、');
+  const removed = checked.value.reduce((count, { plan }) => count + (plan?.diff?.summary.removed ?? 0), 0);
+  const removalWarning = !rebuilding && removed > 0
+    ? `本次增量发布将删除 ${removed} 个字段，这些字段中的数据也会被删除。`
+    : '';
   confirmation = Modal.confirm({
-    title: form.publishMode === 'REBUILD' ? '确认删除重建？' : '确认增量发布？',
+    title: rebuilding ? '确认删除重建？' : '确认增量发布？',
     content:
-      form.publishMode === 'REBUILD'
-        ? '将删除目标库中同名表后重建，表内数据会丢失。是否继续？'
-        : '将按当前模型更新目标表结构，可能影响已有数据。是否继续？',
-    okType: 'danger',
+      dropsExisting
+        ? `将删除并重建 ${names}，表内数据会丢失。是否继续？`
+        : `将按已预览的 DDL 发布到 ${names}。${removalWarning}是否继续？`,
+    okType: rebuilding || removed > 0 ? 'danger' : 'primary',
     onOk: execute,
     onCancel: clearConfirmation,
   });
@@ -288,7 +388,7 @@ defineExpose({ open: openCreate, openBatch, openRepublish });
     :width="1120"
     :confirm-loading="submitting"
     :ok-button-props="{
-      disabled: confirming || optionsLoading || optionsFailed,
+      disabled: busy || optionsLoading || optionsFailed || !previewReady,
     }"
     :cancel-button-props="{ disabled: busy }"
     :closable="!busy"
@@ -314,6 +414,7 @@ defineExpose({ open: openCreate, openBatch, openRepublish });
           :loading="optionsLoading"
           :error="optionsFailed"
           :disabled="busy"
+          @change="form.publishMode = 'INCREMENT'"
           @retry="loadOptions"
         />
       </FormItem>
@@ -333,9 +434,48 @@ defineExpose({ open: openCreate, openBatch, openRepublish });
       </FormItem>
       <FormItem label="发布模式" required>
         <RadioGroup v-model:value="form.publishMode">
-          <Radio value="REBUILD">删除重建</Radio><Radio value="INCREMENT">增量发布</Radio>
+          <Radio value="INCREMENT">增量发布</Radio>
+          <Radio value="REBUILD" :disabled="existingDoris">删除重建</Radio>
         </RadioGroup>
+        <span v-if="existingDoris">Doris 已有表仅支持增量发布</span>
       </FormItem>
+      <section
+        v-if="form.datasourceId !== undefined"
+        class="materialized-preflight"
+        aria-label="发布预检"
+      >
+        <header>
+          <h3>发布预检</h3>
+          <Button :disabled="busy || checking" size="small" @click="loadPreview">
+            重新预检
+          </Button>
+        </header>
+        <p v-if="checking" role="status">
+          正在读取目标结构和下游依赖（{{ checked.length }}/{{ rows.length }}）…
+        </p>
+        <template v-for="(item, index) in checked" :key="String(item.modelId)">
+          <details
+            v-if="item.plan"
+            :open="index === 0 || !!item.plan.blockedReason"
+          >
+            <summary>
+              <strong v-if="batch">{{ item.modelAlias || item.modelId }} · </strong>
+              {{ targetName(item.plan) }} ·
+              {{
+                item.plan.tableExists
+                  ? item.plan.hasData
+                    ? '已有表，有数据'
+                    : '已有空表'
+                  : '新建表'
+              }}
+            </summary>
+            <PublishPreview :plan="item.plan" />
+          </details>
+          <p v-else role="alert">
+            {{ item.modelAlias || item.modelId }} · 预检失败：{{ item.error }}
+          </p>
+        </template>
+      </section>
       <FormItem label="描述">
         <Input.TextArea
           v-model:value="form.description"
@@ -382,7 +522,40 @@ defineExpose({ open: openCreate, openBatch, openRepublish });
 }
 
 .materialized-publish-modal .ant-modal-body {
+  max-height: 70vh;
   padding: 20px 40px 16px 20px;
+  overflow-y: auto;
+}
+
+.materialized-preflight {
+  margin: 16px 0;
+}
+
+.materialized-preflight header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.materialized-preflight h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.materialized-preflight details {
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius);
+}
+
+.materialized-preflight details + details {
+  margin-top: 8px;
+}
+
+.materialized-preflight summary {
+  padding: 10px 14px;
+  cursor: pointer;
 }
 
 .materialized-publish-modal .ant-modal-footer {

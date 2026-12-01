@@ -14,5 +14,5 @@ public record IntegrationComponentCapabilitiesRespVO(String engine, String mode,
     @Schema(description = "组件执行支持及参数限制")
     public record Component(String componentCode, Status status, String reason) { }
 
-    public enum Status { SUPPORTED, PARTIAL, UNAVAILABLE }
+    public enum Status { SUPPORTED, PARTIAL, PARSE_ONLY, UNAVAILABLE }
 }

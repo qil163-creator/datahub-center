@@ -61,10 +61,11 @@ import {
 import { getDefaultNodeConfig } from '../etl/pipeline/node-editors/registry';
 import { getNodePorts } from '../etl/pipeline/x6-config';
 import {
+  capabilityLabels,
+  componentCanConfigure,
   componentCapability,
   componentGroups,
   componentOf,
-  componentSupportsEngine,
   integrationComponents,
   newIntegrationNodeDefaults,
   nodeComponent,
@@ -191,11 +192,6 @@ const capabilitiesRequest = useObjectRequest(
     ]),
   clearCapabilities,
 );
-const capabilityLabels = {
-  SUPPORTED: '可用',
-  PARTIAL: '可用',
-  UNAVAILABLE: '不可用',
-} as const;
 function componentState(component: IntegrationComponent) {
   return componentCapability(
     component,
@@ -204,8 +200,8 @@ function componentState(component: IntegrationComponent) {
     capabilities.value,
   );
 }
-function componentAvailable(component: IntegrationComponent) {
-  return componentSupportsEngine(
+function canAddComponent(component: IntegrationComponent) {
+  return componentCanConfigure(
     component,
     task.value?.engine,
     task.value?.mode,
@@ -217,10 +213,13 @@ function componentTitle(component: IntegrationComponent) {
   return `${component.name} · ${capabilityLabels[state.status]}：${state.reason}`;
 }
 const capabilitySummary = computed(() => {
-  const states = integrationComponents.map(
-    (component) => componentState(component).status,
-  );
-  return `可用 ${states.filter((status) => status !== 'UNAVAILABLE').length} · 不可用 ${states.filter((status) => status === 'UNAVAILABLE').length}`;
+  const counts = { SUPPORTED: 0, PARTIAL: 0, PARSE_ONLY: 0, UNAVAILABLE: 0 };
+  for (const component of integrationComponents) {
+    counts[componentState(component).status]++;
+  }
+  return (Object.keys(capabilityLabels) as (keyof typeof counts)[])
+    .map((status) => `${capabilityLabels[status]} ${counts[status]}`)
+    .join(' · ');
 });
 const editable = computed(
   () =>
@@ -810,7 +809,7 @@ function newNode(
   };
 }
 function drag(component: IntegrationComponent, event: MouseEvent) {
-  if (!editable.value || !graph.value || !componentAvailable(component)) return;
+  if (!editable.value || !graph.value || !canAddComponent(component)) return;
   dnd.value?.start(
     graph.value.createNode(shape(newNode(component, 36, 25))),
     event,
@@ -821,7 +820,7 @@ function add(component: IntegrationComponent) {
     !editable.value ||
     !graph.value ||
     !canvas.value ||
-    !componentAvailable(component)
+    !canAddComponent(component)
   )
     return;
   const bounds = canvas.value.getBoundingClientRect();
@@ -1241,7 +1240,7 @@ function toggleGroup(key: string) {
                   )"
                   :key="item.code"
                   class="qi-palette-item"
-                  :disabled="!editable || !componentAvailable(item)"
+                  :disabled="!editable || !canAddComponent(item)"
                   :title="componentTitle(item)"
                   :data-component-code="item.code"
                   :data-capability-status="componentState(item).status"
@@ -1256,11 +1255,8 @@ function toggleGroup(key: string) {
                     >{{ item.name }}</span><span
                     v-if="capabilities"
                     class="qi-palette-status"
-                    :class="{
-                      available: componentAvailable(item),
-                    }"
                     aria-hidden="true"
-                    >{{ componentAvailable(item) ? '可用' : '不可用' }}</span>
+                    >{{ capabilityLabels[componentState(item).status] }}</span>
                 </button>
               </div>
             </section>

@@ -164,7 +164,7 @@ describe('集成流程设计器交互', () => {
     }
     expect(instance.getCellById('legacy').getData().properties.nodeJson).toEqual({ dataSyncType: 1 });
   });
-  it('组件状态统一显示可用和不可用，部分能力计入可用', async () => {
+  it('按引擎区分可执行、有条件支持与不支持并分别计数', async () => {
     vi.mocked(api.getIntegration).mockResolvedValue({ ...task(), engine: 'FLINK', mode: 'REALTIME' });
     vi.mocked(capabilityApi.getIntegrationComponentCapabilities).mockResolvedValue({ engine: 'FLINK', mode: 'REALTIME', components: [
       { componentCode: 'field-split', status: 'SUPPORTED', reason: '可拆分字段。' },
@@ -175,15 +175,33 @@ describe('集成流程设计器交互', () => {
     const palette = (code: string) => host.querySelector<HTMLButtonElement>(`[data-component-code="${code}"]`)!;
     expect(palette('field-split').disabled).toBe(false);
     expect(palette('read-db').disabled).toBe(false);
-    expect(palette('read-db').title).toContain('可用：仅支持全量读取。');
-    expect(palette('read-db').querySelector('.qi-palette-status')?.textContent).toBe('可用');
-    expect(palette('field-split').querySelector('.qi-palette-status')?.textContent).toBe('可用');
-    expect(palette('read-kafka').querySelector('.qi-palette-status')?.textContent).toBe('不可用');
+    expect(palette('read-db').title).toContain('有条件支持：仅支持全量读取。');
+    expect(palette('read-db').querySelector('.qi-palette-status')?.textContent).toBe('有条件支持');
+    expect(palette('field-split').querySelector('.qi-palette-status')?.textContent).toBe('可执行');
+    expect(palette('read-kafka').querySelector('.qi-palette-status')?.textContent).toBe('不支持');
     expect(palette('read-kafka').disabled).toBe(true);
     expect(palette('read-kafka').title).toContain('实时订阅尚未就绪。');
     palette('read-kafka').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await flush();
     expect(harness.graphs[0].getNodes()).toHaveLength(0);
-    expect(host.querySelector('.qi-capability-summary')?.textContent).toBe('可用 2 · 不可用 47');
+    expect(host.querySelector('.qi-capability-summary')?.textContent).toBe('可执行 1 · 有条件支持 1 · 仅解析 0 · 不支持 47');
+  });
+  it('上传附件组件保留解析入口，卡片与汇总都说明仅解析', async () => {
+    const components = ['read-csv', 'read-excel', 'read-json'].map((componentCode) => ({
+      componentCode,
+      status: 'PARSE_ONLY' as const,
+      reason: '支持上传和字段解析，无法执行上传附件。',
+    }));
+    vi.mocked(capabilityApi.getIntegrationComponentCapabilities).mockResolvedValue({
+      engine: 'SPARK', mode: 'OFFLINE', components,
+    });
+    await mount();
+    for (const { componentCode } of components) {
+      const button = host.querySelector<HTMLButtonElement>(`[data-component-code="${componentCode}"]`)!;
+      expect(button.disabled).toBe(false);
+      expect(button.querySelector('.qi-palette-status')?.textContent).toBe('仅解析');
+      expect(button.title).toContain('无法执行上传附件');
+    }
+    expect(host.querySelector('.qi-capability-summary')?.textContent).toBe('可执行 0 · 有条件支持 0 · 仅解析 3 · 不支持 46');
   });
   it('能力请求失败时无横幅并关闭新增，不删除已有配置', async () => {
     vi.mocked(api.getIntegration).mockResolvedValue(task(undefined, undefined, { nodes: [node('existing', 'multi-join', { joins: [] })], edges: [] }));
@@ -206,7 +224,7 @@ describe('集成流程设计器交互', () => {
     old.resolve({ engine: 'SPARK', mode: 'OFFLINE', components: [{ componentCode: 'read-db', status: 'SUPPORTED', reason: '' }] }); await flush();
     expect(capabilityApi.getIntegrationComponentCapabilities).toHaveBeenLastCalledWith({ engine: 'FLINK', mode: 'REALTIME' });
     expect(host.querySelector<HTMLButtonElement>('[data-component-code="read-db"]')?.disabled).toBe(true);
-    expect(host.querySelector('.qi-capability-summary')?.textContent).toBe('可用 0 · 不可用 49');
+    expect(host.querySelector('.qi-capability-summary')?.textContent).toBe('可执行 0 · 有条件支持 0 · 仅解析 0 · 不支持 49');
   });
   it('全部组件都能查看输出字段，只有非输入组件展示输入字段菜单', async () => {
     vi.mocked(api.getIntegration).mockResolvedValue(task(undefined, undefined, { nodes: integrationComponents.map((component) => node(component.code, component.code)), edges: [] }));

@@ -4,7 +4,11 @@ import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseColumnRespDTO;
+import cn.iocoder.yudao.module.supply.api.dataapi.SupplyDataApiApi;
 import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiBindingRespDTO;
+import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiCandidateRespDTO;
+import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyTableReferencesRespDTO;
+import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper;
 import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiSaveReqVO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
 import jakarta.annotation.Resource;
@@ -27,6 +31,47 @@ public class SupplyApiBindingService {
 
     @Resource
     private DatabaseApi databaseApi;
+
+    @Resource
+    private DataApiMapper apiMapper;
+
+    /** 先按生效版本筛选同名候选，再按执行数据源的关系解析规则确认命名空间、大小写与引号。 */
+    public SupplyTableReferencesRespDTO findTableReferences(Long databaseId, String schemaName, String tableName) {
+        var result = new SupplyTableReferencesRespDTO();
+        int limit = SupplyDataApiApi.MAX_TABLE_REFERENCES;
+        var candidates = apiMapper.selectPublishedTableReferences(databaseId, schemaName, tableName, limit + 1);
+        result.setTruncated(candidates.size() > limit);
+        Map<String, Boolean> confirmed = new LinkedHashMap<>();
+        for (var row : candidates.stream().limit(limit).toList()) {
+            String reference = row.getTableReference();
+            if (!confirmed.containsKey(reference)) {
+                // 多个发布合同引用同一表时，最多核验一次。限制不同拼写引发的远程往返。
+                if (confirmed.size() >= 16) {
+                    result.setUnresolved(true);
+                    continue;
+                }
+                try {
+                    var target = databaseApi.resolveQueryTable(databaseId, reference).getCheckedData();
+                    if (target == null) {
+                        result.setUnresolved(true);
+                    }
+                    confirmed.put(reference, target != null && Objects.equals(schemaName, target.getSchemaName())
+                            && Objects.equals(tableName, target.getTableName()));
+                } catch (RuntimeException ex) {
+                    result.setUnresolved(true);
+                    confirmed.put(reference, false);
+                }
+            }
+            if (Boolean.TRUE.equals(confirmed.get(reference))) {
+                var api = new SupplyApiCandidateRespDTO();
+                api.setId(row.getId());
+                api.setName(row.getName());
+                api.setPath(row.getPath());
+                result.getApis().add(api);
+            }
+        }
+        return result;
+    }
 
     /**
      * 读取供应API绑定的描述及当前状态。

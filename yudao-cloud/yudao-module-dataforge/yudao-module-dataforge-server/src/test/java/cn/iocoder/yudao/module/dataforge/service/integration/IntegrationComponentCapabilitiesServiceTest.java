@@ -50,7 +50,7 @@ class IntegrationComponentCapabilitiesServiceTest {
         var batch = service.get("SPARK", "OFFLINE").components().stream()
                 .collect(Collectors.toMap(Component::componentCode, Function.identity()));
         for (String code : new String[]{"read-csv", "read-excel", "read-json"}) {
-            assertEquals(Status.PARTIAL, batch.get(code).status());
+            assertEquals(Status.PARSE_ONLY, batch.get(code).status());
             assertTrue(batch.get(code).reason().contains("附件上传、字段解析与配置"));
             assertFalse(batch.get(code).reason().contains("执行资源"));
         }

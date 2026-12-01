@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.supply.dal.mysql.dataapi;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.PublishedTableReference;
 import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiPageReqVO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
 import org.apache.ibatis.annotations.Mapper;
@@ -136,6 +137,21 @@ public interface DataApiMapper extends BaseMapperX<DataApiDO> {
                 .eq(DataApiDO::getConfigType, DataApiDO.CONFIG_TYPE_TABLE)
                 .orderByDesc(DataApiDO::getId));
     }
+
+    /** 只读取生效合同投影，草稿、下线合同和同名异源表不计入。 */
+    @Select("""
+            SELECT a.id, r.config_json->>'name' AS name, r.config_json->>'path' AS path,
+                   r.config_json->>'tableName' AS table_reference
+            FROM dh_supply_api a
+            JOIN dh_supply_api_release r ON r.id = a.active_release_id AND r.api_id = a.id AND r.deleted = 0
+            WHERE a.deleted = 0 AND a.status = 1 AND r.config_json->>'configType' = 'TABLE'
+              AND r.config_json->>'databaseId' = CAST(#{databaseId} AS varchar)
+              AND lower(translate(r.config_json->>'tableName', '"`', '')) IN
+                  (lower(#{tableName}), lower(#{schemaName} || '.' || #{tableName}))
+            ORDER BY a.id LIMIT #{limit}
+            """)
+    List<PublishedTableReference> selectPublishedTableReferences(@Param("databaseId") Long databaseId,
+            @Param("schemaName") String schemaName, @Param("tableName") String tableName, @Param("limit") int limit);
 
     /**
      * 按分类编号查询数据 API数量。

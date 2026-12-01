@@ -93,6 +93,19 @@ class LogicModelServiceImplTest {
     private LogicModelServiceImpl logicModelService;
 
     @Test
+    void impactAnalysisShowsRecordedTargetAndDeploymentState() {
+        when(modelMapper.selectById(2L)).thenReturn(LogicModelDO.builder().id(2L).name("订单").build());
+        var record = cn.iocoder.yudao.module.modeling.dal.dataobject.model.ModelMaterializedDO.builder()
+                .id(3L).schemaName("ods").tableName("orders").modelAlias("订单")
+                .datasourceName("仓库").status("UNKNOWN").build();
+        when(materializedMapper.selectListByModelIds(List.of(2L))).thenReturn(List.of(record));
+        var impact = logicModelService.impactAnalysis(2L).getPhysicalModels().getFirst();
+        assertEquals("ods.orders", impact.getTableName());
+        assertEquals("仓库", impact.getDatasourceName());
+        assertEquals("UNKNOWN", impact.getStatus());
+    }
+
+    @Test
     void createModel_shouldPersistInitialFieldsWithStableIdentity() {
         ModelFieldItem field = field("uid-create", "客户名称", "cust_name");
         LogicModelCreateReqVO reqVO = new LogicModelCreateReqVO();

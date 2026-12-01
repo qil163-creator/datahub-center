@@ -6,6 +6,7 @@ import {
   getModelMaterializedCatTree,
   getModelMaterializedDatabases,
   getModelMaterializedPage,
+  previewModelMaterialized,
   reconcileModelMaterialized,
 } from './index';
 
@@ -15,6 +16,24 @@ beforeEach(() => vi.clearAllMocks());
 
 describe('materialized recovery API contract', () => {
   const id = '9007199254740993127';
+
+  it('新增和重发预检均使用只读预检接口并保留完整编号', async () => {
+    for (const payload of [
+      { id, publishMode: 'INCREMENT' as const },
+      {
+        modelId: id,
+        datasourceId: '9007199254740993125',
+        publishMode: 'REBUILD' as const,
+      },
+    ]) {
+      await previewModelMaterialized(payload);
+      expect(client.post).toHaveBeenLastCalledWith(
+        '/modeling/model-materialized/preview',
+        payload,
+        { silentError: true },
+      );
+    }
+  });
 
   it('模型详情查询使用 modelId，分类与连接走发布权限目录', async () => {
     await getModelMaterializedByModel(id);

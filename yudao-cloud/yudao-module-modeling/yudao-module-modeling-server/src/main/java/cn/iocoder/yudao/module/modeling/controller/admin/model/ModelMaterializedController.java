@@ -104,6 +104,13 @@ public class ModelMaterializedController {
         return success(modelMaterializedService.getLogPage(reqVO));
     }
 
+    @PostMapping("/preview")
+    @Operation(summary = "只读预检模型物化计划和影响范围")
+    @PreAuthorize("@ss.hasPermission('modeling:model-materialized:publish')")
+    public CommonResult<ModelMaterializedPreviewRespVO> preview(@Valid @RequestBody ModelMaterializedPreviewReqVO reqVO) {
+        return success(modelMaterializedService.preview(reqVO));
+    }
+
     /**
      * 首次发布模型。
      *

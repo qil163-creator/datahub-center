@@ -18,6 +18,11 @@ public class ModelMaterializedRepublishReqVO {
     @Schema(description = "发布模式 REBUILD/INCREMENT", requiredMode = Schema.RequiredMode.REQUIRED)
     private String publishMode;
 
+    @NotBlank
+    @Size(max = 64)
+    @Schema(description = "本次发布预检返回的计划校验值", requiredMode = Schema.RequiredMode.REQUIRED)
+    private String planToken;
+
     @Size(max = 500)
     @Schema(description = "描述")
     private String description;

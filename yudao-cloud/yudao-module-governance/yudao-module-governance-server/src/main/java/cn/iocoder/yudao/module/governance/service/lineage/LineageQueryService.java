@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.governance.service.lineage;
 
+import cn.iocoder.yudao.module.governance.api.lineage.dto.TableLineageReferencesRespDTO;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.governance.controller.admin.lineage.vo.LineageColumnGraphReqVO;
 import cn.iocoder.yudao.module.governance.controller.admin.lineage.vo.LineageColumnGraphRespVO;
@@ -35,6 +36,9 @@ public interface LineageQueryService {
      * 由元数据表定位血缘节点；没有对应节点时返回 null。
      */
     LineageNodeRespVO resolveByMetaTable(Long metaTableId);
+
+    /** 查询直接下游库表与读写目标表的已上报任务。 */
+    TableLineageReferencesRespDTO getTableReferences(Long datasourceId, String schemaName, String tableName);
 
     /**
      * 表级血缘图：分批 BFS，最多 {@value #MAX_GRAPH_NODES} 个节点。

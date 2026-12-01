@@ -143,7 +143,7 @@ public class IntegrationComponentCapabilitiesService {
                             : "需要当前批引擎独立安装的TDengine JDBC适配及固定物理表/秘密授权，使用真实元数据投影进行有限结果读取；Spark不能无损表达纳秒时间戳时明确拒绝");
         }
         if (!streaming && Set.of("read-csv", "read-excel", "read-json").contains(code)) {
-            return partial(code, "支持附件上传、字段解析与配置；当前引擎暂不支持上传附件执行");
+            return new Component(code, Status.PARSE_ONLY, "支持附件上传、字段解析与配置；当前引擎暂不支持上传附件执行");
         }
         if (!streaming
                 && "SPARK".equals(engine)

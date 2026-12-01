@@ -118,6 +118,34 @@ public final class ModelFieldDiff {
      */
     public static ModelDiffRespVO compare(Map<String, Object> beforeHeader, List<ModelFieldItem> before,
             Map<String, Object> afterHeader, List<ModelFieldItem> after, Map<String, String> fieldAttributes) {
+        return compare(beforeHeader, before, afterHeader, after, fieldAttributes, ModelFieldDiff::normalizeName);
+    }
+
+    /** 比较规划器已归一化的物理列，保留物理标识符的大小写。 */
+    static ModelDiffRespVO comparePhysicalFields(ModelDdlExecutor.TableObservation before, List<ModelFieldItem> after,
+            String targetComment) {
+        var result = compare(null, before.fields(), null, after, STRUCTURE_ATTRIBUTES, Function.identity());
+        result.setFromLabel("当前目标结构");
+        result.setToLabel("发布后结构");
+        if (!before.tableExists()) {
+            result.getHeaderChanges().add(change("tableExists", "目标表", "不存在", "创建"));
+        }
+        if (before.tableComment() != null && !before.tableComment().equals(targetComment)) {
+            result.getHeaderChanges().add(change("comment", "表注释", before.tableComment(), targetComment));
+        }
+        var keys = after.stream().filter(field -> Boolean.TRUE.equals(field.getPkFlag()))
+                .map(ModelFieldItem::getFieldName).toList();
+        if (before.primaryKeys() != null && !before.primaryKeys().equals(keys)) {
+            result.getHeaderChanges().add(change("primaryKeys", "主键及顺序",
+                    String.join(", ", before.primaryKeys()), String.join(", ", keys)));
+        }
+        result.getSummary().setHeaderChanged(result.getHeaderChanges().size());
+        return result;
+    }
+
+    private static ModelDiffRespVO compare(Map<String, Object> beforeHeader, List<ModelFieldItem> before,
+            Map<String, Object> afterHeader, List<ModelFieldItem> after, Map<String, String> fieldAttributes,
+            Function<String, String> nameKey) {
         ModelDiffRespVO result = new ModelDiffRespVO();
         if (beforeHeader != null && afterHeader != null) {
             for (Map.Entry<String, String> attribute : HEADER_ATTRIBUTES.entrySet()) {
@@ -138,7 +166,7 @@ public final class ModelFieldDiff {
                 byUid.putIfAbsent(item.getFieldUid(), index);
             }
             if (StrUtil.isNotBlank(item.getFieldName())) {
-                byName.putIfAbsent(normalizeName(item.getFieldName()), index);
+                byName.putIfAbsent(nameKey.apply(item.getFieldName()), index);
             }
         }
         boolean[] used = new boolean[left.size()];
@@ -151,7 +179,7 @@ public final class ModelFieldDiff {
                 }
             }
             if (matched == null && StrUtil.isNotBlank(target.getFieldName())) {
-                Integer candidate = byName.get(normalizeName(target.getFieldName()));
+                Integer candidate = byName.get(nameKey.apply(target.getFieldName()));
                 if (candidate != null && !used[candidate]) {
                     matched = candidate;
                 }
