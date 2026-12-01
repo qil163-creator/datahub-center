@@ -9,9 +9,10 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.apache.ibatis.annotations.Mapper;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
- * 导出申请 Mapper。状态迁移一律按“当前状态 + 修订号”CAS。
+ * 导出申请 Mapper。按当前状态、流程绑定或领取时间保护状态迁移。
  */
 @Mapper
 public interface DataExportRequestMapper extends BaseMapperX<DataExportRequestDO> {
@@ -33,18 +34,35 @@ public interface DataExportRequestMapper extends BaseMapperX<DataExportRequestDO
                 .set(DataExportRequestDO::getProcessInstanceId, processInstanceId)
                 .setSql("revision = revision + 1")
                 .eq(DataExportRequestDO::getId, id)
+                .in(DataExportRequestDO::getStatus, DataExportRequestDO.STATUS_PENDING,
+                        DataExportRequestDO.STATUS_CANCEL_PENDING)
                 .isNull(DataExportRequestDO::getProcessInstanceId));
     }
 
     /**
-     * 从指定状态迁移。
+     * BPM 明确拒绝发起；并发受理的撤回可以结束，但已有绑定由对账处理。
      */
-    default int transit(Long id, String from, String to, String resultReason, LocalDateTime approvedTime,
-                        LocalDateTime expireTime) {
-        LambdaUpdateWrapper<DataExportRequestDO> update = new LambdaUpdateWrapper<DataExportRequestDO>()
-                .set(DataExportRequestDO::getStatus, to)
+    default int finishRejectedStart(Long id) {
+        return update(null, new LambdaUpdateWrapper<DataExportRequestDO>()
+                .setSql("status = CASE WHEN status = 'CANCEL_PENDING' THEN 'CANCELED' ELSE 'FAILED' END")
+                .set(DataExportRequestDO::getResultReason, "审批流程未能发起")
+                .set(DataExportRequestDO::getCancelRetryAt, null)
                 .setSql("revision = revision + 1")
                 .eq(DataExportRequestDO::getId, id)
+                .in(DataExportRequestDO::getStatus, DataExportRequestDO.STATUS_PENDING,
+                        DataExportRequestDO.STATUS_CANCEL_PENDING)
+                .isNull(DataExportRequestDO::getProcessInstanceId));
+    }
+
+    /** 从仍绑定该流程的原状态迁移。 */
+    default int transitConfirmed(Long id, String instanceId, String from, String to, String resultReason,
+                                 LocalDateTime approvedTime, LocalDateTime expireTime) {
+        LambdaUpdateWrapper<DataExportRequestDO> update = new LambdaUpdateWrapper<DataExportRequestDO>()
+                .set(DataExportRequestDO::getStatus, to)
+                .set(DataExportRequestDO::getCancelRetryAt, null)
+                .setSql("revision = revision + 1")
+                .eq(DataExportRequestDO::getId, id)
+                .eq(DataExportRequestDO::getProcessInstanceId, instanceId)
                 .eq(DataExportRequestDO::getStatus, from);
         if (resultReason != null) {
             update.set(DataExportRequestDO::getResultReason, resultReason);
@@ -54,6 +72,34 @@ public interface DataExportRequestMapper extends BaseMapperX<DataExportRequestDO
             update.set(DataExportRequestDO::getExpireTime, expireTime);
         }
         return update(null, update);
+    }
+
+    default int requestCancellation(Long id, Long userId, LocalDateTime now) {
+        return update(null, new LambdaUpdateWrapper<DataExportRequestDO>()
+                .set(DataExportRequestDO::getStatus, DataExportRequestDO.STATUS_CANCEL_PENDING)
+                .set(DataExportRequestDO::getResultReason, "申请人已提交撤回")
+                .set(DataExportRequestDO::getCancelRetryAt, now)
+                .setSql("revision = revision + 1")
+                .eq(DataExportRequestDO::getId, id)
+                .eq(DataExportRequestDO::getUserId, userId)
+                .eq(DataExportRequestDO::getStatus, DataExportRequestDO.STATUS_PENDING));
+    }
+
+    default List<DataExportRequestDO> selectDueCancellations(LocalDateTime now) {
+        return selectList(new LambdaQueryWrapperX<DataExportRequestDO>()
+                .select(DataExportRequestDO::getId)
+                .eq(DataExportRequestDO::getStatus, DataExportRequestDO.STATUS_CANCEL_PENDING)
+                .le(DataExportRequestDO::getCancelRetryAt, now)
+                .orderByAsc(DataExportRequestDO::getCancelRetryAt, DataExportRequestDO::getId)
+                .last("LIMIT 10"));
+    }
+
+    default int claimCancellation(Long id, LocalDateTime now, LocalDateTime retryAt) {
+        return update(null, new LambdaUpdateWrapper<DataExportRequestDO>()
+                .set(DataExportRequestDO::getCancelRetryAt, retryAt)
+                .eq(DataExportRequestDO::getId, id)
+                .eq(DataExportRequestDO::getStatus, DataExportRequestDO.STATUS_CANCEL_PENDING)
+                .le(DataExportRequestDO::getCancelRetryAt, now));
     }
 
     /**

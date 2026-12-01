@@ -17,7 +17,6 @@ import { useAccess } from '@vben/access';
 import { confirm, Page, useVbenDrawer, useVbenModal } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore } from '@vben/stores';
-import { handleTree } from '@vben/utils';
 
 import {
   Button,
@@ -52,6 +51,10 @@ import TreeToolbar from '#/components/tree-toolbar/index.vue';
 import { $t } from '#/locales';
 import { parseResourceId } from '#/utils/resource-id';
 
+import {
+  buildApiCategoryTree,
+  filterApiCategoryTree,
+} from '../utils/api-category-tree';
 import { formatSupplyDateTime } from '../utils/format';
 import {
   AUTH_TYPE_OPTIONS,
@@ -84,15 +87,10 @@ const selectedCategoryId = ref<number | string>();
 const categoryLoading = ref(false);
 let categoryRequest = 0;
 
-const categoryTree = computed(() => {
-  const keyword = searchValue.value.trim().toLowerCase();
-  const list = keyword
-    ? categories.value.filter((item) =>
-        (item.name || '').toLowerCase().includes(keyword),
-      )
-    : categories.value;
-  return handleTree(list);
-});
+const fullCategoryTree = computed(() => buildApiCategoryTree(categories.value));
+const categoryTree = computed(() =>
+  filterApiCategoryTree(fullCategoryTree.value, searchValue.value),
+);
 
 function collectExpandableIds(nodes: any[]): (number | string)[] {
   const ids: (number | string)[] = [];

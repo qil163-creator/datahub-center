@@ -1,4 +1,4 @@
--- Included migrations through: 0305
+-- Included migrations through: 0306
 -- 0128 仅为首次统一前显式开启的测试数据清空；新库安装不执行清空，其结构与数据不受影响。
 -- 仅用于全新数据库，禁止在已有环境重复导入；已有库必须按编号执行增量迁移。
 -- 此基线供统一模型新版应用使用；旧版应用不兼容 0127 删除业务过程与业务对象后的结构。
@@ -67581,6 +67581,7 @@ CREATE TABLE IF NOT EXISTS dh_asset_data_export (
     expire_time timestamp(6),
     download_time timestamp(6),
     download_rows int4,
+    cancel_retry_at timestamp(6),
     revision int4 NOT NULL DEFAULT 0,
     creator varchar(64) DEFAULT '',
     create_time timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -67589,7 +67590,9 @@ CREATE TABLE IF NOT EXISTS dh_asset_data_export (
     deleted int2 NOT NULL DEFAULT 0,
     CONSTRAINT pk_dh_asset_data_export PRIMARY KEY (id),
     CONSTRAINT ck_asset_data_export_status CHECK (status IN
-        ('PENDING', 'APPROVED', 'REJECTED', 'CANCELED', 'DOWNLOADED', 'FAILED')),
+        ('PENDING', 'APPROVED', 'REJECTED', 'CANCEL_PENDING', 'CANCELED', 'DOWNLOADED', 'FAILED')),
+    CONSTRAINT ck_asset_data_export_cancel_retry CHECK
+        ((status = 'CANCEL_PENDING') = (cancel_retry_at IS NOT NULL)),
     CONSTRAINT ck_asset_data_export_limit CHECK (row_limit BETWEEN 1 AND 1000),
     CONSTRAINT ck_asset_data_export_sql CHECK (length(sql_text) BETWEEN 1 AND 20000),
     CONSTRAINT ck_asset_data_export_approved CHECK (status NOT IN ('APPROVED', 'DOWNLOADED')
@@ -67599,6 +67602,8 @@ CREATE TABLE IF NOT EXISTS dh_asset_data_export (
 CREATE UNIQUE INDEX IF NOT EXISTS uk_dh_asset_data_export_process
     ON dh_asset_data_export (process_instance_id) WHERE process_instance_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_dh_asset_data_export_user ON dh_asset_data_export (user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_dh_asset_data_export_cancel_due ON dh_asset_data_export (cancel_retry_at, id)
+    WHERE status = 'CANCEL_PENDING' AND deleted = 0;
 COMMENT ON TABLE dh_asset_data_export IS '数据资产-数据查询结果导出申请（审批通过后一次性下载，不保存导出文件）';
 COMMENT ON COLUMN dh_asset_data_export.id IS '编号（也是 BPM 业务标识）';
 COMMENT ON COLUMN dh_asset_data_export.user_id IS '申请人编号';
@@ -67608,7 +67613,8 @@ COMMENT ON COLUMN dh_asset_data_export.table_name IS '目标表';
 COMMENT ON COLUMN dh_asset_data_export.sql_text IS '受限查询 SQL（只保存在本表，不写入日志）';
 COMMENT ON COLUMN dh_asset_data_export.row_limit IS '导出行数上限（1-1000）';
 COMMENT ON COLUMN dh_asset_data_export.reason IS '申请原因';
-COMMENT ON COLUMN dh_asset_data_export.status IS '状态：PENDING审批中、APPROVED已批准、REJECTED已驳回、CANCELED已撤回、DOWNLOADED已下载、FAILED流程未能发起';
+COMMENT ON COLUMN dh_asset_data_export.status IS '状态：PENDING审批中、APPROVED已批准、REJECTED已驳回、CANCEL_PENDING撤回处理中、CANCELED已撤回、DOWNLOADED已下载、FAILED流程未能发起';
+COMMENT ON COLUMN dh_asset_data_export.cancel_retry_at IS '撤回对账下次可领取时间，领取时向后延迟，防止并发重复处理';
 COMMENT ON COLUMN dh_asset_data_export.process_instance_id IS 'BPM 流程实例编号';
 COMMENT ON COLUMN dh_asset_data_export.result_reason IS '审批或撤回说明';
 COMMENT ON COLUMN dh_asset_data_export.approved_time IS '批准时间';

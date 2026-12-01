@@ -11,13 +11,13 @@ import static org.mockito.Mockito.*;
 class QualityTaskExecutionIdentityTest {
     @Test void executionErrorsProduceFailedRunAndNoMisleadingScore() {
         var executor = new QualityTaskExecutor(); var mapper = mock(QualityTaskInstanceMapper.class);
-        ReflectionTestUtils.setField(executor, "instanceMapper", mapper);
+        QualityRuntimeFixture.stubLiveLease(executor, mapper);
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(new org.apache.ibatis.builder.MapperBuilderAssistant(
                 new com.baomidou.mybatisplus.core.MybatisConfiguration(), "qualityInstance"), QualityTaskInstanceDO.class);
-        ReflectionTestUtils.invokeMethod(executor, "finishInstance", 9L, QualityTaskInstanceDO.STATUS_SUCCESS,
-                java.time.LocalDateTime.now(), null, java.util.List.of(
+        ReflectionTestUtils.invokeMethod(executor, "finishInstance", QualityRuntimeFixture.lease(9L),
+                QualityTaskInstanceDO.STATUS_SUCCESS, null, java.util.List.of(
                         QualityAuditLogDO.builder().totalCount(10L).failCount(0L).resultType(QualityAuditLogDO.RESULT_PASS).build(),
-                        QualityAuditLogDO.builder().resultType(QualityAuditLogDO.RESULT_ERROR).build()));
+                        QualityAuditLogDO.builder().resultType(QualityAuditLogDO.RESULT_ERROR).build()), null);
         var updates = org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
         verify(mapper).update(isNull(), updates.capture());
         var update = updates.getValue();

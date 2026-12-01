@@ -67,13 +67,13 @@ public class DataExportController {
     }
 
     /**
-     * 撤回审批中的申请。
+     * 提交审批中申请的撤回意图。
      */
     @PutMapping("/cancel")
-    @Operation(summary = "撤回数据导出申请")
+    @Operation(summary = "提交数据导出撤回申请")
     @PreAuthorize("@ss.hasPermission('asset:data-export:create')")
-    @LogRecord(type = "数据资产-数据导出", subType = "撤回导出申请", bizNo = "{{#id}}",
-            success = "撤回了表【{getDataExportName{#id}}】的导出申请", extra = "BUSINESS_OPERATION")
+    @LogRecord(type = "数据资产-数据导出", subType = "提交撤回申请", bizNo = "{{#id}}",
+            success = "提交了表【{getDataExportName{#id}}】的导出撤回申请", extra = "BUSINESS_OPERATION")
     public CommonResult<Boolean> cancel(@RequestParam("id") @Positive Long id) {
         exportService.cancel(id);
         return success(true);

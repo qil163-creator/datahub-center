@@ -3,7 +3,7 @@ import type { App } from 'vue';
 
 import type { IntegrationApi as Api } from '#/api/dataforge/integration';
 
-import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { createApp, defineComponent, h, nextTick } from 'vue';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,11 +12,11 @@ import * as api from '#/api/dataforge/integration';
 import { defaultTask } from './model';
 import Workbench from './workbench.vue';
 
-vi.mock('#/adapter/business-vxe-table', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('#/adapter/business-vxe-table')>()),
-  TableAction: (await import('#/components/table-action/testing'))
-    .TableActionStub,
-}));
+vi.mock('#/adapter/business-vxe-table', async (importOriginal) => {
+  const adapter = await importOriginal<typeof import('#/adapter/business-vxe-table')>();
+  const { TableActionStub } = await import('#/components/table-action/testing');
+  return { ...adapter, TableAction: TableActionStub };
+});
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@vben/access', () => ({
   useAccess: () => ({ hasAccessByCodes: () => true }),
@@ -35,7 +35,6 @@ vi.mock('@vben/common-ui', () => ({
   }),
 }));
 vi.mock('@vben/utils', () => ({ formatDate: () => '2026-11-02 12:00:00' }));
-vi.mock('@vueuse/core', () => ({ useStorage: () => ref(true) }));
 vi.mock('#/api/dataforge/integration', () => ({
   getIntegrationPage: vi.fn(),
   getIntegrationStatistics: vi.fn(),
@@ -177,6 +176,14 @@ afterEach(() => {
   app?.unmount();
   app = undefined;
   host.remove();
+});
+
+describe('集成工作台布局', () => {
+  it.each(['OFFLINE', 'REALTIME'] as const)('%s 页面从任务区开始', async (mode) => {
+    await mount(mode);
+    const firstSection = host.querySelector('.qi-workbench')?.firstElementChild;
+    expect(firstSection?.classList.contains('qi-main-layout')).toBe(true);
+  });
 });
 
 describe('集成工作台工具栏', () => {

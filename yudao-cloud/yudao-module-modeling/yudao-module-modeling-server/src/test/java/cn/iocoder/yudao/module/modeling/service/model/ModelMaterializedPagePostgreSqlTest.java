@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.modeling.service.model;
 
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.materialized.ModelMaterializedPageReqVO;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.materialized.ModelMaterializedRespVO;
 import cn.iocoder.yudao.module.modeling.dal.mysql.model.LogicModelMapper;
@@ -46,17 +47,19 @@ class ModelMaterializedPagePostgreSqlTest {
         execute("""
                 CREATE TABLE dh_modeling_logic_model (
                     id bigint PRIMARY KEY, revision bigint, layout_revision bigint, grain text,
-                    name text, code text, create_mode text, latest_version integer, status text, description text,
+                    name text, code text, create_mode text, status text, type_config jsonb, published_by text,
+                    published_time timestamp, description text,
                     model_style text, warehouse_layer text, layer_id bigint, subject_domain_id bigint, table_type text,
                     classification_status text, data_domain_id bigint, biz_category_id bigint, table_name_notation text,
                     source_system_id bigint, datasource_id bigint, db_type text, db_name text, schema_name text,
                     entity_id bigint, obj_type text, business_type text, data_timeliness text, statistics_str text,
+                    grain_entity_ids jsonb,
                     owner_name text, owner_phone text, table_case integer, document_type text, document_id bigint,
                     contact_user_id bigint, contact_number text, enabled integer, remark text, pos_x integer, pos_y integer,
                     creator text, updater text, create_time timestamp, update_time timestamp, deleted smallint DEFAULT 0
                 );
                 CREATE TABLE dh_modeling_model_materialized (
-                    id bigint PRIMARY KEY, model_id bigint, datasource_id bigint, version_id bigint, attempt_id bigint,
+                    id bigint PRIMARY KEY, model_id bigint, datasource_id bigint, design_revision bigint, fields_json jsonb, attempt_id bigint,
                     datasource_type text, datasource_name text, model_name text, model_alias text, schema_name text,
                     table_name text, publish_mode text, status text, ddl_sql text, message text, description text, remark text,
                     creator text, updater text, create_time timestamp, update_time timestamp, deleted smallint DEFAULT 0
@@ -71,11 +74,13 @@ class ModelMaterializedPagePostgreSqlTest {
                     (106, '已删除模型', 'deleted', 'DIMENSION', 3, 8, 1, 1),
                     (107, '未发布模型', 'unpublished', 'DIMENSION', 3, 8, 1, 0);
                 INSERT INTO dh_modeling_deployment_attempt (id, finished_time) VALUES
-                    (1, '2030-01-01'), (2, '2026-10-01'), (3, '2026-10-02');
-                INSERT INTO dh_modeling_model_materialized (id, model_id, datasource_id, attempt_id, status, update_time) VALUES
-                    (1, 101, 6, 1, 'FAIL', '2026-09-01'),
-                    (2, 101, 7, 2, 'SUCCESS', '2026-10-01'),
-                    (3, 102, 7, 3, 'SUCCESS', '2026-10-02');
+                    (1, NULL), (2, '2026-10-01'), (3, '2026-10-02'), (4, '2026-09-02');
+                INSERT INTO dh_modeling_model_materialized
+                    (id, model_id, datasource_id, attempt_id, status, table_name, publish_mode, update_time) VALUES
+                    (1, 101, 6, 1, 'UNKNOWN', 'target_A_100%', 'INCREMENT', '2026-09-01'),
+                    (2, 101, 7, 2, 'SUCCESS', 'target_b', 'REBUILD', '2026-10-01'),
+                    (3, 102, 7, 3, 'SUCCESS', 'target_b2', 'INCREMENT', '2026-10-02'),
+                    (4, 102, 6, 4, 'FAIL', 'target_a2', 'INCREMENT', '2026-09-02');
                 """);
         var properties = new Properties(); properties.setProperty("user", user); properties.setProperty("currentSchema", schema);
         var configuration = new MybatisConfiguration(); configuration.setMapUnderscoreToCamelCase(true);
@@ -112,17 +117,57 @@ class ModelMaterializedPagePostgreSqlTest {
         }
     }
 
-    @Test void targetAndStatusFiltersApplyToLatestDeploymentInsteadOfHistoricalSuccessOrFailure() {
-        var request = request(); request.setPublishStatus("FAIL"); request.setDatasourceId(6L);
+    @Test void unknownTargetRemainsSearchableAfterASecondTargetSucceeds() {
+        var request = request();
+        request.setPublishStatus("UNKNOWN");
+        var result = page(request);
+        assertEquals(1L, result.getTotal());
+        var item = result.getList().getFirst();
+        assertEquals(101L, item.getModelId());
+        assertEquals(1L, item.getMaterializedId());
+        assertEquals(6L, item.getDatasourceId());
+        assertEquals("UNKNOWN", item.getPublishStatus());
+
+        request.setDatasourceId(6L);
+        assertEquals(List.of(101L), ids(request));
+        request.setTableName("a_100%");
+        request.setPublishMode("increment");
+        assertEquals(List.of(101L), ids(request));
+        request.setTableName("a_100");
+        request.setPublishStatus("SUCCESS");
         assertEquals(List.of(), ids(request));
-        request.setPublishStatus("SUCCESS"); request.setDatasourceId(7L);
+        request.setDatasourceId(7L);
+        request.setTableName(null);
+        request.setPublishMode(null);
         assertEquals(List.of(102L, 101L), ids(request));
     }
 
+    @Test void filteredPublishTimeSortUsesMatchingTargetsFromTheSamePage() {
+        var request = request();
+        request.setDatasourceId(6L);
+        request.setSortField("publishTime");
+        request.setSortOrder("asc");
+        request.setPageSize(1);
+        var first = page(request);
+        assertEquals(2L, first.getTotal());
+        assertEquals(4L, first.getList().getFirst().getMaterializedId());
+        request.setPageNo(2);
+        assertEquals(1L, page(request).getList().getFirst().getMaterializedId());
+        request.setPublishStatus("FAIL");
+        request.setPageNo(1);
+        var filtered = page(request);
+        assertEquals(1L, filtered.getTotal());
+        assertEquals(4L, filtered.getList().getFirst().getMaterializedId());
+    }
+
     private List<Long> ids(ModelMaterializedPageReqVO request) {
+        return page(request).getList().stream().map(ModelMaterializedRespVO::getModelId).toList();
+    }
+
+    private PageResult<ModelMaterializedRespVO> page(ModelMaterializedPageReqVO request) {
         try (var session = sessions.openSession()) {
             return service(session.getMapper(LogicModelMapper.class), session.getMapper(ModelMaterializedMapper.class))
-                    .getPage(request).getList().stream().map(ModelMaterializedRespVO::getModelId).toList();
+                    .getPage(request);
         }
     }
 

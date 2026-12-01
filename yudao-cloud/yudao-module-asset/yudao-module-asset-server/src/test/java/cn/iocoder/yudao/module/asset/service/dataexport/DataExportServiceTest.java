@@ -21,6 +21,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayInputStream;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -39,6 +41,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -95,7 +98,7 @@ class DataExportServiceTest {
 
         assertThatThrownBy(() -> service.submit(submit())).isInstanceOf(ServiceException.class)
                 .hasMessageContaining("asset_data_export");
-        verify(mapper).transit(eq(5L), eq("PENDING"), eq("FAILED"), anyString(), isNull(), isNull());
+        verify(mapper).finishRejectedStart(5L);
     }
 
     @Test
@@ -105,12 +108,12 @@ class DataExportServiceTest {
             ((DataExportRequestDO) invocation.getArgument(0)).setId(5L);
             return 1;
         });
-        when(bpm.createProcessInstance(eq(9L), any())).thenThrow(new IllegalStateException("read timeout"));
+        when(bpm.createProcessInstance(eq(9L), any())).thenThrow(new ServiceException(500, "transport error"));
         when(bpm.getProcessInstanceIdByBusinessKey(DataExportService.PROCESS_KEY, "5"))
                 .thenReturn(CommonResult.success("existing"));
         assertThat(service.submit(submit())).isEqualTo(5L);
         verify(mapper).bindProcess(5L, "existing");
-        verify(mapper, never()).transit(anyLong(), anyString(), anyString(), any(), any(), any());
+        verify(mapper, never()).finishRejectedStart(5L);
     }
 
     @Test
@@ -124,15 +127,97 @@ class DataExportServiceTest {
         when(bpm.getCompletedResults(DataExportService.PROCESS_KEY, Set.of("pi-1")))
                 .thenReturn(CommonResult.success(List.of(result)));
         service.handleBpmStatus(event("pi-1", 3));
-        verify(mapper, never()).transit(anyLong(), anyString(), anyString(), any(), any(), any());
+        verify(mapper, never()).transitConfirmed(anyLong(), anyString(), anyString(), anyString(), any(), any(), any());
         result.setBusinessKey("999");
         service.handleBpmStatus(event("pi-1", 2));
-        verify(mapper, never()).transit(anyLong(), anyString(), anyString(), any(), any(), any());
+        verify(mapper, never()).transitConfirmed(anyLong(), anyString(), anyString(), anyString(), any(), any(), any());
         result.setBusinessKey("5");
         service.handleBpmStatus(event("pi-1", 2));
-        verify(mapper).transit(eq(5L), eq("PENDING"), eq("APPROVED"), any(), eq(finished), eq(finished.plusHours(24)));
+        verify(mapper).transitConfirmed(eq(5L), eq("pi-1"), eq("PENDING"), eq("APPROVED"), any(),
+                eq(finished), eq(finished.plusHours(24)));
         service.handleBpmStatus(event("pi-other", 3));
         verify(bpm, never()).getCompletedResults(DataExportService.PROCESS_KEY, Set.of("pi-other"));
+    }
+
+    @Test
+    void unboundWithdrawalWaitsForBusinessKeyAndConfirmedTerminal() {
+        DataExportRequestDO record = record("PENDING");
+        var clock = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
+        ReflectionTestUtils.setField(service, "clock", clock);
+        var now = LocalDateTime.now(clock);
+        when(mapper.selectById(5L)).thenReturn(record);
+        when(mapper.requestCancellation(5L, 9L, now)).thenAnswer(call -> {
+            record.setStatus("CANCEL_PENDING");
+            return 1;
+        });
+        when(mapper.claimCancellation(5L, now, now.plusMinutes(5))).thenReturn(1);
+        when(bpm.getProcessInstanceIdByBusinessKey(DataExportService.PROCESS_KEY, "5"))
+                .thenThrow(new IllegalStateException("BPM 暂不可达"))
+                .thenReturn(CommonResult.success(null), CommonResult.success("pi-1"));
+        when(mapper.bindProcess(5L, "pi-1")).thenReturn(1);
+
+        service.cancel(5L);
+        assertThat(record.getStatus()).isEqualTo("CANCEL_PENDING");
+        verify(bpm, never()).cancelProcessInstanceByStartUser(anyLong(), anyString(), anyString());
+        verify(mapper, never()).transitConfirmed(anyLong(), anyString(), anyString(), anyString(), any(), any(), any());
+
+        ReflectionTestUtils.setField(service, "clock", Clock.offset(clock, Duration.ofMinutes(6)));
+        when(mapper.selectDueCancellations(now.plusMinutes(6))).thenReturn(List.of(record));
+        when(mapper.claimCancellation(5L, now.plusMinutes(6), now.plusMinutes(11))).thenReturn(1);
+        assertThat(service.reconcileDueCancellations()).isTrue();
+        verify(bpm, never()).cancelProcessInstanceByStartUser(anyLong(), anyString(), anyString());
+        verify(mapper, never()).transitConfirmed(anyLong(), anyString(), anyString(), anyString(), any(), any(), any());
+
+        ReflectionTestUtils.setField(service, "clock", Clock.offset(clock, Duration.ofMinutes(12)));
+        when(mapper.selectDueCancellations(now.plusMinutes(12))).thenReturn(List.of(record));
+        when(mapper.claimCancellation(5L, now.plusMinutes(12), now.plusMinutes(17))).thenReturn(1);
+        when(bpm.getCompletedResults(DataExportService.PROCESS_KEY, Set.of("pi-1")))
+                .thenReturn(CommonResult.success(List.of()), CommonResult.success(List.of(terminal("pi-1", 4, now))));
+        when(bpm.cancelProcessInstanceByStartUser(eq(9L), eq("pi-1"), anyString()))
+                .thenThrow(new IllegalStateException("撤回回执超时"));
+
+        assertThat(service.reconcileDueCancellations()).isTrue();
+        verify(bpm).cancelProcessInstanceByStartUser(eq(9L), eq("pi-1"), anyString());
+        verify(mapper).transitConfirmed(eq(5L), eq("pi-1"), eq("CANCEL_PENDING"), eq("CANCELED"),
+                anyString(), isNull(), isNull());
+    }
+
+    @Test
+    void approvalCompletingAfterWithdrawalDoesNotGrantDownload() {
+        DataExportRequestDO record = record("CANCEL_PENDING");
+        record.setProcessInstanceId("pi-1");
+        when(mapper.selectById(5L)).thenReturn(record);
+        when(bpm.getCompletedResults(DataExportService.PROCESS_KEY, Set.of("pi-1")))
+                .thenReturn(CommonResult.success(List.of(terminal("pi-1", 2, LocalDateTime.now()))));
+
+        service.handleBpmStatus(event("pi-1", 2));
+
+        verify(mapper).transitConfirmed(eq(5L), eq("pi-1"), eq("CANCEL_PENDING"), eq("CANCELED"),
+                anyString(), isNull(), isNull());
+        verify(bpm, never()).cancelProcessInstanceByStartUser(anyLong(), anyString(), anyString());
+    }
+
+    @Test
+    void withdrawalCannotOverrideApprovalWinningLocalTransition() {
+        when(mapper.selectById(5L)).thenReturn(record("PENDING"), record("APPROVED"));
+
+        assertThatThrownBy(() -> service.cancel(5L)).isInstanceOf(ServiceException.class);
+        verifyNoInteractions(bpm);
+    }
+
+    @Test
+    void withdrawalNeverCancelsMismatchedBusinessKeyBinding() {
+        var record = record("CANCEL_PENDING");
+        record.setProcessInstanceId("pi-1");
+        when(mapper.selectById(5L)).thenReturn(record);
+        when(mapper.claimCancellation(eq(5L), any(), any())).thenReturn(1);
+        when(bpm.getProcessInstanceIdByBusinessKey(DataExportService.PROCESS_KEY, "5"))
+                .thenReturn(CommonResult.success("pi-other"));
+
+        service.cancel(5L);
+
+        verify(bpm, never()).cancelProcessInstanceByStartUser(anyLong(), anyString(), anyString());
+        verify(mapper, never()).transitConfirmed(anyLong(), anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
@@ -216,6 +301,11 @@ class DataExportServiceTest {
         event.setStatus(status);
         event.setBusinessKey("5");
         return event;
+    }
+
+    private static BpmProcessInstanceResultRespDTO terminal(String instanceId, int status, LocalDateTime time) {
+        return new BpmProcessInstanceResultRespDTO().setId(instanceId).setBusinessKey("5")
+                .setProcessDefinitionKey(DataExportService.PROCESS_KEY).setStatus(status).setEndTime(time);
     }
 
     private static DataQueryResultRespVO result() {

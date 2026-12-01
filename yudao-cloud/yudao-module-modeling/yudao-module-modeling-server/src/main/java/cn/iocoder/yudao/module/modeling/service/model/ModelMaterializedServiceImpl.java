@@ -2,10 +2,12 @@ package cn.iocoder.yudao.module.modeling.service.model;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.pojo.PageParam;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.mybatis.core.util.MyBatisUtils;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.ModelFieldItem;
 import cn.iocoder.yudao.module.modeling.controller.admin.logictable.vo.LogicTableCatNodeRespVO;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.materialized.*;
@@ -42,7 +44,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -60,11 +61,8 @@ import static cn.iocoder.yudao.module.modeling.enums.ErrorCodeConstants.*;
 @Validated
 public class ModelMaterializedServiceImpl implements ModelMaterializedService {
 
-    /** 仅固定领域子查询参与排序，客户端的字段名和方向不会进入 SQL。 */
-    private static final String LATEST_PUBLISH_TIME_SQL = "(SELECT a.finished_time FROM dh_modeling_model_materialized m "
-            + "LEFT JOIN dh_modeling_deployment_attempt a ON a.id = m.attempt_id AND a.deleted = 0 "
-            + "WHERE m.model_id = dh_modeling_logic_model.id AND m.deleted = 0 "
-            + "ORDER BY m.update_time DESC, m.id DESC LIMIT 1)";
+    private static final String TARGET_FROM = " FROM dh_modeling_model_materialized m ";
+    private static final String TARGET_WHERE = " WHERE m.model_id = dh_modeling_logic_model.id AND m.deleted = 0";
 
     @Resource
     private ModelMaterializedMapper materializedMapper;
@@ -122,13 +120,13 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
      */
     @Override
     public PageResult<ModelMaterializedRespVO> getPage(ModelMaterializedPageReqVO reqVO) {
-        String publishStatus = resolvePublishStatusFilter(reqVO);
-        PublishStatusScope statusScope = resolveStatusScope(publishStatus, reqVO);
-        if (statusScope.empty()) {
+        var filter = new TargetFilter(resolvePublishStatusFilter(reqVO), reqVO.getDatasourceId(),
+                StrUtil.trim(reqVO.getTableName()), StrUtil.trim(reqVO.getPublishMode()));
+        if (filter.unpublished() && filter.hasTargetFilter()) {
             return PageResult.empty();
         }
 
-        LambdaQueryWrapperX<LogicModelDO> wrapper = new LambdaQueryWrapperX<LogicModelDO>();
+        var wrapper = new MaterializedPageQuery();
         wrapper.eqIfPresent(LogicModelDO::getId, reqVO.getModelId())
                 .likeIfPresent(LogicModelDO::getName, reqVO.getName())
                 .likeIfPresent(LogicModelDO::getCode, reqVO.getCode())
@@ -141,21 +139,33 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
                 .eqIfPresent(LogicModelDO::getSubjectDomainId, reqVO.getSubjectDomainId());
         // 只发布逻辑模型里已启用的记录；0 禁用、空都不进入列表
         wrapper.eq(LogicModelDO::getEnabled, 1);
-        if ("publishTime".equals(reqVO.getSortField())) {
-            wrapper.last("ORDER BY " + LATEST_PUBLISH_TIME_SQL
+        String targetWhere = wrapper.bindTargetWhere(filter);
+        if (filter.unpublished()) {
+            wrapper.apply("NOT EXISTS (SELECT 1" + TARGET_FROM + TARGET_WHERE + ")");
+        } else if (filter.active()) {
+            wrapper.apply("EXISTS (SELECT 1" + TARGET_FROM + targetWhere + ")");
+        }
+        boolean sortByPublishTime = "publishTime".equals(reqVO.getSortField());
+        if (sortByPublishTime) {
+            wrapper.last("ORDER BY (SELECT a.finished_time" + TARGET_FROM
+                    + "LEFT JOIN dh_modeling_deployment_attempt a ON a.id = m.attempt_id AND a.deleted = 0"
+                    + targetWhere + " ORDER BY m.update_time DESC, m.id DESC LIMIT 1)"
                     + ("asc".equals(reqVO.getSortOrder()) ? " ASC" : " DESC") + " NULLS LAST, id DESC");
         } else {
             wrapper.orderBy(true, "asc".equals(reqVO.getSortOrder()), LogicModelDO::getId);
         }
-        if (statusScope.unpublished()) {
-            if (CollUtil.isNotEmpty(statusScope.excludeModelIds())) {
-                wrapper.notIn(LogicModelDO::getId, statusScope.excludeModelIds());
-            }
-        } else if (statusScope.includeModelIds() != null) {
-            wrapper.in(LogicModelDO::getId, statusScope.includeModelIds());
-        }
 
-        PageResult<LogicModelDO> page = logicModelMapper.selectPage(reqVO, wrapper);
+        PageResult<LogicModelDO> page;
+        if (sortByPublishTime && filter.active() && !filter.unpublished()
+                && !Objects.equals(reqVO.getPageSize(), PageParam.PAGE_SIZE_NONE)) {
+            // 参数化的排序子查询不能原样进入聚合计数，使用 MyBatis Plus 的外层计数方式。
+            var modelPage = MyBatisUtils.<LogicModelDO>buildPage(reqVO);
+            modelPage.setOptimizeCountSql(false);
+            logicModelMapper.selectPage(modelPage, wrapper);
+            page = new PageResult<>(modelPage.getRecords(), modelPage.getTotal());
+        } else {
+            page = logicModelMapper.selectPage(reqVO, wrapper);
+        }
         if (CollUtil.isEmpty(page.getList())) {
             return new PageResult<>(Collections.emptyList(), page.getTotal());
         }
@@ -166,7 +176,9 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
 
         List<ModelMaterializedRespVO> list = new ArrayList<>(page.getList().size());
         for (LogicModelDO model : page.getList()) {
-            list.add(toListItem(model, matByModel.getOrDefault(model.getId(), List.of())));
+            var selected = matByModel.getOrDefault(model.getId(), List.of()).stream()
+                    .filter(filter::matches).findFirst().orElse(null);
+            list.add(toListItem(model, selected));
         }
         fillModelHierarchy(list);
         fillPresentation(list);
@@ -184,7 +196,7 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
         ModelMaterializedDO row = requireMaterialized(id);
         // 与统一模型目录一致，当前采用平台内全可见；存在性与读取入口由模型服务统一处理。
         LogicModelDO model = logicModelService.getModel(row.getModelId());
-        ModelMaterializedRespVO resp = toListItem(model, List.of(row));
+        ModelMaterializedRespVO resp = toListItem(model, row);
         fillModelHierarchy(List.of(resp));
         fillPresentation(List.of(resp));
         fillDetail(resp);
@@ -198,9 +210,15 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
      * @return 模型物化响应数据
      */
     @Override
-    public ModelMaterializedRespVO getByModelId(Long modelId) {
+    public ModelMaterializedRespVO getByModelId(Long modelId, Long materializedId) {
         LogicModelDO model = logicModelService.getModel(modelId);
-        ModelMaterializedRespVO resp = toListItem(model, materializedMapper.selectListByModelIds(List.of(modelId)));
+        var targets = materializedMapper.selectListByModelIds(List.of(modelId));
+        ModelMaterializedDO selected = materializedId == null
+                ? (targets.isEmpty() ? null : targets.getFirst())
+                : targets.stream().filter(row -> Objects.equals(row.getId(), materializedId)).findFirst()
+                        .orElseThrow(() -> exception(MODEL_MATERIALIZED_NOT_EXISTS));
+        ModelMaterializedRespVO resp = toListItem(model, selected);
+        resp.setTargets(BeanUtils.toBean(targets, ModelMaterializedRespVO.Target.class));
         fillModelHierarchy(List.of(resp));
         fillPresentation(List.of(resp));
         fillDetail(resp);
@@ -608,43 +626,6 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
     }
 
     /**
-     * 按发布态收敛逻辑模型 ID：未发布=排除已有物化；其它态=仅保留「最新物化状态」匹配的模型。
-     */
-    private PublishStatusScope resolveStatusScope(String publishStatus, ModelMaterializedPageReqVO reqVO) {
-        boolean targetFilter = reqVO.getDatasourceId() != null || StrUtil.isNotBlank(reqVO.getTableName())
-                || StrUtil.isNotBlank(reqVO.getPublishMode());
-        if (StrUtil.isBlank(publishStatus) && !targetFilter) {
-            return PublishStatusScope.none();
-        }
-        String status = StrUtil.trim(publishStatus);
-        List<ModelMaterializedDO> all = materializedMapper.selectAllForLatestStatus();
-        Map<Long, ModelMaterializedDO> latestByModel = new LinkedHashMap<>();
-        for (ModelMaterializedDO row : all) {
-            if (row.getModelId() == null) {
-                continue;
-            }
-            latestByModel.putIfAbsent(row.getModelId(), row);
-        }
-        if (ModelMaterializedDO.STATUS_UNPUBLISHED.equalsIgnoreCase(status)) {
-            if (targetFilter) {
-                return PublishStatusScope.include(Set.of());
-            }
-            return PublishStatusScope.unpublished(latestByModel.keySet());
-        }
-        Set<Long> matched = latestByModel.entrySet().stream()
-                .filter(e -> StrUtil.isBlank(status) || status.equalsIgnoreCase(e.getValue().getStatus()))
-                .filter(e -> reqVO.getDatasourceId() == null || Objects.equals(reqVO.getDatasourceId(),
-                        e.getValue().getDatasourceId()))
-                .filter(e -> StrUtil.isBlank(reqVO.getTableName()) || StrUtil.containsIgnoreCase(
-                        e.getValue().getTableName(), reqVO.getTableName()))
-                .filter(e -> StrUtil.isBlank(reqVO.getPublishMode()) || reqVO.getPublishMode()
-                        .equalsIgnoreCase(e.getValue().getPublishMode()))
-                .map(Map.Entry::getKey)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        return PublishStatusScope.include(matched);
-    }
-
-    /**
      * 获取模型物化的分组物化按模型。
      *
      * @param rows 待处理的行数据
@@ -668,10 +649,10 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
      * 转换为列表项。
      *
      * @param model 模型
-     * @param mats 物化记录
+     * @param selected 当前展示的物化目标
      * @return 模型物化响应数据
      */
-    private ModelMaterializedRespVO toListItem(LogicModelDO model, List<ModelMaterializedDO> mats) {
+    private ModelMaterializedRespVO toListItem(LogicModelDO model, ModelMaterializedDO selected) {
         ModelMaterializedRespVO item = new ModelMaterializedRespVO();
         item.setModelId(model.getId());
         item.setModelAlias(model.getName());
@@ -692,26 +673,25 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
         item.setDocumentType(model.getDocumentType());
         item.setDocumentId(model.getDocumentId());
         item.setContactNumber(model.getContactNumber());
-        if (CollUtil.isEmpty(mats)) {
+        if (selected == null) {
             item.setPublishStatus(ModelMaterializedDO.STATUS_UNPUBLISHED);
             item.setStatus(ModelMaterializedDO.STATUS_UNPUBLISHED);
             return item;
         }
-        ModelMaterializedDO latest = mats.get(0);
-        item.setId(latest.getId());
-        item.setMaterializedId(latest.getId());
-        item.setPublishStatus(latest.getStatus());
-        item.setStatus(latest.getStatus());
-        item.setDatasourceId(latest.getDatasourceId());
-        item.setDesignRevision(latest.getDesignRevision());
-        item.setAttemptId(latest.getAttemptId());
-        item.setDatasourceType(latest.getDatasourceType());
-        item.setDatasourceName(latest.getDatasourceName());
-        item.setSchemaName(latest.getSchemaName());
-        item.setTableName(latest.getTableName());
-        item.setPublishMode(latest.getPublishMode());
-        item.setDdlSql(latest.getDdlSql());
-        item.setMessage(latest.getMessage());
+        item.setId(selected.getId());
+        item.setMaterializedId(selected.getId());
+        item.setPublishStatus(selected.getStatus());
+        item.setStatus(selected.getStatus());
+        item.setDatasourceId(selected.getDatasourceId());
+        item.setDesignRevision(selected.getDesignRevision());
+        item.setAttemptId(selected.getAttemptId());
+        item.setDatasourceType(selected.getDatasourceType());
+        item.setDatasourceName(selected.getDatasourceName());
+        item.setSchemaName(selected.getSchemaName());
+        item.setTableName(selected.getTableName());
+        item.setPublishMode(selected.getPublishMode());
+        item.setDdlSql(selected.getDdlSql());
+        item.setMessage(selected.getMessage());
         return item;
     }
 
@@ -940,39 +920,48 @@ public class ModelMaterializedServiceImpl implements ModelMaterializedService {
         hierarchyResolver.fillHierarchy(list);
     }
 
-    private record PublishStatusScope(boolean unpublished, Set<Long> excludeModelIds,
-                                      Set<Long> includeModelIds, boolean empty) {
+    private record TargetFilter(String status, Long datasourceId, String tableName, String publishMode) {
 
-        /**
-         * 获取发布状态范围的空范围。
-         *
-         * @return 发布状态范围
-         */
-        static PublishStatusScope none() {
-            return new PublishStatusScope(false, null, null, false);
+        boolean unpublished() {
+            return ModelMaterializedDO.STATUS_UNPUBLISHED.equalsIgnoreCase(status);
         }
 
-        /**
-         * 获取发布状态范围的未发布。
-         *
-         * @param excludeModelIds 排除模型编号集合
-         * @return 发布状态范围
-         */
-        static PublishStatusScope unpublished(Set<Long> excludeModelIds) {
-            return new PublishStatusScope(true, excludeModelIds, null, false);
+        boolean active() {
+            return StrUtil.isNotBlank(status) || hasTargetFilter();
         }
 
-        /**
-         * 获取发布状态范围的包含。
-         *
-         * @param includeModelIds 包含模型编号集合
-         * @return 发布状态范围
-         */
-        static PublishStatusScope include(Set<Long> includeModelIds) {
-            if (CollUtil.isEmpty(includeModelIds)) {
-                return new PublishStatusScope(false, null, Set.of(), true);
+        boolean hasTargetFilter() {
+            return datasourceId != null || StrUtil.isNotBlank(tableName) || StrUtil.isNotBlank(publishMode);
+        }
+
+        boolean matches(ModelMaterializedDO row) {
+            return (StrUtil.isBlank(status) || status.equalsIgnoreCase(row.getStatus()))
+                    && (datasourceId == null || datasourceId.equals(row.getDatasourceId()))
+                    && (StrUtil.isBlank(tableName) || StrUtil.containsIgnoreCase(row.getTableName(), tableName))
+                    && (StrUtil.isBlank(publishMode) || publishMode.equalsIgnoreCase(row.getPublishMode()));
+        }
+    }
+
+    /** 存在性筛选与发布时间排序使用同一目标条件；筛选值始终通过 MyBatis 绑定。 */
+    private static final class MaterializedPageQuery extends LambdaQueryWrapperX<LogicModelDO> {
+
+        String bindTargetWhere(TargetFilter filter) {
+            var where = new StringBuilder(TARGET_WHERE);
+            if (!filter.unpublished() && StrUtil.isNotBlank(filter.status())) {
+                where.append(formatSqlMaybeWithParam(" AND UPPER(m.status) = UPPER({0})", filter.status()));
             }
-            return new PublishStatusScope(false, null, includeModelIds, false);
+            if (filter.datasourceId() != null) {
+                where.append(formatSqlMaybeWithParam(" AND m.datasource_id = {0}", filter.datasourceId()));
+            }
+            if (StrUtil.isNotBlank(filter.tableName())) {
+                where.append(formatSqlMaybeWithParam(
+                        " AND POSITION(LOWER({0}) IN LOWER(m.table_name)) > 0", filter.tableName()));
+            }
+            if (StrUtil.isNotBlank(filter.publishMode())) {
+                where.append(formatSqlMaybeWithParam(
+                        " AND UPPER(m.publish_mode) = UPPER({0})", filter.publishMode()));
+            }
+            return where.toString();
         }
     }
 

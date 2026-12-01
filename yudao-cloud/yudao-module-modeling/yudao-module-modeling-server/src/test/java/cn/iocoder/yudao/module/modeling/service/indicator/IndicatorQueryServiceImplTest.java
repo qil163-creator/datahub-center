@@ -9,12 +9,16 @@ import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.model.CatalogRelationIdentity;
 import cn.iocoder.yudao.framework.dbswitch.core.service.AggregateQuerySql;
+import cn.iocoder.yudao.framework.security.core.LoginUser;
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.modeling.controller.admin.indicator.vo.*;
 import cn.iocoder.yudao.module.modeling.controller.admin.model.vo.ModelFieldItem;
 import cn.iocoder.yudao.module.modeling.dal.dataobject.businesscondition.BusinessConditionDO;
+import cn.iocoder.yudao.module.modeling.dal.dataobject.indicator.IndicatorBoardDO;
 import cn.iocoder.yudao.module.modeling.dal.dataobject.indicator.IndicatorModelDO;
 import cn.iocoder.yudao.module.modeling.dal.dataobject.model.ModelMaterializedDO;
 import cn.iocoder.yudao.module.modeling.dal.mysql.businesscondition.BusinessConditionMapper;
+import cn.iocoder.yudao.module.modeling.dal.mysql.indicator.IndicatorBoardMapper;
 import cn.iocoder.yudao.module.modeling.dal.mysql.indicator.IndicatorModelMapper;
 import cn.iocoder.yudao.module.modeling.dal.mysql.model.ModelMaterializedMapper;
 import cn.iocoder.yudao.module.modeling.service.model.ModelingDatabaseResolver;
@@ -22,6 +26,8 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
@@ -500,6 +506,56 @@ class IndicatorQueryServiceImplTest {
         assertTrue(result.getTimeSupported());
         assertEquals(List.of("MONTH"), result.getDerivedPeriods());
         verify(executor, never()).execute(any(), anyList(), anyList(), anyInt());
+    }
+
+    @Test
+    void boardRejectsIncompatibleSelectionAndPreservesValidDefinitionWithoutExecutingDataQuery() {
+        var boards = mock(IndicatorBoardMapper.class);
+        var boardService = new IndicatorBoardService();
+        ReflectionTestUtils.setField(boardService, "boardMapper", boards);
+        ReflectionTestUtils.setField(boardService, "queryService", service);
+        var widget = new IndicatorBoardSaveReqVO.Widget();
+        widget.setKey("w1");
+        widget.setTitle("指标趋势");
+        widget.setChartType("LINE");
+        widget.setQuery(request(List.of(3L), List.of("previous-indicator-field")));
+        var save = new IndicatorBoardSaveReqVO();
+        save.setName("经营看板");
+        save.setWidgets(List.of(widget));
+        SecurityFrameworkUtils.setLoginUser(new LoginUser().setId(7L).setUserType(2), new MockHttpServletRequest());
+        try {
+            var invalid = assertThrows(ServiceException.class, () -> boardService.create(save));
+            assertEquals(INDICATOR_BOARD_INVALID.getCode(), invalid.getCode());
+            assertTrue(invalid.getMessage().contains("组件【指标趋势】"));
+            assertTrue(invalid.getMessage().contains("previous-indicator-field"));
+            verifyNoInteractions(boards);
+
+            widget.getQuery().setDimensions(List.of("region-uid"));
+            boardService.create(save);
+            var inserted = ArgumentCaptor.forClass(IndicatorBoardDO.class);
+            verify(boards).insert(inserted.capture());
+            assertEquals(List.of(widget), IndicatorBoardService.widgets(inserted.getValue()));
+
+            save.setId(101L);
+            save.setExpectedRevision(2);
+            var current = new IndicatorBoardDO();
+            current.setId(save.getId());
+            current.setOwnerUserId(7L);
+            when(boards.selectById(101L)).thenReturn(current);
+            widget.getQuery().setTimeGrain("DAY");
+            assertCode(INDICATOR_BOARD_INVALID.getCode(), () -> boardService.update(save));
+            verify(boards, never()).updateByRevision(any(), anyInt());
+
+            widget.getQuery().setTimeGrain("MONTH");
+            when(boards.updateByRevision(any(), eq(2))).thenReturn(1);
+            boardService.update(save);
+            var updated = ArgumentCaptor.forClass(IndicatorBoardDO.class);
+            verify(boards).updateByRevision(updated.capture(), eq(2));
+            assertEquals(List.of(widget), IndicatorBoardService.widgets(updated.getValue()));
+            verifyNoInteractions(databases, executor, safetySecurityApi);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test

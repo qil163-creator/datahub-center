@@ -166,7 +166,7 @@ async function cancel(record: DataExportApi.Request) {
   busy.add(key);
   try {
     await cancelDataExport(record.id);
-    message.success('已撤回');
+    message.success('已提交撤回申请');
   } finally {
     busy.delete(key);
     await load();

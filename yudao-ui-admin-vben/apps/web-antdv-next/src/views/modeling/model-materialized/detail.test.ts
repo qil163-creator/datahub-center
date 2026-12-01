@@ -11,17 +11,23 @@ import * as api from '#/api/modeling/model-materialized';
 
 import Detail from './detail.vue';
 
-const shared = vi.hoisted(() => ({
-  access: { accessToken: 'session-a', refreshToken: '' },
-  route: {
-    params: { modelId: '9007199254740993123' },
-    meta: { activePath: '/model/models/model-materialized' },
-  },
-  push: vi.fn(),
-}));
+const shared = vi.hoisted(() => {
+  const query: { target?: string } = {};
+  return {
+    access: { accessToken: 'session-a', refreshToken: '' },
+    route: {
+      params: { modelId: '9007199254740993123' },
+      query,
+      meta: { activePath: '/model/models/model-materialized' },
+    },
+    push: vi.fn(),
+    replace: vi.fn(),
+    recover: vi.fn(),
+  };
+});
 vi.mock('vue-router', () => ({
   useRoute: () => shared.route,
-  useRouter: () => ({ push: shared.push }),
+  useRouter: () => ({ push: shared.push, replace: shared.replace }),
 }));
 vi.mock('@vben/stores', () => ({ useAccessStore: () => shared.access }));
 vi.mock('@vben/access', () => ({
@@ -73,6 +79,17 @@ vi.mock('antdv-next', () => {
       setup: (props) => () => h('span', props.description),
     }),
     Spin: container,
+    Select: defineComponent({
+      props: {
+        options: { type: Array<{ label: string; value: string }>, required: true },
+        value: { type: String, default: '' },
+      },
+      emits: ['update:value'],
+      setup: (props, { emit }) => () => h('select', {
+        value: props.value,
+        onChange: (event: Event) => emit('update:value', (event.target as HTMLSelectElement).value),
+      }, props.options.map(({ label, value }) => h('option', { value }, label))),
+    }),
     Modal: defineComponent({
       props: { open: Boolean, title: { type: String, default: '' } },
       setup:
@@ -117,7 +134,7 @@ vi.mock('./modules/publish-modal.vue', () => ({
 vi.mock('./modules/recovery-modal.vue', () => ({
   default: defineComponent({
     setup: (_, { expose }) => {
-      expose({ open: vi.fn() });
+      expose({ open: shared.recover });
       return () => null;
     },
   }),
@@ -171,7 +188,11 @@ beforeEach(() => {
   shared.access = reactive({ accessToken: 'session-a', refreshToken: '' });
   shared.route = reactive({
     params: { modelId: '9007199254740993123' },
+    query: {},
     meta: { activePath: '/model/models/model-materialized' },
+  });
+  shared.replace.mockImplementation(({ query }) => {
+    shared.route.query = query;
   });
   vi.mocked(api.getModelMaterializedByModel).mockImplementation(async (id) =>
     model(String(id)),
@@ -188,6 +209,37 @@ afterEach(() => {
 });
 
 describe('发布模型详情', () => {
+  it('切换此前结果未知的部署目标，并按其编号核验和筛选日志', async () => {
+    const a = '9007199254740993125';
+    const b = '9007199254740993127';
+    const targets = [
+      { id: b, datasourceId: 7, datasourceName: '目标乙', status: 'SUCCESS' },
+      { id: a, datasourceId: 6, datasourceName: '目标甲', status: 'UNKNOWN' },
+    ];
+    vi.mocked(api.getModelMaterializedByModel).mockImplementation(async (modelId, id) => ({
+      ...model(String(modelId)),
+      targets,
+      materializedId: id ?? b,
+      publishStatus: id === a ? 'UNKNOWN' : 'SUCCESS',
+    }));
+    await mount();
+
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="部署目标"]')!;
+    expect(select.textContent).toContain('目标甲 · 结果未知');
+    select.value = a;
+    select.dispatchEvent(new Event('change'));
+    await flush();
+    expect(api.getModelMaterializedByModel).toHaveBeenLastCalledWith(shared.route.params.modelId, a);
+    click('核验结果');
+    expect(shared.recover).toHaveBeenCalledWith(expect.objectContaining({ materializedId: a }));
+    click('发布日志');
+    await flush();
+    expect(api.getModelMaterializedLogPage).toHaveBeenLastCalledWith(expect.objectContaining({
+      modelId: shared.route.params.modelId,
+      materializedId: a,
+    }));
+  });
+
   it('字段列设置与刷新保留原有功能', async () => {
     await mount();
     const option = [...host.querySelectorAll('label')].find((label) =>
@@ -255,6 +307,27 @@ describe('发布模型详情', () => {
     await flush();
     expect(host.textContent).toContain('模型-9007199254740993124');
     expect(host.textContent).not.toContain('模型-9007199254740993123');
+  });
+
+  it('同一模型切换目标时丢弃旧目标的迟到响应', async () => {
+    const a = '9007199254740993125';
+    const b = '9007199254740993127';
+    shared.route.query.target = a;
+    const previous = Promise.withResolvers<ModelMaterializedApi.Materialized>();
+    vi.mocked(api.getModelMaterializedByModel).mockImplementation(async (modelId, targetId) =>
+      targetId === a
+        ? previous.promise
+        : { ...model(String(modelId)), materializedId: b, modelAlias: '已选择目标乙' },
+    );
+
+    await mount();
+    shared.route.query.target = b;
+    await flush();
+    previous.resolve({ ...model(), materializedId: a, modelAlias: '已离开的目标甲' });
+    await flush();
+
+    expect(host.textContent).toContain('已选择目标乙');
+    expect(host.textContent).not.toContain('已离开的目标甲');
   });
 
   it('日志按当前模型在服务端分页，登录会话变化清理旧日志', async () => {

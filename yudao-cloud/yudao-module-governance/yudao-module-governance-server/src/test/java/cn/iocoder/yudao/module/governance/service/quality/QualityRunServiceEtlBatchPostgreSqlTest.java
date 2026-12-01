@@ -98,7 +98,7 @@ class QualityRunServiceEtlBatchPostgreSqlTest {
         scope.setStatusColumn("_quality_status");
         scope.setAdmittedStatuses(statuses);
         scope.setAdmittedRowCount(admitted);
-        return ReflectionTestUtils.invokeMethod(executor, "executeRule", instanceId, task, connection,
+        return ReflectionTestUtils.invokeMethod(executor, "executeRule", QualityRuntimeFixture.lease(instanceId), task, connection,
                 route, object, rule, scope);
     }
 }

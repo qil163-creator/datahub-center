@@ -2,6 +2,7 @@ import { toTimestamp } from '#/views/dashboard/shared/module-overview/values';
 
 /** 导出申请状态文案（与后端 DataExportRequestDO 一致）。 */
 const STATUS: Record<string, { color: string; label: string }> = {
+  CANCEL_PENDING: { color: 'orange', label: '撤回处理中' },
   CANCELED: { color: 'default', label: '已撤回' },
   DOWNLOADED: { color: 'blue', label: '已下载' },
   FAILED: { color: 'red', label: '流程未能发起' },

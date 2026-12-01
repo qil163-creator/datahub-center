@@ -75,7 +75,7 @@ const loading = ref(false);
 const failed = ref(false);
 const optionsFailed = ref(false);
 const showSearch = ref(true);
-const pendingToggle = shallowRef<{ field: ToggleField; id: Id }>();
+const pendingToggle = shallowRef<{ field: ToggleField; id: string }>();
 const { active, scope } = useFullSyncScope();
 const request = useObjectRequest(() => scope.value);
 const optionRequest = useObjectRequest(() => scope.value);
@@ -102,7 +102,7 @@ const canToggle = (row: Wizard, field: ToggleField) =>
   (field === 'taskStatus' || row.config.executionMethod === 'CRON');
 const isToggling = (row: Wizard, field: ToggleField) =>
   pendingToggle.value?.field === field &&
-  String(pendingToggle.value.id) === String(row.id);
+  pendingToggle.value.id === String(row.id);
 const strategy = (value?: string) =>
   ({
     PARALLEL: '并行',
@@ -178,7 +178,7 @@ async function toggle(
 ) {
   if (pendingToggle.value || !canToggle(row, field)) return;
   const current = actionRequest.begin();
-  const pending = { field, id: row.id };
+  const pending = { field, id: String(row.id) };
   pendingToggle.value = pending;
   try {
     const latest = await getWizard(row.id);
@@ -472,6 +472,12 @@ watch(
                 <TableAction
                   :actions="[
                     {
+                      label: '详情',
+                      type: 'link',
+                      icon: ACTION_ICON.VIEW,
+                      onClick: () => details(row),
+                    },
+                    {
                       label: '配置',
                       type: 'link',
                       icon: ACTION_ICON.CONFIG,
@@ -480,14 +486,6 @@ watch(
                       onClick: () => openWizard(row),
                     },
                     {
-                      label: '详情',
-                      type: 'link',
-                      icon: ACTION_ICON.VIEW,
-                      onClick: () => details(row),
-                    },
-                  ]"
-                  :drop-down-actions="[
-                    {
                       label: '删除任务',
                       type: 'link',
                       danger: true,
@@ -495,12 +493,6 @@ watch(
                       ifShow: can('delete'),
                       disabled: !editable(row),
                       onClick: () => remove([row]),
-                    },
-                    {
-                      label: '配置详情',
-                      type: 'link',
-                      icon: ACTION_ICON.VIEW,
-                      onClick: () => details(row),
                     },
                   ]"
                 />

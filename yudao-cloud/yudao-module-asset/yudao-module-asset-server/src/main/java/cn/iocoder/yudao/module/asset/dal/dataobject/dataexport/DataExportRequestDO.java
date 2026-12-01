@@ -27,6 +27,8 @@ public class DataExportRequestDO extends BaseDO {
     public static final String STATUS_APPROVED = "APPROVED";
     /** 已驳回。 */
     public static final String STATUS_REJECTED = "REJECTED";
+    /** 已提出撤回，等待核对 BPM 终态。 */
+    public static final String STATUS_CANCEL_PENDING = "CANCEL_PENDING";
     /** 已撤回。 */
     public static final String STATUS_CANCELED = "CANCELED";
     /** 已下载（一次性）。 */
@@ -64,6 +66,8 @@ public class DataExportRequestDO extends BaseDO {
     private LocalDateTime downloadTime;
     /** 下载的行数 */
     private Integer downloadRows;
+    /** 撤回对账下次可领取时间。 */
+    private LocalDateTime cancelRetryAt;
     /** 乐观锁修订号 */
     private Integer revision;
 }

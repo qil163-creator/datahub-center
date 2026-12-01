@@ -89,33 +89,14 @@ public class IndicatorQueryServiceImpl implements IndicatorQueryService {
 
     @Override
     public IndicatorQueryRespVO query(IndicatorQueryReqVO request) {
-        Resolution resolution = resolve(request.getIndicatorIds());
-        AggregateQuerySql.TimeGrain grain = effectiveGrain(request.getTimeGrain(), resolution.leaves.values());
-        LocalDate start = null;
-        LocalDate end = null;
-        if (request.getTimeRange() != null) {
-            start = date(request.getTimeRange().getStart(), "开始日期");
-            end = date(request.getTimeRange().getEnd(), "结束日期");
-            if (end.isBefore(start)) {
-                throw exception(INDICATOR_QUERY_INVALID, "结束日期不能早于开始日期");
-            }
-            if (ChronoUnit.DAYS.between(start, end) > MAX_RANGE_DAYS) {
-                throw exception(INDICATOR_QUERY_INVALID, "时间范围不能超过 " + MAX_RANGE_DAYS + " 天");
-            }
-        }
-        List<String> dimensions = request.getDimensions() == null ? List.of() : request.getDimensions();
-        if (new LinkedHashSet<>(dimensions).size() != dimensions.size()) {
-            throw exception(INDICATOR_QUERY_INVALID, "维度字段不能重复");
-        }
-        List<IndicatorQueryReqVO.Filter> filters = request.getFilters() == null ? List.of() : request.getFilters();
+        PreparedQuery prepared = prepare(request);
+        Resolution resolution = prepared.resolution();
+        AggregateQuerySql.TimeGrain grain = prepared.grain();
+        LocalDate start = prepared.start();
+        LocalDate end = prepared.end();
+        List<String> dimensions = prepared.dimensions();
+        Map<Long, LeafPlan> plans = prepared.plans();
         int limit = request.getLimit() == null ? DEFAULT_LIMIT : request.getLimit();
-        boolean timed = grain != null || start != null;
-        requireNumericForComposites(resolution);
-
-        Map<Long, LeafPlan> plans = new LinkedHashMap<>();
-        for (IndicatorModelDO leaf : resolution.leaves.values()) {
-            plans.put(leaf.getId(), plan(leaf, resolution.bases, dimensions, filters, timed, true));
-        }
 
         // 同一数据源的基础指标复用同一只读连接。
         Map<Long, List<LeafPlan>> byDatasource = new LinkedHashMap<>();
@@ -199,6 +180,44 @@ public class IndicatorQueryServiceImpl implements IndicatorQueryService {
         response.setCalibers(resolution.requested.stream().map(indicator -> caliber(indicator, resolution, plans))
                 .toList());
         return response;
+    }
+
+    @Override
+    public void validateDefinition(IndicatorQueryReqVO request, boolean requireTimeGrain) {
+        if (prepare(request).grain() == null && requireTimeGrain) {
+            throw exception(INDICATOR_QUERY_INVALID, "折线图和柱状图需要选择时间粒度");
+        }
+    }
+
+    /** 读取平台保存的指标与来源定义并校验查询条件。 */
+    private PreparedQuery prepare(IndicatorQueryReqVO request) {
+        Resolution resolution = resolve(request.getIndicatorIds());
+        AggregateQuerySql.TimeGrain grain = effectiveGrain(request.getTimeGrain(), resolution.leaves.values());
+        LocalDate start = null;
+        LocalDate end = null;
+        if (request.getTimeRange() != null) {
+            start = date(request.getTimeRange().getStart(), "开始日期");
+            end = date(request.getTimeRange().getEnd(), "结束日期");
+            if (end.isBefore(start)) {
+                throw exception(INDICATOR_QUERY_INVALID, "结束日期不能早于开始日期");
+            }
+            if (ChronoUnit.DAYS.between(start, end) > MAX_RANGE_DAYS) {
+                throw exception(INDICATOR_QUERY_INVALID, "时间范围不能超过 " + MAX_RANGE_DAYS + " 天");
+            }
+        }
+        List<String> dimensions = request.getDimensions() == null ? List.of() : request.getDimensions();
+        if (new LinkedHashSet<>(dimensions).size() != dimensions.size()) {
+            throw exception(INDICATOR_QUERY_INVALID, "维度字段不能重复");
+        }
+        List<IndicatorQueryReqVO.Filter> filters = request.getFilters() == null ? List.of() : request.getFilters();
+        boolean timed = grain != null || start != null;
+        requireNumericForComposites(resolution);
+
+        Map<Long, LeafPlan> plans = new LinkedHashMap<>();
+        for (IndicatorModelDO leaf : resolution.leaves.values()) {
+            plans.put(leaf.getId(), plan(leaf, resolution.bases, dimensions, filters, timed, true));
+        }
+        return new PreparedQuery(resolution, grain, start, end, dimensions, plans);
     }
 
     @Override
@@ -793,6 +812,10 @@ public class IndicatorQueryServiceImpl implements IndicatorQueryService {
     }
 
     // ========== 内部结构 ==========
+
+    private record PreparedQuery(Resolution resolution, AggregateQuerySql.TimeGrain grain, LocalDate start,
+                                 LocalDate end, List<String> dimensions, Map<Long, LeafPlan> plans) {
+    }
 
     /** 请求指标与依赖展开结果。 */
     private static final class Resolution {

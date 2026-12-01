@@ -158,14 +158,15 @@ public class DataApiServiceImpl implements DataApiService {
      * @param id 记录编号
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void deleteDataApi(Long id) {
-        DataApiDO dataApi = validateDataApiExists(id);
+        // 与发布共用 API 行锁，获取锁后重新判断当前状态和授权引用。
+        DataApiDO dataApi = validateDataApiExistsForUpdate(id);
         if (dataApi.getStatus() != null && dataApi.getStatus() == DataApiDO.STATUS_ONLINE) {
             throw exception(DATA_API_RELEASED_CANNOT_MODIFY);
         }
         // 退役检查同时覆盖旧协议聚合与 v2 来源账本；仍有未撤销来源的 API 不能删除。
-        if (appApiMapper.countOpenGrantReferences(
-                id) > 0) {
+        if (appApiMapper.countOpenGrantReferences(id) > 0) {
             throw exception(DATA_API_AUTHORIZED_CANNOT_DELETE);
         }
         dataApiMapper.deleteById(id);

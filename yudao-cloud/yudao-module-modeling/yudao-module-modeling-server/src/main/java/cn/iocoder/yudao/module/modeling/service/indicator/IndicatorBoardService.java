@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.modeling.service.indicator;
 
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.modeling.controller.admin.indicator.vo.IndicatorBoardRespVO;
@@ -34,6 +35,9 @@ public class IndicatorBoardService {
     @Resource
     private IndicatorBoardMapper boardMapper;
 
+    @Resource
+    private IndicatorQueryService queryService;
+
     /**
      * 看板列表（不含组件明细）。
      */
@@ -60,7 +64,7 @@ public class IndicatorBoardService {
      * 新建看板。
      */
     public Long create(IndicatorBoardSaveReqVO req) {
-        validate(req.getWidgets());
+        validateWidgets(req.getWidgets());
         IndicatorBoardDO board = new IndicatorBoardDO();
         board.setName(req.getName().trim());
         board.setDescription(StrUtil.trimToNull(req.getDescription()));
@@ -79,7 +83,7 @@ public class IndicatorBoardService {
             throw exception(INDICATOR_BOARD_INVALID, "修改时必须提供编号与修订号");
         }
         IndicatorBoardDO current = owned(req.getId());
-        validate(req.getWidgets());
+        validateWidgets(req.getWidgets());
         IndicatorBoardDO update = new IndicatorBoardDO();
         update.setId(current.getId());
         update.setOwnerUserId(current.getOwnerUserId());
@@ -119,13 +123,25 @@ public class IndicatorBoardService {
     // ==================== 内部 ====================
 
     /**
-     * 组件标识在看板内唯一。字段格式由 Bean Validation 校验，指标与维度在展示查询时由语义层校验。
+     * 组件标识在看板内唯一。
      */
     static void validate(List<IndicatorBoardSaveReqVO.Widget> widgets) {
         Set<String> keys = new HashSet<>();
         for (IndicatorBoardSaveReqVO.Widget widget : widgets) {
             if (!keys.add(widget.getKey())) {
                 throw exception(INDICATOR_BOARD_INVALID, "组件标识重复：" + widget.getKey());
+            }
+        }
+    }
+
+    private void validateWidgets(List<IndicatorBoardSaveReqVO.Widget> widgets) {
+        validate(widgets);
+        for (IndicatorBoardSaveReqVO.Widget widget : widgets) {
+            boolean usesTimeAxis = "LINE".equals(widget.getChartType()) || "BAR".equals(widget.getChartType());
+            try {
+                queryService.validateDefinition(widget.getQuery(), usesTimeAxis);
+            } catch (ServiceException invalid) {
+                throw exception(INDICATOR_BOARD_INVALID, "组件【" + widget.getTitle() + "】：" + invalid.getMessage());
             }
         }
     }

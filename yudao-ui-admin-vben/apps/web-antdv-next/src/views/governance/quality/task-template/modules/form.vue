@@ -4,11 +4,12 @@ import type { QualityRuleApi } from '#/api/governance/quality/rule';
 import type { QualityRuleSetApi } from '#/api/governance/quality/ruleset';
 import type { QualityTaskTemplateApi } from '#/api/governance/quality/template';
 
-import { reactive, ref } from 'vue';
+import { computed, onDeactivated, reactive, ref } from 'vue';
 
 import { useVbenModal } from '@vben/common-ui';
 
 import {
+  Alert,
   Form,
   FormItem,
   Input,
@@ -26,6 +27,7 @@ import {
   getTaskTemplate,
   updateTaskTemplate,
 } from '#/api/governance/quality/template';
+import { useObjectRequest } from '#/hooks/use-object-request';
 
 import {
   clearReactiveObject,
@@ -37,12 +39,20 @@ import {
 const emit = defineEmits<{ saved: [] }>();
 
 const formRef = ref();
-const editId = ref<number>();
+const editId = ref<QualityTaskTemplateApi.Id>();
+const ready = ref(false);
+const loadFailed = ref(false);
+const saving = ref(false);
+const request = useObjectRequest(() => '', () => void modalApi.close());
 
 const formData = reactive<QualityTaskTemplateApi.Template>({});
 const databases = ref<FoundationDatabaseApi.DatabaseSimple[]>([]);
 const ruleSets = ref<QualityRuleSetApi.RuleSet[]>([]);
 const rulesList = ref<QualityRuleApi.Rule[]>([]);
+const selectedRuleIds = computed({
+  get: () => formData.ruleIds?.split(',').map((id) => id.trim()).filter(Boolean) ?? [],
+  set: (ids: string[]) => { formData.ruleIds = ids.join(','); },
+});
 
 const rules = {
   cronExpression: [
@@ -56,50 +66,98 @@ const rules = {
   datasourceConnId: [{ required: true, message: '请选择数据源' }],
 };
 
-async function open(id?: number) {
-  editId.value = id;
+function reset() {
+  ready.value = false;
+  loadFailed.value = false;
+  saving.value = false;
   clearReactiveObject(formData as Record<string, unknown>);
+  databases.value = [];
+  ruleSets.value = [];
+  rulesList.value = [];
+  modalApi.unlock();
+  modalApi.setState({ confirmDisabled: true, loading: false });
+}
+
+async function open(id?: QualityTaskTemplateApi.Id) {
+  const current = request.begin();
+  reset();
+  editId.value = id;
   formData.ruleSourceType = 'RULE_SET';
   formData.tableScopeType = 'DATASOURCE';
   formData.scheduleType = 'MANUAL';
   formData.syncMode = 'FULL';
   formData.taskLimit = 5000;
   formData.status = 0;
+  modalApi.setState({ loading: true });
   modalApi.open();
-  const [dbs, sets, ruleList] = await Promise.all([
-    getDatabaseSimpleList(),
-    getRuleSetSimpleList(),
-    getQualityRuleSimpleList(),
-  ]);
-  databases.value = dbs;
-  ruleSets.value = sets;
-  rulesList.value = ruleList;
-  if (id) {
-    Object.assign(formData, await getTaskTemplate(id));
+  try {
+    const [dbs, sets, ruleList, detail] = await Promise.all([
+      getDatabaseSimpleList(),
+      getRuleSetSimpleList(),
+      getQualityRuleSimpleList(),
+      id === undefined ? undefined : getTaskTemplate(id),
+    ]);
+    if (!current()) return;
+    if (id !== undefined && !detail) {
+      loadFailed.value = true;
+      return;
+    }
+    databases.value = dbs;
+    ruleSets.value = sets;
+    rulesList.value = ruleList;
+    if (detail) {
+      Object.assign(formData, detail, {
+        datasourceConnId: detail.datasourceConnId == null ? undefined : String(detail.datasourceConnId),
+        ruleSetId: detail.ruleSetId == null ? undefined : String(detail.ruleSetId),
+      });
+    }
+    ready.value = true;
+  } catch {
+    if (current()) loadFailed.value = true;
+  } finally {
+    if (current()) modalApi.setState({ confirmDisabled: !ready.value, loading: false });
   }
 }
 
 async function handleOk() {
-  await formRef.value?.validate();
+  if (!ready.value || saving.value || !formRef.value) return;
+  const current = request.begin();
+  const id = editId.value;
+  saving.value = true;
   modalApi.lock();
   try {
-    await (editId.value
-      ? updateTaskTemplate({ ...formData, id: editId.value })
-      : createTaskTemplate(formData));
-    message.success(editId.value ? '修改成功' : '新增成功');
-    await modalApi.close();
+    await formRef.value.validate();
+    if (!current()) return;
+    await (id === undefined
+      ? createTaskTemplate({ ...formData })
+      : updateTaskTemplate({ ...formData, id }));
+    if (!current()) return;
+    message.success(id === undefined ? '新增成功' : '修改成功');
     emit('saved');
+    await modalApi.close();
   } finally {
-    modalApi.unlock();
+    if (current()) {
+      saving.value = false;
+      modalApi.unlock();
+    }
   }
 }
 
 const [Modal, modalApi] = useVbenModal({
+  confirmDisabled: true,
   async onConfirm() {
     await handleOk();
   },
+  onOpenChange(isOpen) {
+    if (!isOpen) {
+      request.begin();
+      reset();
+      editId.value = undefined;
+    }
+  },
 });
 
+onDeactivated(() => void modalApi.close());
 defineExpose({ open });
 </script>
 
@@ -108,7 +166,9 @@ defineExpose({ open });
     :class="GOVERNANCE_FORM_MODAL_CLASS"
     :title="editId ? '编辑任务模板' : '新增任务模板'"
   >
+    <Alert v-if="loadFailed" show-icon title="模板或选项加载失败，请重新打开" type="error" />
     <Form
+      v-if="ready"
       ref="formRef"
       class="mx-4"
       layout="horizontal"
@@ -129,7 +189,7 @@ defineExpose({ open });
           :options="
             databases.map((db) => ({
               label: `${db.name}（${db.databaseTypeName ?? ''}）`,
-              value: db.id,
+              value: String(db.id),
             }))
           "
           placeholder="请选择数据源"
@@ -156,27 +216,20 @@ defineExpose({ open });
         <Select
           v-model:value="formData.ruleSetId"
           :options="
-            ruleSets.map((set) => ({ label: set.setName, value: set.id }))
+            ruleSets.map((set) => ({ label: set.setName, value: String(set.id) }))
           "
           placeholder="请选择规则集"
         />
       </FormItem>
       <FormItem v-else label="指定规则" name="ruleIds">
         <Select
+          v-model:value="selectedRuleIds"
           :options="
-            rulesList.map((rule) => ({ label: rule.ruleName, value: rule.id }))
-          "
-          :value="
-            formData.ruleIds
-              ? formData.ruleIds.split(',').map((v) => Number(v))
-              : []
+            rulesList.map((rule) => ({ label: rule.ruleName, value: String(rule.id) }))
           "
           mode="multiple"
           placeholder="请选择规则（可多选）"
           show-search
-          @change="
-            (value: any) => (formData.ruleIds = (value as number[]).join(','))
-          "
         />
       </FormItem>
       <FormItem label="表范围" name="tableScopeType">

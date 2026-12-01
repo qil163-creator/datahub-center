@@ -118,7 +118,7 @@ class QualityCatalogMetadataPostgreSqlTest {
             scope.setAdmittedStatuses(List.of("PASS")); scope.setAdmittedRowCount(2L);
             var rule = QualityRuleDO.builder().id(2L).strategyKey("RECORD_COMPLETENESS_VALIDATION")
                     .paramSchema("{}").collectIssueDetail(0).build();
-            QualityAuditLogDO audit = ReflectionTestUtils.invokeMethod(executor, "executeRule", 10L,
+            QualityAuditLogDO audit = ReflectionTestUtils.invokeMethod(executor, "executeRule", QualityRuntimeFixture.lease(10L),
                     QualityTaskDO.builder().id(1L).build(), connection, route,
                     QualityCheckObjectDO.builder().id(3L).datasourceType("THIRD_PARTY").tableName(table).build(), rule, scope);
             assertNotNull(audit); assertEquals(QualityAuditLogDO.RESULT_FAIL, audit.getResultType(), audit.getErrorDetail());

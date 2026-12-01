@@ -45,21 +45,24 @@ public class ModelMaterializedController {
      *
      * @param id 记录编号
      * @param modelId 模型编号
+     * @param materializedId 指定模型下的目标编号
      * @return 模型物化响应数据
      */
     @GetMapping("/get")
     @Operation(summary = "发布模型详情（按模型编号可查看尚未物化的模型）")
     @Parameter(name = "id", description = "物化记录编号；与 modelId 二选一")
     @Parameter(name = "modelId", description = "逻辑模型编号；与 id 二选一")
+    @Parameter(name = "materializedId", description = "指定该逻辑模型下的目标；仅随 modelId 传入")
     @PreAuthorize("@ss.hasPermission('modeling:model-materialized:query')")
     public CommonResult<ModelMaterializedRespVO> get(@RequestParam(value = "id", required = false) Long id,
-            @RequestParam(value = "modelId", required = false) Long modelId) {
-        if ((id == null) == (modelId == null)) {
+            @RequestParam(value = "modelId", required = false) Long modelId,
+            @RequestParam(value = "materializedId", required = false) Long materializedId) {
+        if ((id == null) == (modelId == null) || (modelId == null && materializedId != null)) {
             throw cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.invalidParamException(
-                    "id 和 modelId 必须且只能提供一个");
+                    "id 和 modelId 必须且只能提供一个，指定部署目标时请传入 modelId");
         }
         if (modelId != null) {
-            return success(modelMaterializedService.getByModelId(modelId));
+            return success(modelMaterializedService.getByModelId(modelId, materializedId));
         }
         return success(modelMaterializedService.get(id));
     }

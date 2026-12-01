@@ -1731,58 +1731,6 @@
   }
 }
 
-.qi-guide {
-  display: flex;
-  flex-shrink: 0;
-  gap: 12px;
-  align-items: center;
-  min-height: 64px;
-  padding: 9px 20px 9px 10px;
-  color: hsl(var(--foreground));
-  background: hsl(var(--card));
-  border: 1px solid hsl(var(--border));
-  border-radius: var(--radius);
-}
-
-.qi-guide-icon {
-  flex: none;
-  width: 44px;
-  height: 45px;
-  object-fit: contain;
-}
-
-.qi-guide-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.qi-guide-text h2,
-.qi-guide-text p {
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 24px;
-  white-space: nowrap;
-}
-
-.qi-guide-text p {
-  color: hsl(var(--muted-foreground));
-}
-
-.qi-guide-actions {
-  display: flex;
-  flex: none;
-  gap: 12px;
-}
-
-.qi-guide-actions .ant-btn {
-  height: 25px;
-  padding-inline: 12px;
-  font-size: 12px;
-}
-
 .qi-category-panel,
 .qi-statistics,
 .qi-filters,
@@ -1958,18 +1906,6 @@
     --qi-sidebar-width: 220px;
   }
 
-  .qi-guide {
-    flex-wrap: wrap;
-  }
-
-  .qi-guide-actions {
-    margin-left: auto;
-  }
-
-  .qi-guide-text {
-    min-width: calc(100% - 65px);
-  }
-
   .qi-task-modal .ant-modal-body {
     padding: 0 20px;
   }
@@ -1982,22 +1918,6 @@
 
   .qi-main-layout {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .qi-guide {
-    gap: 8px;
-    padding: 8px;
-  }
-
-  .qi-guide-text h2 {
-    font-size: 13px;
-  }
-
-  .qi-guide-text p {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    white-space: normal;
-    -webkit-box-orient: vertical;
   }
 
   .qi-statistics > button {

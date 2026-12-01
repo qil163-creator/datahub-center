@@ -26,6 +26,7 @@ import { NativeVxeButton, TableAction } from '#/adapter/business-vxe-table';
 import { useVbenForm } from '#/adapter/form';
 import {
   getModelMaterializedCatTree,
+  getModelMaterializedDatabases,
   getModelMaterializedPage,
 } from '#/api/modeling/model-materialized';
 import { ACTION_ICON } from '#/components/table-action/icons';
@@ -94,7 +95,10 @@ const treeFilter = ref<ModelMaterializedApi.CatNode>();
 const query = reactive({
   name: '',
   tableType: undefined as string | undefined,
+  datasourceId: undefined as number | string | undefined,
+  publishStatus: undefined as string | undefined,
 });
+const searchScope = ref(0);
 const sortField = ref<'id' | 'publishTime'>('id');
 const sortOrder = ref<'asc' | 'desc'>('desc');
 const defaultColumns: Array<{ align?: 'center' | 'left' | 'right'; fixed?: 'left' | 'right'; key: Column; label: string; width: number }> = [
@@ -193,6 +197,8 @@ async function load(reset = false) {
       pageNo: pageNo.value,
       pageSize: pageSize.value,
       name: query.name.trim() || undefined,
+      datasourceId: query.datasourceId,
+      publishStatus: query.publishStatus,
       tableType: query.tableType || node?.tableType,
       layerId: node?.layerId,
       layerIds: node?.layerIds,
@@ -248,6 +254,8 @@ function reset() {
   Object.assign(query, {
     name: '',
     tableType: undefined,
+    datasourceId: undefined,
+    publishStatus: undefined,
   });
   void load(true);
 }
@@ -269,9 +277,11 @@ function selectAll(checked: boolean) {
   );
 }
 function openDetail(row: Row) {
+  const materializedId = row.materializedId ?? row.id;
   void router.push({
     name: 'ModelingMaterializedDetail',
     params: { modelId: String(row.modelId) },
+    ...(materializedId == null ? {} : { query: { target: String(materializedId) } }),
   });
 }
 function modelTitle(row: Row) {
@@ -336,6 +346,9 @@ watch(
     nodes.value = [];
     selectedIds.value = new Set();
     treeFilter.value = undefined;
+    query.datasourceId = undefined;
+    query.publishStatus = undefined;
+    searchScope.value += 1;
     void load(true);
     void loadTree();
   },
@@ -385,9 +398,35 @@ const [SearchForm, searchFormApi] = useVbenForm({
         placeholder: '请选择表类型',
       },
     },
+    {
+      fieldName: 'datasourceId',
+      label: '部署目标',
+      component: 'ApiSelect',
+      componentProps: {
+        allowClear: true,
+        api: getModelMaterializedDatabases,
+        labelField: 'name',
+        valueField: 'id',
+        placeholder: '请选择目标数据源',
+      },
+    },
+    {
+      fieldName: 'publishStatus',
+      label: '发布状态',
+      component: 'Select',
+      componentProps: {
+        allowClear: true,
+        options: [...MATERIALIZED_STATUS_OPTIONS],
+        placeholder: '请选择发布状态',
+      },
+    },
   ],
   handleSubmit: async (values) => {
-    Object.assign(query, values);
+    Object.assign(query, {
+      ...values,
+      datasourceId: values.datasourceId,
+      publishStatus: values.publishStatus,
+    });
     await load(true);
   },
   handleReset: resetNativeSearch,
@@ -416,7 +455,7 @@ const themeConfig = computed(() => ({
         />
         <main class="qd-logic-main">
           <div v-if="showSearch" class="qd-wrap-search">
-            <SearchForm />
+            <SearchForm :key="searchScope" />
           </div>
           <div class="qd-wrap-content">
             <div class="qd-wrap-actions">

@@ -148,7 +148,7 @@ describe('资产使用与价值分页', () => {
   });
   it('筛选、导出、刷新指标和列表刷新使用现有接口', async () => {
     harness.allowed = true;
-    harness.getPage.mockResolvedValue({ list: [], total: 0 });
+    harness.getPage.mockResolvedValue({ list: [], total: 80 });
     harness.exportList.mockResolvedValue(new Blob());
     harness.refresh.mockResolvedValue(3);
     host = document.createElement('div');
@@ -162,6 +162,14 @@ describe('资产使用与价值分页', () => {
     await flush();
     expect(harness.getPage).toHaveBeenLastCalledWith(expect.objectContaining({ pageNo: 1, keyword: '测试', assetType: 1, valueLevel: 'HIGH', suggestion: 'KEEP' }));
 
+    const beforeDraft = harness.getPage.mock.calls.length;
+    harness.formOptions.handleValuesChange({ keyword: '待提交', assetType: 2, valueLevel: 'LOW' });
+    await flush();
+    expect(harness.getPage).toHaveBeenCalledTimes(beforeDraft);
+    host.querySelector<HTMLButtonElement>('[data-next]')!.click();
+    await flush();
+    expect(harness.getPage).toHaveBeenLastCalledWith(expect.objectContaining({ pageNo: 2, keyword: '测试', assetType: 1, valueLevel: 'HIGH', suggestion: 'KEEP' }));
+
     [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '导出清单')!.click();
     await flush();
     expect(harness.exportList).toHaveBeenCalledWith(expect.objectContaining({ keyword: '测试', assetType: 1, valueLevel: 'HIGH', suggestion: 'KEEP' }));
@@ -174,6 +182,11 @@ describe('资产使用与价值分页', () => {
     const calls = harness.getPage.mock.calls.length;
     await harness.gridOptions.gridOptions.toolbarConfig.refreshOptions.queryMethod();
     expect(harness.getPage).toHaveBeenCalledTimes(calls + 1);
+    expect(harness.getPage).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '测试', assetType: 1 }));
+
+    [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '查询')!.click();
+    await flush();
+    expect(harness.getPage).toHaveBeenLastCalledWith(expect.objectContaining({ pageNo: 1, keyword: '待提交', assetType: 2, valueLevel: 'LOW', suggestion: undefined }));
 
     [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '重置')!.click();
     await flush();

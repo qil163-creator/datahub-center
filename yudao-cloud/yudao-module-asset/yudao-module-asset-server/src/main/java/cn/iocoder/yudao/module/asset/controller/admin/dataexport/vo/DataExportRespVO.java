@@ -30,7 +30,7 @@ public class DataExportRespVO {
     @Schema(description = "申请原因")
     private String reason;
 
-    @Schema(description = "状态：PENDING/APPROVED/REJECTED/CANCELED/DOWNLOADED/FAILED", example = "PENDING")
+    @Schema(description = "状态：PENDING/APPROVED/REJECTED/CANCEL_PENDING/CANCELED/DOWNLOADED/FAILED", example = "PENDING")
     private String status;
 
     @Schema(description = "BPM 流程实例编号")

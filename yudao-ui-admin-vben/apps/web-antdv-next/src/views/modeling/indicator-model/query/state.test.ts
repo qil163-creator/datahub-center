@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildQueryRequest, caliberSummary, chartModel, rowKey } from './state';
+import {
+  buildQueryRequest,
+  caliberSummary,
+  chartModel,
+  compatibleQuerySelection,
+  rowKey,
+} from './state';
 
 const columns = [
   {
@@ -19,6 +25,30 @@ const columns = [
 ];
 
 describe('指标查询页状态', () => {
+  it('保留共同维度和过滤，强制使用一致的派生周期', () => {
+    const selection = {
+      dimensions: ['old', 'shared'],
+      filters: [
+        { fieldUid: 'old', value: '1' },
+        { fieldUid: 'shared', value: '2' },
+        { value: '' },
+      ],
+      timeGrain: 'DAY' as const,
+    };
+    expect(
+      compatibleQuerySelection(selection, {
+        dimensions: [{ fieldUid: 'shared', fieldName: 'shared', dataType: 'INT' }],
+        derivedPeriods: ['MONTH'],
+        timeSupported: true,
+      }),
+    ).toEqual({
+      dimensions: ['shared'],
+      filters: [{ fieldUid: 'shared', value: '2' }, { value: '' }],
+      timeGrain: 'MONTH',
+    });
+    expect(selection.dimensions).toEqual(['old', 'shared']);
+  });
+
   it('组装请求：去重字符串 ID、丢弃空过滤、日期字符串原样、行数默认与上限', () => {
     const request = buildQueryRequest({
       indicatorIds: ['9007199254740993', '9007199254740993', '5'],

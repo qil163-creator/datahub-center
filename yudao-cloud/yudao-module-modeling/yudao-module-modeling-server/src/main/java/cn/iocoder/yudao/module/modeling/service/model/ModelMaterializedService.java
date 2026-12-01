@@ -29,7 +29,14 @@ public interface ModelMaterializedService {
      * @param modelId 模型编号
      * @return 模型物化响应数据
      */
-    ModelMaterializedRespVO getByModelId(Long modelId);
+    default ModelMaterializedRespVO getByModelId(Long modelId) {
+        return getByModelId(modelId, null);
+    }
+
+    /**
+     * 按模型编号读取物化详情，可指定该模型下的目标。
+     */
+    ModelMaterializedRespVO getByModelId(Long modelId, Long materializedId);
 
     /**
      * 获得模型发布数据源选项（不含凭据）。

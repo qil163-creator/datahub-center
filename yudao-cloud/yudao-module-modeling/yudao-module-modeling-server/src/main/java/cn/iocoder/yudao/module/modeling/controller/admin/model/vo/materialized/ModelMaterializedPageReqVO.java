@@ -54,7 +54,7 @@ public class ModelMaterializedPageReqVO extends PageParam {
     @Schema(description = "数据源")
     private Long datasourceId;
 
-    @Schema(description = "发布状态 UNPUBLISHED/SUCCESS/FAIL/RUNNING")
+    @Schema(description = "发布状态 UNPUBLISHED/SUCCESS/FAIL/RUNNING/UNKNOWN")
     private String publishStatus;
 
     @Schema(description = "发布状态（兼容旧参数，等同 publishStatus）", deprecated = true)

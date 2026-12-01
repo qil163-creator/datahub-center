@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
 import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
@@ -19,8 +20,16 @@ import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.file.*;
 import java.sql.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_NOT_EXISTS;
+import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_RELEASED_CANNOT_MODIFY;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -136,6 +145,70 @@ class DataApiEtlBatchPostgreSqlTest extends cn.iocoder.yudao.module.supply.servi
         if (whitelist) assertEquals("127.0.0.1", scalarText("SELECT ip_whitelist FROM dh_supply_api WHERE id=1"));
         else assertEquals("new draft", scalarText("SELECT draft_json->>'name' FROM dh_supply_api WHERE id=1"));
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void publishAndDeleteSerializeOnTheSameApi(boolean publishFirst) throws Exception {
+        sql("UPDATE dh_supply_api SET config_type='TABLE', database_id=3, table_name='orders' WHERE id=1");
+        var transaction = new TransactionTemplate(app.getBean(PlatformTransactionManager.class));
+        var firstWrote = new CountDownLatch(1);
+        var allowCommit = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(() -> transaction.executeWithoutResult(status -> {
+                applyLifecycleOperation(publishFirst);
+                firstWrote.countDown();
+                try {
+                    assertTrue(allowCommit.await(12, TimeUnit.SECONDS));
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("等待提交时被中断", ex);
+                }
+            }));
+            Future<ServiceException> second;
+            try {
+                assertTrue(firstWrote.await(8, TimeUnit.SECONDS), "先执行的操作应持锁并完成写入");
+                second = workers.submit(() -> assertThrows(ServiceException.class,
+                        () -> applyLifecycleOperation(!publishFirst)));
+                awaitLifecycleLock(second);
+            } finally {
+                allowCommit.countDown();
+            }
+            first.get(8, TimeUnit.SECONDS);
+            var conflict = second.get(8, TimeUnit.SECONDS);
+            assertEquals(publishFirst ? DATA_API_RELEASED_CANNOT_MODIFY.getCode() : DATA_API_NOT_EXISTS.getCode(),
+                    conflict.getCode());
+        }
+        assertEquals(publishFirst ? "1:0" : "0:1",
+                scalarText("SELECT status || ':' || deleted FROM dh_supply_api WHERE id=1"));
+        assertEquals(publishFirst ? "1" : "0", scalarText("SELECT count(*) FROM dh_supply_api_release"));
+        assertEquals(publishFirst ? "1" : "0", scalarText("""
+                SELECT count(*) FROM dh_supply_api a
+                JOIN dh_supply_api_release r ON r.id=a.active_release_id AND r.api_id=a.id
+                WHERE a.id=1 AND a.deleted=0
+                """));
+    }
+
+    private void applyLifecycleOperation(boolean publish) {
+        if (publish) {
+            service.publishDataApi(1L, 0);
+        } else {
+            service.deleteDataApi(1L);
+        }
+    }
+
+    private void awaitLifecycleLock(Future<?> operation) throws Exception {
+        String waiting = " FROM pg_stat_activity WHERE datname=current_database()"
+                + " AND cardinality(pg_blocking_pids(pid))>0";
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (scalar("SELECT count(*)" + waiting) == 0) {
+            assertFalse(operation.isDone(), "后执行的操作应等待同一 API 的行锁");
+            assertTrue(System.nanoTime() < deadline, "未发现后执行的操作等待 API 行锁");
+            Thread.sleep(10);
+        }
+        assertEquals(1, scalar("SELECT count(*)" + waiting + " AND query ILIKE '%dh_supply_api%FOR UPDATE%'"),
+                "后执行的操作应先锁定并重新读取 API");
+    }
+
     private EtlTargetBatchDescribeRespDTO description(){var d=new EtlTargetBatchDescribeRespDTO();d.setBatchId(10L);d.setAvailable(true);d.setPayloadHash("a".repeat(64));d.setDatabaseId(3L);d.setSchemaName("dwd");d.setTableName("orders");return d;}
     protected void sql(String sql)throws SQLException{try(var s=connection.createStatement()){s.execute(sql);}}
     private String scalarText(String sql)throws SQLException{try(var s=connection.createStatement();var r=s.executeQuery(sql)){assertTrue(r.next());return r.getString(1);}}

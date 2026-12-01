@@ -19,6 +19,14 @@ public interface IndicatorQueryService {
     IndicatorQueryRespVO query(IndicatorQueryReqVO request);
 
     /**
+     * 根据平台元数据校验指标查询定义，不打开外部数据源连接。
+     *
+     * @param request 查询定义
+     * @param requireTimeGrain 展示方式是否要求时间粒度
+     */
+    void validateDefinition(IndicatorQueryReqVO request, boolean requireTimeGrain);
+
+    /**
      * 查询所选指标可共同使用的维度字段与时间能力。
      *
      * @param request 请求参数

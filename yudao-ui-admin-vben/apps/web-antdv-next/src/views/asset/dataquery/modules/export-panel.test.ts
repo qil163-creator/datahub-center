@@ -5,8 +5,15 @@ import { expect, it, vi } from 'vitest';
 
 import ExportPanel from './export-panel.vue';
 
-const { getPage } = vi.hoisted(() => ({ getPage: vi.fn() }));
-vi.mock('#/api/asset/dataexport', () => ({ getMyDataExportPage: getPage }));
+const { cancelRequest, getPage, success } = vi.hoisted(() => ({
+  cancelRequest: vi.fn(),
+  getPage: vi.fn(),
+  success: vi.fn(),
+}));
+vi.mock('#/api/asset/dataexport', () => ({
+  cancelDataExport: cancelRequest,
+  getMyDataExportPage: getPage,
+}));
 vi.mock('#/views/governance/accessalert/data', () => ({ formatTime: String }));
 vi.mock('@vben/access', () => ({
   useAccess: () => ({ hasAccessByCodes: () => true }),
@@ -47,14 +54,45 @@ vi.mock('antdv-next', async () => {
           h('span', slots.default?.()),
     ),
     TextArea: () => null,
-    message: {},
+    message: { success },
   };
+});
+
+it('提交撤回后显示待确认状态，等待期间无下载或重复撤回入口', async () => {
+  const id = '9007199254740993';
+  getPage
+    .mockReset()
+    .mockResolvedValueOnce({ list: [{ id, status: 'PENDING' }], total: 1 })
+    .mockResolvedValueOnce({
+      list: [{ id, status: 'CANCEL_PENDING' }],
+      total: 1,
+    });
+  cancelRequest.mockResolvedValue(true);
+  const host = document.createElement('div');
+  const app = createApp(ExportPanel, { limit: 1, sqlProvider: () => 'SELECT 1' });
+  const button = (label: string) =>
+    [...host.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === label,
+    );
+  try {
+    app.mount(host);
+    button('我的导出')!.click();
+    await vi.waitFor(() => expect(button('撤回')).toBeDefined());
+    button('撤回')!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain('撤回处理中'));
+    expect(cancelRequest).toHaveBeenCalledWith(id);
+    expect(success).toHaveBeenCalledWith('已提交撤回申请');
+    expect(button('撤回')).toBeUndefined();
+    expect(button('下载')).toBeUndefined();
+  } finally {
+    app.unmount();
+  }
 });
 
 it('updates the label and download action together at each deadline in an open drawer', async () => {
   vi.useFakeTimers();
   const start = Date.now();
-  getPage.mockResolvedValue({
+  getPage.mockReset().mockResolvedValue({
     list: [10, 20].map((delay) => ({
       expireTime: start + delay,
       id: delay,

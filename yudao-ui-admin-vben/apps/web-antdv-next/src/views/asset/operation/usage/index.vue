@@ -44,12 +44,12 @@ const canRefresh = computed(() =>
 );
 const canExport = computed(() => hasAccessByCodes(['asset:operation:export']));
 
-const filters = reactive<{
-  assetType?: number;
-  keyword: string;
-  suggestion?: AssetOperationApi.Suggestion;
-  valueLevel?: AssetOperationApi.ValueLevel;
-}>({ keyword: '' });
+type UsageFilters = Pick<
+  AssetOperationApi.PageReq,
+  'assetType' | 'keyword' | 'suggestion' | 'valueLevel'
+>;
+const draftFilters = reactive<UsageFilters>({ keyword: '' });
+let appliedFilters: UsageFilters = {};
 const sort = reactive<{
   field: AssetOperationApi.SortField;
   order: 'asc' | 'desc';
@@ -99,10 +99,10 @@ const [FilterForm, filterFormApi] = useVbenForm({
     { fieldName: 'suggestion', label: '运营建议', component: 'Select', componentProps: { allowClear: true, options: suggestionOptions, placeholder: '请选择运营建议' } },
   ],
   handleValuesChange(values) {
-    filters.keyword = values.keyword ?? '';
-    filters.assetType = values.assetType;
-    filters.valueLevel = values.valueLevel;
-    filters.suggestion = values.suggestion;
+    draftFilters.keyword = values.keyword ?? '';
+    draftFilters.assetType = values.assetType;
+    draftFilters.valueLevel = values.valueLevel;
+    draftFilters.suggestion = values.suggestion;
   },
   handleSubmit: search,
   handleReset: reset,
@@ -139,6 +139,17 @@ const [Grid, gridApi] = useVbenVxeGrid<AssetOperationApi.Metric>({
 });
 watch(loading, (value) => gridApi.setLoading(value), { immediate: true });
 
+function queryParams() {
+  return {
+    keyword: appliedFilters.keyword?.trim() || undefined,
+    assetType: appliedFilters.assetType,
+    valueLevel: appliedFilters.valueLevel,
+    suggestion: appliedFilters.suggestion,
+    sortField: sort.field,
+    sortOrder: sort.order,
+  };
+}
+
 async function load() {
   const current = ++seq;
   loading.value = true;
@@ -146,12 +157,7 @@ async function load() {
     const page = await getAssetOperationPage({
       pageNo: pageNo.value,
       pageSize: pageSize.value,
-      keyword: filters.keyword.trim() || undefined,
-      assetType: filters.assetType,
-      valueLevel: filters.valueLevel,
-      suggestion: filters.suggestion,
-      sortField: sort.field,
-      sortOrder: sort.order,
+      ...queryParams(),
     });
     if (current !== seq) return;
     rows.value = page.list;
@@ -162,16 +168,17 @@ async function load() {
 }
 
 function search() {
+  appliedFilters = { ...draftFilters };
   pageNo.value = 1;
   void load();
 }
 
 function reset() {
   if (filterFormApi.isMounted) void filterFormApi.reset();
-  filters.keyword = '';
-  filters.assetType = undefined;
-  filters.valueLevel = undefined;
-  filters.suggestion = undefined;
+  draftFilters.keyword = '';
+  draftFilters.assetType = undefined;
+  draftFilters.valueLevel = undefined;
+  draftFilters.suggestion = undefined;
   search();
 }
 
@@ -212,14 +219,7 @@ async function exportList() {
   if (!canExport.value || exporting.value) return;
   exporting.value = true;
   try {
-    const data = await exportAssetOperation({
-      keyword: filters.keyword.trim() || undefined,
-      assetType: filters.assetType,
-      valueLevel: filters.valueLevel,
-      suggestion: filters.suggestion,
-      sortField: sort.field,
-      sortOrder: sort.order,
-    });
+    const data = await exportAssetOperation(queryParams());
     downloadFileFromBlobPart({ fileName: '资产盘点清单.xlsx', source: data });
   } finally {
     exporting.value = false;
@@ -230,7 +230,7 @@ onMounted(load);
 onBeforeUnmount(() => { seq++; });
 
 function syncFilterValues() {
-  if (filterFormApi.isMounted) void filterFormApi.setValues({ ...filters });
+  if (filterFormApi.isMounted) void filterFormApi.setValues({ ...draftFilters });
 }
 </script>
 

@@ -18,7 +18,6 @@ import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 import { formatDate } from '@vben/utils';
 
-import { useStorage } from '@vueuse/core';
 import {
   Alert,
   Button,
@@ -88,8 +87,6 @@ import './style.css';
 const props = defineProps<{ mode: Api.Mode }>();
 
 const router = useRouter();
-const guideHidden = useStorage('dataforge.integration.guide.hidden', false);
-const guideClosed = ref(false);
 const showAdvancedFilters = ref(false);
 const runDateRange = ref<[string, string]>();
 
@@ -490,27 +487,6 @@ watch(loading, (value) => gridApi.setLoading(value), { immediate: true });
         <template v-else>
           <TaskDetail v-if="detail" :task="detail" @back="detail = undefined" />
           <template v-else>
-            <section
-              v-if="!guideHidden && !guideClosed"
-              class="qi-guide"
-              aria-label="数据集成任务说明"
-            >
-              <img
-                class="qi-guide-icon"
-                src="/assets/qdata-integration/help-info.png"
-                alt=""
-              />
-              <div class="qi-guide-text">
-                <h2>数据集成任务 —— 多源数据同步与转换的统一通道</h2>
-                <p>
-                  通过图形化方式配置ETL流程，支持关系型数据库、大数据平台、Kafka、HDFS等多源数据的接入与写出。提供丰富的转换组件，支持离线批处理与Flink实时流处理，实现数据清洗、转换与入湖入仓的一体化调度。
-                </p>
-              </div>
-              <div class="qi-guide-actions">
-                <Button @click="guideHidden = true">不再提示</Button>
-                <Button type="primary" @click="guideClosed = true">关闭</Button>
-              </div>
-            </section>
             <div
               class="qi-main-layout"
               :class="{ 'is-category-collapsed': categoryCollapsed }"

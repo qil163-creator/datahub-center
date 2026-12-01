@@ -47,6 +47,7 @@ import {
   buildQueryRequest,
   caliberSummary,
   chartModel,
+  compatibleQuerySelection,
   QUERY_DEFAULT_LIMIT,
   QUERY_MAX_DIMENSIONS,
   QUERY_MAX_FILTERS,
@@ -164,25 +165,8 @@ async function loadMeta() {
     const value = await getIndicatorQueryMeta(ids);
     if (!current()) return;
     meta.value = value;
-    const allowed = new Set(value.dimensions.map((field) => field.fieldUid));
-    form.value.dimensions = form.value.dimensions.filter((uid) =>
-      allowed.has(uid),
-    );
-    form.value.filters = form.value.filters.filter(
-      (item) => !item.fieldUid || allowed.has(item.fieldUid),
-    );
-    if (!value.timeSupported) {
-      form.value.range = undefined;
-      form.value.timeGrain = undefined;
-    } else if (
-      form.value.timeGrain &&
-      value.derivedPeriods.length > 0 &&
-      !value.derivedPeriods.includes(form.value.timeGrain)
-    ) {
-      form.value.timeGrain = value.derivedPeriods[0];
-    } else if (!form.value.timeGrain && value.derivedPeriods.length === 1) {
-      form.value.timeGrain = value.derivedPeriods[0];
-    }
+    Object.assign(form.value, compatibleQuerySelection(form.value, value));
+    if (!value.timeSupported) form.value.range = undefined;
   } catch {
     if (current())
       metaError.value =

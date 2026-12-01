@@ -22,6 +22,31 @@ export interface QueryFormState {
   timeGrain?: IndicatorModelApi.Period;
 }
 
+/** 仅保留所选指标的共同字段，并按派生指标的统计周期调整粒度。 */
+export function compatibleQuerySelection<Filter extends QueryFilterRow>(
+  selection: {
+    dimensions?: string[];
+    filters?: Filter[];
+    timeGrain?: IndicatorModelApi.Period;
+  },
+  meta: IndicatorModelApi.QueryMeta,
+) {
+  const allowed = new Set(meta.dimensions.map((field) => field.fieldUid));
+  const { derivedPeriods } = meta;
+  let timeGrain: IndicatorModelApi.Period | undefined;
+  if (meta.timeSupported) {
+    if (derivedPeriods.length === 0) timeGrain = selection.timeGrain;
+    if (derivedPeriods.length === 1) timeGrain = derivedPeriods[0];
+  }
+  return {
+    dimensions: (selection.dimensions ?? []).filter((uid) => allowed.has(uid)),
+    filters: (selection.filters ?? []).filter(
+      (item) => !item.fieldUid || allowed.has(item.fieldUid),
+    ),
+    timeGrain,
+  };
+}
+
 /** 由表单组装请求；ID 保持字符串原样，不做数值转换。 */
 export function buildQueryRequest(
   form: QueryFormState,

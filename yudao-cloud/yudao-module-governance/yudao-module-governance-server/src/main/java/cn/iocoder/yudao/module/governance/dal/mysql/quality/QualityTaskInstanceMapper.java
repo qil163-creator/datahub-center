@@ -17,6 +17,15 @@ import java.util.List;
 @Mapper
 public interface QualityTaskInstanceMapper extends BaseMapperX<QualityTaskInstanceDO> {
 
+    /** 只在平台本地写入事务中锁定实例，读取当前执行批次和租约。 */
+    default QualityTaskInstanceDO selectLeaseForUpdate(Long instanceId) {
+        return selectOne(new LambdaQueryWrapperX<QualityTaskInstanceDO>()
+                .select(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO::getStartTime,
+                        QualityTaskInstanceDO::getLeaseUntil)
+                .eq(QualityTaskInstanceDO::getId, instanceId)
+                .last("FOR UPDATE"));
+    }
+
     /**
      * 查询质量任务实例分页。
      */

@@ -14,7 +14,7 @@ import java.util.List;
 @EqualsAndHashCode(callSuper = true)
 public class ModelMaterializedRespVO extends ModelHierarchyRespVO {
 
-    @Schema(description = "物化记录编号（最新一条；未发布为空）")
+    @Schema(description = "当前展示的物化目标记录编号；未发布为空")
     private Long id;
 
     @Schema(description = "物化记录编号（同 id，便于前端）")
@@ -32,7 +32,7 @@ public class ModelMaterializedRespVO extends ModelHierarchyRespVO {
 
     private String datasourceType;
 
-    @Schema(description = "最近发布目标的数据源名称，与 datasourceId/datasourceType 对应")
+    @Schema(description = "当前发布目标的数据源名称，与 datasourceId/datasourceType 对应")
     private String datasourceName;
 
     @Schema(description = "模型英文名/编码")
@@ -105,4 +105,17 @@ public class ModelMaterializedRespVO extends ModelHierarchyRespVO {
 
     @Schema(description = "仅详情提供；部署任务或历史产物的字段输入，无物化时使用已发布当前设计")
     private List<ModelFieldItem> fields;
+
+    @Schema(description = "按模型查看详情时提供；包含该模型各部署目标的当前状态")
+    private List<Target> targets;
+
+    @Data
+    public static class Target {
+        private Long id;
+        private Long datasourceId;
+        private String datasourceName;
+        private String schemaName;
+        private String tableName;
+        private String status;
+    }
 }

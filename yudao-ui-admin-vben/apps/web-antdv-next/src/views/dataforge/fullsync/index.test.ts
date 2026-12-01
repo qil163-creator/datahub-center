@@ -11,6 +11,8 @@ const harness = vi.hoisted(() => ({
   options: undefined as any,
   confirm: undefined as any,
   page: vi.fn(),
+  detail: vi.fn(),
+  save: vi.fn(),
   remove: vi.fn(),
   clear: vi.fn(),
 }));
@@ -33,8 +35,8 @@ vi.mock('#/api/dataforge/fullsync', () => ({
   deleteWizard: harness.remove,
   getDatabaseOptions: vi.fn(async () => []),
   getResponsibleUsers: vi.fn(async () => []),
-  getWizard: vi.fn(),
-  saveWizardStep: vi.fn(),
+  getWizard: harness.detail,
+  saveWizardStep: harness.save,
 }));
 vi.mock('antdv-next', () => {
   const Container = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) });
@@ -42,9 +44,20 @@ vi.mock('antdv-next', () => {
     props: { disabled: Boolean },
     setup: (props, { slots }) => () => h('button', { disabled: props.disabled }, slots.default?.()),
   });
+  const Switch = defineComponent({
+    props: { checked: Boolean, disabled: Boolean, loading: Boolean },
+    emits: ['change'],
+    setup: (props, { emit }) => () => h('button', {
+      role: 'switch',
+      'aria-busy': props.loading,
+      'aria-checked': props.checked,
+      disabled: props.disabled,
+      onClick: () => emit('change', !props.checked),
+    }),
+  });
   return {
     Alert: Container, Button, Dropdown: Container, Input: Container, Menu: Container,
-    MenuItem: Button, Select: Container, Switch: Container, Tooltip: Container,
+    MenuItem: Button, Select: Container, Switch, Tooltip: Container,
     message: { success: vi.fn() },
     Modal: { confirm: (options: any) => { harness.confirm = options; } },
   };
@@ -60,8 +73,13 @@ vi.mock('#/adapter/vxe-table', () => ({
     harness.options = options;
     return [
       defineComponent({
-        setup: (_, { slots }) => () => h('div', [
+        props: { tableData: { type: Array, default: () => [] } },
+        setup: (props, { slots }) => () => h('div', [
           h('div', { class: 'test-toolbar' }, slots['toolbar-tools']?.()),
+          props.tableData.map((row) => slots.state?.({ row })),
+          props.tableData.map((row) =>
+            h('div', { class: 'test-row-actions' }, slots.actions?.({ row })),
+          ),
           slots.pager?.(),
         ]),
       }),
@@ -78,7 +96,16 @@ vi.mock('./modules/reference-icon.vue', () => ({
 
 let app: App;
 let host: HTMLDivElement;
-const row = { id: '9007199254740993', revision: 7, status: 'DRAFT', config: { taskName: '测试' } };
+const row = {
+  id: '9007199254740993',
+  revision: 7,
+  status: 'DRAFT',
+  config: { taskName: '测试', executionMethod: 'CRON', scheduleEnabled: false, taskStatus: 0 },
+};
+
+function stateSwitch(label: string) {
+  return host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+}
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -100,6 +127,82 @@ describe('整库同步列表列布局', () => {
   });
 });
 
+describe('整库同步列表运行状态', () => {
+  it('手动任务可更新任务状态，调度开关保持禁用', async () => {
+    const manual = { ...row, config: { ...row.config, executionMethod: 'MANUAL' } };
+    harness.page.mockResolvedValue({ list: [manual], total: 1 });
+    harness.detail.mockResolvedValue(manual);
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+
+    const saved = { ...manual, config: { ...manual.config, taskStatus: 1 } };
+    harness.page.mockResolvedValue({ list: [saved], total: 1 });
+    harness.save.mockResolvedValue(saved);
+    stateSwitch('任务状态').click();
+
+    await vi.waitFor(() => {
+      expect(stateSwitch('任务状态').getAttribute('aria-checked')).toBe('true');
+      expect(stateSwitch('任务状态').disabled).toBe(false);
+    });
+    expect(stateSwitch('调度状态').disabled).toBe(true);
+    expect(harness.save).toHaveBeenCalledWith(row.id, 1, saved.config, row.revision);
+  });
+
+  it('只在正在保存的开关上显示加载，保存后回显最新状态', async () => {
+    const saved = { ...row, revision: 8, config: { ...row.config, scheduleEnabled: true } };
+    harness.detail.mockResolvedValue(row);
+    harness.save.mockImplementation(async () => {
+      harness.page.mockResolvedValue({ list: [saved], total: 1 });
+      return saved;
+    });
+
+    stateSwitch('调度状态').click();
+    await nextTick();
+    expect(stateSwitch('调度状态').getAttribute('aria-busy')).toBe('true');
+    expect(stateSwitch('任务状态').getAttribute('aria-busy')).toBe('false');
+    expect(stateSwitch('任务状态').disabled).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('true');
+      expect(stateSwitch('任务状态').disabled).toBe(false);
+    });
+    expect(harness.save).toHaveBeenCalledWith(row.id, 1, saved.config, row.revision);
+  });
+
+  it('发现最新配置已改为手动执行时，刷新并禁用调度开关', async () => {
+    const manual = { ...row, config: { ...row.config, executionMethod: 'MANUAL', scheduleEnabled: true } };
+    harness.detail.mockResolvedValue(manual);
+    harness.page.mockResolvedValue({ list: [manual], total: 1 });
+
+    stateSwitch('调度状态').click();
+    await vi.waitFor(() => {
+      expect(stateSwitch('调度状态').closest('.fs-state')?.getAttribute('title'))
+        .toBe('手动执行任务无需开启调度');
+    });
+
+    expect(harness.save).not.toHaveBeenCalled();
+    expect(stateSwitch('调度状态').disabled).toBe(true);
+    expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('false');
+    expect(stateSwitch('任务状态').disabled).toBe(false);
+  });
+});
+
+describe('整库同步列表行操作', () => {
+  it('直接显示详情、配置和删除任务，确认后才删除', async () => {
+    const buttons = [
+      ...host.querySelectorAll<HTMLButtonElement>('.test-row-actions button'),
+    ];
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      '详情', '配置', '删除任务',
+    ]);
+
+    buttons[2]!.click();
+    expect(harness.remove).not.toHaveBeenCalled();
+    await harness.confirm.onOk();
+    expect(harness.remove).toHaveBeenCalledWith(row.id, row.revision);
+  });
+});
+
 describe('整库同步列表工具栏', () => {
   it('使用真实网格的列设置和刷新，并按状态限制复选框', async () => {
     const { gridOptions } = harness.options;
@@ -115,7 +218,9 @@ describe('整库同步列表工具栏', () => {
   });
 
   it('保留无损编号的选中删除与成功后清空选择', async () => {
-    const deleteButton = [...host.querySelectorAll('button')].find((button) => button.textContent?.includes('删除'))!;
+    const deleteButton = [
+      ...host.querySelectorAll<HTMLButtonElement>('.test-toolbar button'),
+    ].find((button) => button.textContent === '批量删除')!;
     expect(deleteButton.disabled).toBe(true);
     harness.options.gridEvents.checkboxChange({ records: [row] });
     await nextTick();

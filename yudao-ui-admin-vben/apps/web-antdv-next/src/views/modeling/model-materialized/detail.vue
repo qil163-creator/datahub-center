@@ -13,7 +13,7 @@ import { IconifyIcon } from '@vben/icons';
 import { useAccessStore } from '@vben/stores';
 import { formatDate } from '@vben/utils';
 
-import { Alert, Button, Checkbox, Empty, Modal, Popover, Spin } from 'antdv-next';
+import { Alert, Button, Checkbox, Empty, Modal, Popover, Select, Spin } from 'antdv-next';
 
 import {
   getModelMaterializedByModel,
@@ -54,6 +54,13 @@ const modelId = computed(() => {
     ? value
     : undefined;
 });
+const targetId = computed(() => {
+  const value = route.query.target;
+  return typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+    ? value
+    : undefined;
+});
+const requestObject = computed(() => `${modelId.value}/${targetId.value ?? ''}`);
 const detail = ref<ModelMaterializedApi.Materialized>();
 const loading = ref(false);
 const loadError = ref(false);
@@ -121,6 +128,17 @@ const statusLabel = computed(() =>
     : MATERIALIZED_STATUS_OPTIONS.find((item) => item.value === status.value)
         ?.label || status.value,
 );
+const targetOptions = computed(() =>
+  (detail.value?.targets || []).map((target) => {
+    const name = target.datasourceName || String(target.datasourceId);
+    const table = [target.schemaName, target.tableName].filter(Boolean).join('.');
+    const status = MATERIALIZED_STATUS_OPTIONS.find((item) => item.value === target.status);
+    return {
+      label: [name, table, status?.label || target.status].filter(Boolean).join(' · '),
+      value: String(target.id),
+    };
+  }),
+);
 const belonging = computed(
   () =>
     [detail.value?.dataDomainName, detail.value?.subjectDomainName]
@@ -155,18 +173,20 @@ const canPublish = computed(() =>
   hasAccessByCodes(['modeling:model-materialized:publish']),
 );
 const request = useModelingRequest(
-  () => modelId.value,
+  () => requestObject.value,
   () => {
     detail.value = undefined;
     executionOpen.value = false;
+    loading.value = false;
     loadError.value = false;
   },
 );
 const logsRequest = useModelingRequest(
-  () => `${modelId.value}/${logsPage.value}/${logsPageSize.value}`,
+  () => `${requestObject.value}/${logsPage.value}/${logsPageSize.value}`,
   () => {
     logs.value = [];
     logsTotal.value = 0;
+    logsLoading.value = false;
     logsError.value = false;
   },
 );
@@ -211,7 +231,9 @@ async function load() {
   loading.value = true;
   loadError.value = false;
   try {
-    const result = await getModelMaterializedByModel(id);
+    const result = targetId.value
+      ? await getModelMaterializedByModel(id, targetId.value)
+      : await getModelMaterializedByModel(id);
     if (!current()) return;
     detail.value = result;
     fieldsPage.value = Math.min(
@@ -237,6 +259,7 @@ async function loadLogs() {
   try {
     const result = await getModelMaterializedLogPage({
       modelId: id,
+      ...(targetId.value ? { materializedId: targetId.value } : {}),
       pageNo: logsPage.value,
       pageSize: logsPageSize.value,
     });
@@ -248,6 +271,11 @@ async function loadLogs() {
   } finally {
     if (current()) logsLoading.value = false;
   }
+}
+
+function selectTarget(value: unknown) {
+  const target = typeof value === 'string' ? value : undefined;
+  void router.replace({ query: { ...route.query, target } });
 }
 
 function publish() {
@@ -271,9 +299,11 @@ async function afterPublication() {
 }
 
 watch(
-  [modelId, () => access.accessToken, () => access.refreshToken],
-  () => {
-    activeTab.value = 'fields';
+  [modelId, targetId, () => access.accessToken, () => access.refreshToken],
+  ([id, , session, refresh], [previousId, , previousSession, previousRefresh]) => {
+    if (id !== previousId || session !== previousSession || refresh !== previousRefresh) {
+      activeTab.value = 'fields';
+    }
     fieldsPage.value = 1;
     fieldSortApplied.value = false;
     logsPage.value = 1;
@@ -281,7 +311,7 @@ watch(
   },
   { immediate: true },
 );
-watch([activeTab, logsPage, logsPageSize], () => {
+watch([activeTab, requestObject, logsPage, logsPageSize], () => {
   if (activeTab.value === 'logs') void loadLogs();
 });
 </script>
@@ -290,7 +320,7 @@ watch([activeTab, logsPage, logsPageSize], () => {
   <Page auto-content-height content-class="qd-materialized-detail-content">
     <div class="qd-logic-page qd-materialized qd-materialized-detail">
       <Alert v-if="!modelId" type="error" message="无效的模型编号" />
-      <template v-else-if="loadError"></template>
+      <Alert v-else-if="loadError" type="error" message="加载发布模型详情失败" />
       <Spin v-else :spinning="loading" class="qd-materialized-detail-spin">
         <template v-if="detail">
           <section class="qd-materialized-detail-summary">
@@ -315,6 +345,28 @@ watch([activeTab, logsPage, logsPageSize], () => {
                 <col />
               </colgroup>
               <tbody>
+                <tr v-if="targetOptions.length">
+                  <th>部署目标</th>
+                  <td colspan="5">
+                    <Select
+                      aria-label="部署目标"
+                      :options="targetOptions"
+                      :value="targetId"
+                      allow-clear
+                      class="min-w-72"
+                      placeholder="默认目标，显示全部发布日志"
+                      @update:value="selectTarget"
+                    />
+                    <Button
+                      v-if="canPublish && recoveryAction(detail)"
+                      class="ml-2"
+                      size="small"
+                      @click="recoveryModal?.open(detail)"
+                    >
+                      核验结果
+                    </Button>
+                  </td>
+                </tr>
                 <tr>
                   <th>英文名称</th>
                   <td>{{ detail.modelName || '-' }}</td>
@@ -514,12 +566,6 @@ watch([activeTab, logsPage, logsPageSize], () => {
                     :style="materializeMask"
                     aria-hidden="true"
                   ></span>发布模型
-</Button><Button
-                  v-else-if="canPublish && recoveryAction(detail)"
-                  size="small"
-                  @click="recoveryModal?.open(detail)"
-                >
-                  核验结果
 </Button><span v-else></span>
                 <div class="qd-materialized-detail-tools">
                   <Button
@@ -720,8 +766,8 @@ watch([activeTab, logsPage, logsPageSize], () => {
           <FieldDetailModal ref="fieldModal" />
         </template>
       </Spin>
-      <PublishModal ref="publishModal" @success="afterPublication" />
-      <RecoveryModal ref="recoveryModal" @refresh="afterPublication" />
+      <PublishModal :key="`publish/${requestObject}`" ref="publishModal" @success="afterPublication" />
+      <RecoveryModal :key="`recovery/${requestObject}`" ref="recoveryModal" @refresh="afterPublication" />
       <Modal
         v-model:open="executionOpen"
         title="执行日志信息"

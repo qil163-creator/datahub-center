@@ -5,6 +5,7 @@ import { requestClient } from '#/api/request';
 export namespace DataExportApi {
   export type Status =
     | 'APPROVED'
+    | 'CANCEL_PENDING'
     | 'CANCELED'
     | 'DOWNLOADED'
     | 'FAILED'
@@ -50,7 +51,7 @@ export function getMyDataExportPage(params: PageParam) {
   );
 }
 
-/** 撤回审批中的申请 */
+/** 提交审批中申请的撤回 */
 export function cancelDataExport(id: number | string) {
   return requestClient.put<boolean>('/asset/data-export/cancel', undefined, {
     params: { id },
@@ -59,7 +60,7 @@ export function cancelDataExport(id: number | string) {
 
 /** 下载已批准的导出（一次性，下载后即失效） */
 export function downloadDataExport(id: number | string) {
-  return requestClient.download<Blob>('/asset/data-export/download', {
+  return requestClient.download('/asset/data-export/download', {
     params: { id },
   });
 }

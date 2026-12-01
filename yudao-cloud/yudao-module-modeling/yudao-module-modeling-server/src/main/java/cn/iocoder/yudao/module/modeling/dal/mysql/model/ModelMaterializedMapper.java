@@ -31,17 +31,6 @@ public interface ModelMaterializedMapper extends BaseMapperX<ModelMaterializedDO
     }
 
     /**
-     * 查询全部对应最新状态。
-     *
-     * @return 全部对应最新状态结果集合
-     */
-    default List<ModelMaterializedDO> selectAllForLatestStatus() {
-        return selectList(new LambdaQueryWrapperX<ModelMaterializedDO>()
-                .orderByDesc(ModelMaterializedDO::getUpdateTime)
-                .orderByDesc(ModelMaterializedDO::getId));
-    }
-
-    /**
      * 查询模型最新一条成功物化记录，供指标查询定位物理表与冻结字段映射。
      *
      * @param modelId 模型编号

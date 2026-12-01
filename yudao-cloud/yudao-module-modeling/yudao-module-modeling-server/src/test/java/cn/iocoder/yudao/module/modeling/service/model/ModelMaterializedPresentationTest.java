@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.modeling.service.model;
 
 import cn.iocoder.yudao.framework.common.biz.system.dict.dto.DictDataRespDTO;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
@@ -140,28 +141,48 @@ class ModelMaterializedPresentationTest {
         assertNull(result.getPublisher());
     }
 
-    @Test void pageCombinesTypeLayerAndSourceFiltersWithLatestPublishStatus() {
+    @Test void pageCombinesTypeLayerAndSourceFiltersWithTheSameTargetStatus() {
         var request = new ModelMaterializedPageReqVO();
         request.setTableType("DIMENSION"); request.setLayerIds(List.of(3L, 4L)); request.setSourceSystemId(8L);
-        request.setPublishStatus("SUCCESS"); request.setDatasourceId(7L);
-        var latestFailure = target(11L, 2L, 7L, "目标"); latestFailure.setStatus("FAIL");
-        var olderSuccess = target(10L, 2L, 7L, "目标");
-        when(materializedMapper.selectAllForLatestStatus()).thenReturn(List.of(latestFailure, olderSuccess));
-
-        assertEquals(0, service.getPage(request).getTotal());
-        verify(logicModelMapper, never()).selectPage(eq(request), any(LambdaQueryWrapperX.class));
-
-        request.setPublishStatus("FAIL");
+        request.setPublishStatus("UNKNOWN"); request.setDatasourceId(7L);
         when(logicModelMapper.selectPage(eq(request), any(LambdaQueryWrapperX.class))).thenAnswer(call -> {
             LambdaQueryWrapperX<LogicModelDO> query = call.getArgument(1);
             String sql = query.getSqlSegment();
             assertTrue(sql.contains("table_type =")); assertTrue(sql.contains("layer_id IN"));
             assertTrue(sql.contains("source_system_id ="));
+            assertTrue(sql.contains("EXISTS (SELECT 1 FROM dh_modeling_model_materialized m"));
+            assertTrue(sql.contains("UPPER(m.status)"));
+            assertTrue(sql.contains("m.datasource_id ="));
             assertTrue(query.getParamNameValuePairs().containsValue("DIMENSION"));
             assertTrue(query.getParamNameValuePairs().containsValue(8L));
+            assertTrue(query.getParamNameValuePairs().containsValue("UNKNOWN"));
+            assertTrue(query.getParamNameValuePairs().containsValue(7L));
             return PageResult.empty();
         });
         service.getPage(request);
+    }
+
+    @Test void modelDetailExposesAllCurrentTargetsAndUsesSelectedTargetsFrozenFields() {
+        long modelId = 9_007_199_254_740_993L;
+        var selected = target(9_007_199_254_740_995L, modelId, 6L, "未知目标");
+        selected.setStatus("UNKNOWN");
+        selected.setFieldsJson(JsonUtils.toJsonString(List.of(field("target_a_field"))));
+        var latest = target(10L, modelId, 7L, "成功目标");
+        when(logicModelService.getModel(modelId)).thenReturn(model(modelId));
+        when(materializedMapper.selectListByModelIds(List.of(modelId))).thenReturn(List.of(latest, selected));
+        when(materializedMapper.selectById(selected.getId())).thenReturn(selected);
+
+        var detail = service.getByModelId(modelId, selected.getId());
+
+        assertEquals(selected.getId(), detail.getMaterializedId());
+        assertEquals("UNKNOWN", detail.getPublishStatus());
+        assertEquals("target_a_field", detail.getFields().getFirst().getFieldName());
+        assertEquals(List.of(latest.getId(), selected.getId()),
+                detail.getTargets().stream().map(ModelMaterializedRespVO.Target::getId).toList());
+        assertEquals(List.of("SUCCESS", "UNKNOWN"),
+                detail.getTargets().stream().map(ModelMaterializedRespVO.Target::getStatus).toList());
+        assertEquals(latest.getId(), service.getByModelId(modelId).getMaterializedId());
+        assertThrows(ServiceException.class, () -> service.getByModelId(modelId, 123L));
     }
 
     @Test void databaseOptionsCannotSerializeCredentialFieldsEvenIfProviderSuppliesThem() {

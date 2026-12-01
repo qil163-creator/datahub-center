@@ -203,7 +203,7 @@ class QualityEtlTaskCreationPostgreSqlTest {
         var scope = new QualityTaskExecutor.EtlBatchScope(); scope.setBatchColumn("_etl_batch_key"); scope.setBatchValue("batch-a");
         scope.setStatusColumn("_quality_status"); scope.setAdmittedStatuses(List.of("PASS", "WARN")); scope.setAdmittedRowCount(2L);
         cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityAuditLogDO audit = ReflectionTestUtils.invokeMethod(real,
-                "executeRule", 100L, task, control, route, object, rule, scope);
+                "executeRule", QualityRuntimeFixture.lease(100L), task, control, route, object, rule, scope);
         assertNotNull(audit); assertEquals("PASS", audit.getResultType(), audit.getErrorDetail());
         assertEquals(2L, audit.getTotalCount()); assertEquals(0L, audit.getFailCount());
     }

@@ -54,6 +54,7 @@ export namespace ModelMaterializedApi {
     publishStartTime?: number;
     publishDuration?: number;
     fields?: ModelingModelApi.ModelField[];
+    targets?: Target[];
     tableCase?: number;
     tableNameNotation?: string;
     documentType?: string;
@@ -61,6 +62,15 @@ export namespace ModelMaterializedApi {
     contactNumber?: string;
     createTime?: number;
     updateTime?: number;
+  }
+
+  export interface Target {
+    id: number | string;
+    datasourceId: number | string;
+    datasourceName?: string;
+    schemaName?: string;
+    tableName?: string;
+    status: string;
   }
 
   export interface LogItem {
@@ -108,14 +118,14 @@ export namespace ModelMaterializedApi {
   export interface PublishReq {
     modelId: number | string;
     datasourceId: number | string;
-    publishMode: 'INCREMENT' | 'REBUILD' | string;
+    publishMode: string;
     description?: string;
     remark?: string;
   }
 
   export interface RepublishReq {
     id: number | string;
-    publishMode: 'INCREMENT' | 'REBUILD' | string;
+    publishMode: string;
     description?: string;
     remark?: string;
   }
@@ -162,10 +172,13 @@ export const getModelMaterialized = (id: number | string) =>
     { params: { id } },
   );
 
-export const getModelMaterializedByModel = (modelId: number | string) =>
+export const getModelMaterializedByModel = (
+  modelId: number | string,
+  materializedId?: number | string,
+) =>
   requestClient.get<ModelMaterializedApi.Materialized>(
     '/modeling/model-materialized/get',
-    { params: { modelId } },
+    { params: materializedId === undefined ? { modelId } : { modelId, materializedId } },
   );
 
 export const getModelMaterializedDatabases = () =>

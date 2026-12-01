@@ -8,7 +8,6 @@ import { useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
-import { handleTree } from '@vben/utils';
 
 import { Input, message, Tag, Tooltip, Tree } from 'antdv-next';
 
@@ -19,6 +18,10 @@ import TreeToolbar from '#/components/tree-toolbar/index.vue';
 import { $t } from '#/locales';
 import { parseResourceId } from '#/utils/resource-id';
 
+import {
+  buildApiCategoryTree,
+  filterApiCategoryTree,
+} from '../../utils/api-category-tree';
 import { useGridColumns, useGridFormSchema } from '../data';
 
 defineOptions({ name: 'SupplyApiCallLog' });
@@ -39,15 +42,10 @@ const selectedCategoryId = ref<number | string>();
 const categoryLoading = ref(false);
 let categoryRequest = 0;
 
-const categoryTree = computed(() => {
-  const keyword = searchValue.value.trim().toLowerCase();
-  const list = keyword
-    ? categories.value.filter((item) =>
-        (item.name || '').toLowerCase().includes(keyword),
-      )
-    : categories.value;
-  return handleTree(list);
-});
+const fullCategoryTree = computed(() => buildApiCategoryTree(categories.value));
+const categoryTree = computed(() =>
+  filterApiCategoryTree(fullCategoryTree.value, searchValue.value),
+);
 
 function collectExpandableIds(nodes: any[]): (number | string)[] {
   const ids: (number | string)[] = [];

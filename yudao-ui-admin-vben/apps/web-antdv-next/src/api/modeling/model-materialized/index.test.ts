@@ -32,6 +32,15 @@ describe('materialized recovery API contract', () => {
     );
   });
 
+  it('按模型和物化记录编号请求指定部署目标', async () => {
+    const modelId = '9007199254740993123';
+    await getModelMaterializedByModel(modelId, id);
+    expect(client.get).toHaveBeenLastCalledWith(
+      '/modeling/model-materialized/get',
+      { params: { modelId, materializedId: id } },
+    );
+  });
+
   it('透传真实分类与表类型筛选和服务器排序', async () => {
     const params = {
       pageNo: 1,

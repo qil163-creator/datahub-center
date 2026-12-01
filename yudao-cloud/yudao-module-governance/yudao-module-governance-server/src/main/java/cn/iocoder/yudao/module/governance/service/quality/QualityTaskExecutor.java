@@ -22,6 +22,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -33,12 +34,14 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_CHECK_OBJECT_NOT_EXISTS;
@@ -76,8 +79,13 @@ public class QualityTaskExecutor {
     /** 规则执行出错重试间隔（毫秒） */
     private static final long RETRY_BACKOFF_MS = 1000L;
 
+    private static final Duration RUN_LEASE_DURATION = Duration.ofMinutes(3);
+
     @Resource
     private QualityTaskInstanceMapper instanceMapper;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
     @Resource
     private QualitySyncEvidenceCollector syncEvidenceCollector;
@@ -294,7 +302,6 @@ public class QualityTaskExecutor {
 
         try {
             gateExecutor.execute(() -> {
-                LocalDateTime now = LocalDateTime.now();
                 try {
                     if (instance.getExecutionUserId() != null) {
                         gateAuthorization.require(instance.getTaskId(), instance.getExecutionUserId());
@@ -302,7 +309,7 @@ public class QualityTaskExecutor {
                 } catch (cn.iocoder.yudao.framework.common.exception.ServiceException denied) {
                     instanceMapper.update(null, Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
                             .set(QualityTaskInstanceDO::getInstanceStatus, "FAILED")
-                            .set(QualityTaskInstanceDO::getEndTime, now)
+                            .set(QualityTaskInstanceDO::getEndTime, LocalDateTime.now())
                             .set(QualityTaskInstanceDO::getErrorFlag, "执行前授权或任务可用性校验未通过")
                             .eq(QualityTaskInstanceDO::getId, instanceId)
                             .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_QUEUED));
@@ -312,10 +319,11 @@ public class QualityTaskExecutor {
                     log.warn("[qualityGate][实例({})等待执行身份校验恢复]", instanceId);
                     return;
                 }
+                RunLease lease = new RunLease(instanceId, LocalDateTime.now().truncatedTo(ChronoUnit.MICROS));
                 int claimed = instanceMapper.update(null, Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
                         .set(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_RUNNING)
-                        .set(QualityTaskInstanceDO::getStartTime, now)
-                        .set(QualityTaskInstanceDO::getLeaseUntil, now.plusMinutes(3))
+                        .set(QualityTaskInstanceDO::getStartTime, lease.startedAt())
+                        .set(QualityTaskInstanceDO::getLeaseUntil, lease.startedAt().plus(RUN_LEASE_DURATION))
                         .eq(QualityTaskInstanceDO::getId, instanceId)
                         .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_QUEUED));
                 if (claimed == 0) {
@@ -324,10 +332,7 @@ public class QualityTaskExecutor {
                 java.util.concurrent.ScheduledFuture<?> heartbeat = gateHeartbeat.scheduleAtFixedRate(() ->
                 {
                     try {
-                        instanceMapper.update(null, Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
-                                .set(QualityTaskInstanceDO::getLeaseUntil, LocalDateTime.now().plusMinutes(3))
-                                .eq(QualityTaskInstanceDO::getId, instanceId)
-                                .eq(QualityTaskInstanceDO::getInstanceStatus, "RUNNING"));
+                        renewLease(lease);
                     } catch (Exception ex) {
                         log.warn("[qualityGate][质检实例({})心跳失败]", instanceId);
                     }
@@ -336,13 +341,12 @@ public class QualityTaskExecutor {
                     GateDefinition definition = JsonUtils.parseObject(instance.getDefinitionSnapshot(),
                             GateDefinition.class);
                     if (definition == null || definition.getTask() == null) {
-                        finishInstance(instanceId, QualityTaskInstanceDO.STATUS_FAILED, now, "缺少冻结检测计划",
-                                List.of());
+                        finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "缺少冻结检测计划", List.of(), null);
                     } else {
-                        execute(instanceId, definition.getTask(), definition);
+                        execute(lease, definition);
                     }
                 } catch (Exception ex) {
-                    finishInstance(instanceId, QualityTaskInstanceDO.STATUS_FAILED, now, "质量检查执行失败", List.of());
+                    finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "质量检查执行失败", List.of(), null);
                 } finally {
                     heartbeat.cancel(false);
                 }
@@ -444,22 +448,14 @@ public class QualityTaskExecutor {
     /**
      * 执行质量任务处理流程，并维护相应运行结果。
      */
-    private void execute(Long instanceId, QualityTaskDO task) {
-        execute(instanceId, task, null);
-    }
-
-    /**
-     * 执行质量任务处理流程，并维护相应运行结果。
-     */
-    private void execute(Long instanceId, QualityTaskDO task, GateDefinition definition) {
-        LocalDateTime start = LocalDateTime.now();
+    private void execute(RunLease lease, GateDefinition definition) {
+        QualityTaskDO task = definition.getTask();
         try {
-            List<QualityCheckObjectDO> objects = definition == null ? loadCheckObjects(
-                    task.getId()) : definition.getObjects();
-            List<QualityRuleDO> rules = definition == null ? loadRules(task, objects) : definition.getRules();
+            List<QualityCheckObjectDO> objects = definition.getObjects();
+            List<QualityRuleDO> rules = definition.getRules();
             if (objects.isEmpty() || rules.isEmpty()) {
-                finishInstance(instanceId, QualityTaskInstanceDO.STATUS_FAILED, start,
-                        "任务未配置检查对象或检查规则", List.of());
+                finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED,
+                        "任务未配置检查对象或检查规则", List.of(), null);
                 return;
             }
             // 数据源连接信息按连接编号解析一次
@@ -474,32 +470,37 @@ public class QualityTaskExecutor {
 
                 List<CompletableFuture<Void>> futures = objects.stream()
                         .map(object -> CompletableFuture.runAsync(() ->
-                                executeObject(instanceId, task, connMap.get(object.getDatasourceConnId()),
-                                        object, rules, auditLogs,
-                                        definition == null ? null : definition.getEtlBatchScope()), executor))
+                                executeObject(lease, task, connMap.get(object.getDatasourceConnId()),
+                                        object, rules, auditLogs, definition.getEtlBatchScope()), executor))
                         .toList();
                 CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
             } else {
                 // 串行策略（默认）
                 for (QualityCheckObjectDO object : objects) {
-                    executeObject(instanceId, task, connMap.get(object.getDatasourceConnId()),
-                            object, rules, auditLogs, definition == null ? null : definition.getEtlBatchScope());
+                    executeObject(lease, task, connMap.get(object.getDatasourceConnId()),
+                            object, rules, auditLogs, definition.getEtlBatchScope());
                 }
             }
-            finishInstance(instanceId, QualityTaskInstanceDO.STATUS_SUCCESS, start,
-                    null, new ArrayList<>(auditLogs));
-            createAlertIfNecessary(task, new ArrayList<>(auditLogs), rules);
+            List<QualityAuditLogDO> results = new ArrayList<>(auditLogs);
+            QualityAlertDO alert = buildAlert(task, results, rules);
+            if (finishInstance(lease, QualityTaskInstanceDO.STATUS_SUCCESS, null, results, alert) && alert != null) {
+                notifyQualityAlert(task, alert.getAlertTitle(), alert.getIssueCount());
+            }
         } catch (Exception ex) {
-            log.warn("[execute][质量任务({}) 实例({}) 执行失败]", task.getId(), instanceId, ex);
-            finishInstance(instanceId, QualityTaskInstanceDO.STATUS_FAILED, start,
-                    StrUtil.maxLength(ex.getMessage(), 480), List.of());
+            Throwable failure = ex instanceof java.util.concurrent.CompletionException ? ex.getCause() : ex;
+            if (failure instanceof LeaseLostException) {
+                return;
+            }
+            log.warn("[execute][质量任务({}) 实例({}) 执行失败]", task.getId(), lease.instanceId(), ex);
+            finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED,
+                    StrUtil.maxLength(ex.getMessage(), 480), List.of(), null);
         }
     }
 
     /**
      * 执行单个检查对象下的全部规则（独立建连，串/并行策略共用）
      */
-    private void executeObject(Long instanceId, QualityTaskDO task,
+    private void executeObject(RunLease lease, QualityTaskDO task,
             MasterDatabaseResolver.ConnectionInfo conn,
             QualityCheckObjectDO object, List<QualityRuleDO> rules,
             List<QualityAuditLogDO> auditLogs, EtlBatchScope etlBatchScope) {
@@ -512,9 +513,11 @@ public class QualityTaskExecutor {
             }
             try (Connection connection = dataSource.getConnection()) {
                 for (QualityRuleDO rule : rules) {
-                    auditLogs.add(executeRule(instanceId, task, connection, conn, object, rule, etlBatchScope));
+                    auditLogs.add(executeRule(lease, task, connection, conn, object, rule, etlBatchScope));
                 }
             }
+        } catch (LeaseLostException | ResultWriteException ex) {
+            throw ex;
         } catch (Exception ex) {
             // 单对象建连失败：为其全部规则补记出错结果，不中断其他对象
             if (conn.getSourceGenerationPin() == null) {
@@ -525,7 +528,7 @@ public class QualityTaskExecutor {
             }
             for (QualityRuleDO rule : rules) {
                 QualityAuditLogDO auditLog = QualityAuditLogDO.builder()
-                        .instanceId(instanceId).taskId(task.getId())
+                        .instanceId(lease.instanceId()).taskId(task.getId())
                         .ruleId(rule.getId()).evaluationId(rule.getExecutionEvaluationId()).ruleName(rule.getRuleName())
                         .ruleType(rule.getRuleType())
                         .checkObjectId(object.getId()).tableName(object.getTableName())
@@ -535,7 +538,7 @@ public class QualityTaskExecutor {
                         .errorDetail("数据源连接失败：" + (conn.getSourceGenerationPin() == null
                                 ? StrUtil.maxLength(ex.getMessage(), 1500) : managedReadFailure(ex)))
                         .build();
-                auditLogMapper.insert(auditLog);
+                writeRuleResult(lease, auditLog, List.of());
                 auditLogs.add(auditLog);
             }
         }
@@ -590,10 +593,11 @@ public class QualityTaskExecutor {
     /**
      * 执行单条规则并写检测结果；失败且未关闭「采集问题明细」时留存定位记录
      */
-    private QualityAuditLogDO executeRule(Long instanceId, QualityTaskDO task, Connection connection,
+    private QualityAuditLogDO executeRule(RunLease lease, QualityTaskDO task, Connection connection,
             MasterDatabaseResolver.ConnectionInfo conn,
             QualityCheckObjectDO object, QualityRuleDO rule,
             EtlBatchScope etlBatchScope) {
+        Long instanceId = lease.instanceId();
         LocalDateTime checkTime = LocalDateTime.now();
         long startMs = System.currentTimeMillis();
         QualityAuditLogDO auditLog = QualityAuditLogDO.builder()
@@ -613,7 +617,7 @@ public class QualityTaskExecutor {
             auditLog.setResultType(QualityAuditLogDO.RESULT_ERROR);
             auditLog.setErrorDetail("规则未配置引擎策略（strategyKey）或自定义查询 SQL，无法执行");
             auditLog.setCostMs(System.currentTimeMillis() - startMs);
-            auditLogMapper.insert(auditLog);
+            writeRuleResult(lease, auditLog, List.of());
             return auditLog;
         }
         // 失败重试：任务的 retry_count 对规则级执行出错生效（判定未通过不重试）
@@ -816,7 +820,7 @@ public class QualityTaskExecutor {
                     lastError == null ? "执行被中断" : conn.getSourceGenerationPin() == null
                             ? lastError.getMessage() : managedReadFailure(lastError), 2000));
             auditLog.setCostMs(System.currentTimeMillis() - startMs);
-            auditLogMapper.insert(auditLog);
+            writeRuleResult(lease, auditLog, List.of());
             return auditLog;
         }
         long total = counts[0];
@@ -830,7 +834,7 @@ public class QualityTaskExecutor {
                 auditLog.setResultType(QualityAuditLogDO.RESULT_ERROR);
                 auditLog.setErrorDetail(StrUtil.maxLength("表行数波动判定失败：" + invalid.getMessage(), 2000));
                 auditLog.setCostMs(System.currentTimeMillis() - startMs);
-                auditLogMapper.insert(auditLog);
+                writeRuleResult(lease, auditLog, List.of());
                 return auditLog;
             }
         } else {
@@ -863,13 +867,13 @@ public class QualityTaskExecutor {
             auditLog.setReadEvidence(JsonUtils.toJsonString(finalRead));
         }
         auditLog.setCostMs(System.currentTimeMillis() - startMs);
-        auditLogMapper.insert(auditLog);
+        List<QualityIssueDataDO> issues = new ArrayList<>();
         if (!metricRule && fail > 0 && shouldCollectIssueDetail(rule.getCollectIssueDetail())) {
             // 主键留存：规则参数配置了 pkColumn 时留存问题行主键值（表外留存，不复制业务数据）
             // 复合键不塞进旧单列 CSV 展示字段；覆盖证明使用有序元组摘要。
             // 全部合计口径留存
-            issueDataMapper.insert(QualityIssueDataDO.builder()
-                    .instanceId(instanceId).auditLogId(auditLog.getId())
+            issues.add(QualityIssueDataDO.builder()
+                    .instanceId(instanceId)
                     .taskId(task.getId()).ruleId(rule.getId()).objectId(object.getId())
                     .tableName(object.getTableName()).checkField(auditLog.getCheckField())
                     .statScope(QualityIssueDataDO.SCOPE_ALL)
@@ -881,8 +885,9 @@ public class QualityTaskExecutor {
         }
         // 使用刚才同一次机构统计，不二次查询而把变化后的结果关联到旧读取凭证。
         if (shouldCollectIssueDetail(rule.getCollectIssueDetail()) && orgRead != null) {
-            collectOrgIssues(instanceId, task, object, rule, generator, context, auditLog, checkTime, orgRead);
+            collectOrgIssues(instanceId, task, object, rule, generator, context, auditLog, checkTime, orgRead, issues);
         }
+        writeRuleResult(lease, auditLog, issues);
         return auditLog;
     }
 
@@ -1127,7 +1132,7 @@ public class QualityTaskExecutor {
     private void collectOrgIssues(Long instanceId, QualityTaskDO task,
             QualityCheckObjectDO object, QualityRuleDO rule,
             AuditSqlGenerator generator, AuditRuleContext context,
-            QualityAuditLogDO auditLog, LocalDateTime checkTime, OrgRead read) {
+            QualityAuditLogDO auditLog, LocalDateTime checkTime, OrgRead read, List<QualityIssueDataDO> issues) {
         String orgField = task.getOrgField().trim();
         try {
             for (OrgRow row : read.rows()) {
@@ -1136,8 +1141,8 @@ public class QualityTaskExecutor {
                 if (groupFail <= 0) {
                     continue;
                 }
-                issueDataMapper.insert(QualityIssueDataDO.builder()
-                        .instanceId(instanceId).auditLogId(auditLog.getId())
+                issues.add(QualityIssueDataDO.builder()
+                        .instanceId(instanceId)
                         .taskId(task.getId()).ruleId(rule.getId()).objectId(object.getId())
                         .tableName(object.getTableName()).checkField(auditLog.getCheckField())
                         .statScope(QualityIssueDataDO.SCOPE_ORG)
@@ -1151,7 +1156,7 @@ public class QualityTaskExecutor {
                         .build());
             }
         } catch (Exception ex) {
-            // 保留已经写入的审计读取证据，不伪造未成功保存的问题记录。
+            // 机构定位失败时仍保留全表结果和可用的读取证据。
             log.warn("[collectOrgIssues][任务({}) 规则({}) 机构问题留存失败，异常类型({})]",
                     task.getId(), rule.getId(), ex.getClass().getSimpleName());
         }
@@ -1368,46 +1373,95 @@ public class QualityTaskExecutor {
         }
     }
 
-    /**
-     * 结束实例。
-     */
-    private void finishInstance(Long instanceId, String status, LocalDateTime start,
-            String errorFlag, List<QualityAuditLogDO> auditLogs) {
+    /** 将心跳、结果和结束写入与恢复作业串行化；锁内只操作平台数据库。 */
+    private boolean writeWithLease(RunLease lease, BooleanSupplier write) {
+        return Boolean.TRUE.equals(transactionTemplate.execute(transaction -> {
+            QualityTaskInstanceDO instance = instanceMapper.selectLeaseForUpdate(lease.instanceId());
+            if (instance == null || !QualityTaskInstanceDO.STATUS_RUNNING.equals(instance.getInstanceStatus())
+                    || !Objects.equals(lease.startedAt(), instance.getStartTime())
+                    || instance.getLeaseUntil() == null || !instance.getLeaseUntil().isAfter(LocalDateTime.now())) {
+                return false;
+            }
+            return write.getAsBoolean();
+        }));
+    }
+
+    private boolean renewLease(RunLease lease) {
+        return writeWithLease(lease, () -> instanceMapper.update(null, ownedInstance(lease)
+                .set(QualityTaskInstanceDO::getLeaseUntil, LocalDateTime.now().plus(RUN_LEASE_DURATION))) == 1);
+    }
+
+    private void writeRuleResult(RunLease lease, QualityAuditLogDO auditLog, List<QualityIssueDataDO> issues) {
+        boolean written;
+        try {
+            written = writeWithLease(lease, () -> {
+                auditLogMapper.insert(auditLog);
+                for (QualityIssueDataDO issue : issues) {
+                    issue.setAuditLogId(auditLog.getId());
+                    issueDataMapper.insert(issue);
+                }
+                return true;
+            });
+        } catch (RuntimeException ex) {
+            throw new ResultWriteException(ex);
+        }
+        if (!written) {
+            throw new LeaseLostException();
+        }
+    }
+
+    private com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<QualityTaskInstanceDO> ownedInstance(
+            RunLease lease) {
+        return Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
+                .eq(QualityTaskInstanceDO::getId, lease.instanceId())
+                .eq(QualityTaskInstanceDO::getStartTime, lease.startedAt())
+                .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_RUNNING);
+    }
+
+    /** 实例终态和告警记录在同一事务提交；只在提交成功后发送外部通知。 */
+    private boolean finishInstance(RunLease lease, String status, String errorFlag, List<QualityAuditLogDO> auditLogs,
+            QualityAlertDO alert) {
         long total = auditLogs.stream().mapToLong(l -> l.getTotalCount() == null ? 0 : l.getTotalCount()).sum();
         long fail = auditLogs.stream().mapToLong(l -> l.getFailCount() == null ? 0 : l.getFailCount()).sum();
         boolean executionError = auditLogs.stream()
                 .anyMatch(value -> QualityAuditLogDO.RESULT_ERROR.equals(value.getResultType()));
-        if (executionError) {
-            status = QualityTaskInstanceDO.STATUS_FAILED;
-            errorFlag = "部分评测执行失败，请查看规则执行结果";
-        }
-        LocalDateTime end = LocalDateTime.now();
-        BigDecimal passRate = executionError || !QualityTaskInstanceDO.STATUS_SUCCESS.equals(status) ? null : rate(
+        String finalStatus = executionError ? QualityTaskInstanceDO.STATUS_FAILED : status;
+        String finalError = executionError ? "部分评测执行失败，请查看规则执行结果" : errorFlag;
+        BigDecimal passRate = !QualityTaskInstanceDO.STATUS_SUCCESS.equals(finalStatus) ? null : rate(
                 total - fail, total);
-        instanceMapper.update(null, Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
-                .set(QualityTaskInstanceDO::getInstanceStatus, status)
-                .set(QualityTaskInstanceDO::getEndTime, end)
-                .set(QualityTaskInstanceDO::getDurationMs, Duration.between(start, end).toMillis())
-                .set(QualityTaskInstanceDO::getErrorFlag, errorFlag)
-                .set(QualityTaskInstanceDO::getTotalCount, total)
-                .set(QualityTaskInstanceDO::getPassCount, total - fail)
-                .set(QualityTaskInstanceDO::getFailCount, fail)
-                .set(QualityTaskInstanceDO::getPassRate, passRate)
-                .set(QualityTaskInstanceDO::getScore, passRate)
-                .eq(QualityTaskInstanceDO::getId, instanceId)
-                .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_RUNNING));
+        return writeWithLease(lease, () -> {
+            LocalDateTime end = LocalDateTime.now();
+            int changed = instanceMapper.update(null, ownedInstance(lease)
+                    .set(QualityTaskInstanceDO::getInstanceStatus, finalStatus)
+                    .set(QualityTaskInstanceDO::getEndTime, end)
+                    .set(QualityTaskInstanceDO::getDurationMs, Duration.between(lease.startedAt(), end).toMillis())
+                    .set(QualityTaskInstanceDO::getErrorFlag, finalError)
+                    .set(QualityTaskInstanceDO::getTotalCount, total)
+                    .set(QualityTaskInstanceDO::getPassCount, total - fail)
+                    .set(QualityTaskInstanceDO::getFailCount, fail)
+                    .set(QualityTaskInstanceDO::getPassRate, passRate)
+                    .set(QualityTaskInstanceDO::getScore, passRate)
+                    .set(QualityTaskInstanceDO::getLeaseUntil, null));
+            if (changed != 1) {
+                return false;
+            }
+            if (alert != null) {
+                alertMapper.insert(alert);
+            }
+            return true;
+        });
     }
 
     /**
      * 严重/高危规则未通过时产生告警（等级映射：CRITICAL→危险，HIGH→严重，其他→一般）
      */
-    private void createAlertIfNecessary(QualityTaskDO task, List<QualityAuditLogDO> auditLogs,
+    private QualityAlertDO buildAlert(QualityTaskDO task, List<QualityAuditLogDO> auditLogs,
             List<QualityRuleDO> frozenRules) {
         List<QualityAuditLogDO> failed = auditLogs.stream()
                 .filter(l -> QualityAuditLogDO.RESULT_FAIL.equals(l.getResultType()))
                 .toList();
         if (failed.isEmpty()) {
-            return;
+            return null;
         }
         String maxSeverity = failed.stream()
                 .map(log -> frozenRules.stream().filter(rule -> log.getEvaluationId() != null
@@ -1417,11 +1471,11 @@ public class QualityTaskExecutor {
                 .map(QualityRuleDO::getSeverity)
                 .reduce("LOW", (a, b) -> severityRank(b) > severityRank(a) ? b : a);
         if (severityRank(maxSeverity) < severityRank("HIGH")) {
-            return;
+            return null;
         }
         long issueCount = failed.stream().mapToLong(QualityAuditLogDO::getFailCount).sum();
         String alertTitle = task.getTaskName() + " 质量检测未通过";
-        alertMapper.insert(QualityAlertDO.builder()
+        return QualityAlertDO.builder()
                 .alertTitle(alertTitle)
                 .taskType("质量任务")
                 .taskId(task.getId()).taskName(task.getTaskName())
@@ -1433,8 +1487,19 @@ public class QualityTaskExecutor {
                         .reduce((a, b) -> a + "、" + b).orElse(null))
                 .alertStatus(QualityAlertDO.STATUS_UNPROCESSED)
                 .alertTime(LocalDateTime.now())
-                .build());
-        notifyQualityAlert(task, alertTitle, issueCount);
+                .build();
+    }
+
+    /** 抢占时写入的开始时间为本次执行身份，UNKNOWN 实例保留现场，不重新排队。 */
+    record RunLease(Long instanceId, LocalDateTime startedAt) { }
+
+    private static final class LeaseLostException extends RuntimeException { }
+
+    private static final class ResultWriteException extends RuntimeException {
+
+        private ResultWriteException(RuntimeException cause) {
+            super("质量规则结果保存失败", cause);
+        }
     }
 
     /**

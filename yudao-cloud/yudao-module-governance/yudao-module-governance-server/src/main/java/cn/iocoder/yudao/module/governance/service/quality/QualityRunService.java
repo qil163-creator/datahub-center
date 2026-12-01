@@ -381,7 +381,7 @@ public class QualityRunService {
                 .set(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_UNKNOWN)
                 .set(QualityTaskInstanceDO::getErrorFlag, "执行租约失效，保留现场，禁止自动重放写操作")
                 .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_RUNNING)
-                .lt(QualityTaskInstanceDO::getLeaseUntil, LocalDateTime.now()));
+                .le(QualityTaskInstanceDO::getLeaseUntil, LocalDateTime.now()));
         instanceMapper.selectList(new LambdaQueryWrapperX<QualityTaskInstanceDO>()
                         .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_QUEUED)
                         .orderByAsc(QualityTaskInstanceDO::getId).last("LIMIT 20"))

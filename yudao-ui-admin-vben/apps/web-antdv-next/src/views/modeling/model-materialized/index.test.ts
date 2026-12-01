@@ -27,18 +27,21 @@ vi.mock('@vben/access', () => ({
   useAccess: () => ({ hasAccessByCodes: () => true }),
 }));
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: harness.push }) }));
-vi.mock('#/adapter/business-vxe-table', async () => ({
-  TableAction: (await import('#/components/table-action/testing'))
-    .TableActionStub,
-  NativeVxeButton: defineComponent({
-    setup(_, { attrs }) {
-      return () => h('button', attrs);
-    },
-  }),
-}));
+vi.mock('#/adapter/business-vxe-table', async () => {
+  const { TableActionStub } = await import('#/components/table-action/testing');
+  return {
+    TableAction: TableActionStub,
+    NativeVxeButton: defineComponent({
+      setup(_, { attrs }) {
+        return () => h('button', attrs);
+      },
+    }),
+  };
+});
 vi.mock('#/api/modeling/model-materialized', () => ({
   getModelMaterializedPage: vi.fn(),
   getModelMaterializedCatTree: vi.fn(),
+  getModelMaterializedDatabases: vi.fn(async () => []),
 }));
 vi.mock('./modules/category-tree.vue', () => ({
   default: defineComponent({
@@ -122,8 +125,8 @@ describe('发布模型列表查询与身份边界', () => {
       total: 1,
     });
     await mount();
-    const keys = [...host.querySelectorAll('thead [data-column-key]')].map(
-      (header) => header.getAttribute('data-column-key'),
+    const keys = [...host.querySelectorAll<HTMLElement>('thead [data-column-key]')].map(
+      (header) => header.dataset.columnKey,
     );
     const cells = host.querySelectorAll('tbody tr:first-child td');
     expect(cells[keys.indexOf('release')]?.textContent?.trim()).toBe('未发布-');
@@ -221,6 +224,21 @@ describe('发布模型列表查询与身份边界', () => {
     );
     expect(host.querySelector('tbody')!.textContent).toContain(row.modelId);
     expect(host.querySelector<HTMLElement>('.materialized-action-icon')!.style.maskImage).toMatch(/^url\("/);
+  });
+  it('从列表传递当前展示的物化目标编号', async () => {
+    const targetId = '9007199254740993125';
+    vi.mocked(api.getModelMaterializedPage).mockResolvedValue({
+      list: [{ ...row, materializedId: targetId, publishStatus: 'UNKNOWN' }],
+      total: 1,
+    });
+    await mount();
+    button('防汛模型(dws_warning)').click();
+
+    expect(harness.push).toHaveBeenCalledWith({
+      name: 'ModelingMaterializedDetail',
+      params: { modelId: row.modelId },
+      query: { target: targetId },
+    });
   });
   it('重置同时清除分类选择与查询参数', async () => {
     await mount();

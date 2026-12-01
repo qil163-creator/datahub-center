@@ -28,6 +28,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -106,7 +108,9 @@ class IndicatorImpactServiceTest {
     @Test
     void boardsAreOwnerOnlyAndWidgetKeysUnique() {
         IndicatorBoardService service = new IndicatorBoardService();
+        IndicatorQueryService queryService = mock(IndicatorQueryService.class);
         ReflectionTestUtils.setField(service, "boardMapper", boards);
+        ReflectionTestUtils.setField(service, "queryService", queryService);
         IndicatorBoardDO board = new IndicatorBoardDO();
         board.setId(9L);
         board.setOwnerUserId(1L);
@@ -122,10 +126,12 @@ class IndicatorImpactServiceTest {
             assertThatThrownBy(() -> service.update(req)).isInstanceOf(ServiceException.class)
                     .hasMessageContaining("本人");
             assertThatThrownBy(() -> service.delete(9L)).isInstanceOf(ServiceException.class);
+            verifyNoInteractions(queryService);
             security.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(1L);
             when(boards.updateByRevision(any(), eq(0))).thenReturn(0);
             assertThatThrownBy(() -> service.update(req)).isInstanceOf(ServiceException.class)
                     .hasMessageContaining("其他操作");
+            verify(queryService).validateDefinition(req.getWidgets().getFirst().getQuery(), false);
         }
         assertThatThrownBy(() -> IndicatorBoardService.validate(List.of(widget("w1", "a", 1L), widget("w1", "b", 2L))))
                 .isInstanceOf(ServiceException.class);
