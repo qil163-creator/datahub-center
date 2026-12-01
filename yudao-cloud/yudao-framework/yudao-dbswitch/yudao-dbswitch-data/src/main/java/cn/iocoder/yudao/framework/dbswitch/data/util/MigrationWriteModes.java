@@ -1,5 +1,9 @@
 package cn.iocoder.yudao.framework.dbswitch.data.util;
 
+import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+
+import java.util.Set;
+
 /**
  * 显式写入模式。null/空保持历史默认（可 truncate、目标存在则覆盖）。
  * 新调用方明确指定新建表或追加到已有表。
@@ -30,6 +34,12 @@ public final class MigrationWriteModes {
     /** 要求目标已存在，禁止任何隐式创建行为。 */
     public static boolean requiresExistingTarget(String writeMode) {
         return APPEND_EXISTING.equals(writeMode) || UPSERT_EXISTING.equals(writeMode);
+    }
+
+    /** 已有 Doris 表保留原生键模型，周期写入由原生 UPSERT 核验有效键。 */
+    public static boolean acceptsGeneratedKeyLoss(ProductTypeEnum target, String writeMode, Set<String> lossCodes) {
+        return target == ProductTypeEnum.DORIS && requiresExistingTarget(writeMode)
+                && lossCodes.equals(Set.of("KEY_UNIQUENESS_NOT_ENFORCED"));
     }
 
     /**

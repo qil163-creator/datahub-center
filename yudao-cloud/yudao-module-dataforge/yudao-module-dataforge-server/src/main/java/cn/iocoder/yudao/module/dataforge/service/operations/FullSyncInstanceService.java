@@ -22,8 +22,7 @@ import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionU
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_DS_CONTROL_FAILED;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_NOT_EXISTS;
-import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX;
-import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DBSWITCH;
+import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.isManagedExecutionMode;
 
 /** 通过整库任务冻结的项目和工作流身份读取和控制实际实例。 */
 @Service
@@ -169,8 +168,7 @@ public class FullSyncInstanceService {
     }
 
     private static boolean hasWorkflow(FullSyncWizardDO wizard) {
-        return (EXECUTION_MODE_DOLPHIN_DATAX.equals(wizard.getExecutionMode())
-                || EXECUTION_MODE_DOLPHIN_DBSWITCH.equals(wizard.getExecutionMode()))
+        return isManagedExecutionMode(wizard.getExecutionMode())
                 && wizard.getDsProjectCode() != null && wizard.getDsProjectCode() > 0
                 && wizard.getDsWorkflowCode() != null && wizard.getDsWorkflowCode() > 0;
     }

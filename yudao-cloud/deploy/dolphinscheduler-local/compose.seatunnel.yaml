@@ -1,0 +1,6 @@
+services:
+  standalone:
+    volumes:
+      - ${DS_SEATUNNEL_HOME:?设置 DS_SEATUNNEL_HOME}:/opt/seatunnel:ro
+      - ./seatunnel-full-sync-run.py:/opt/datahub/seatunnel/bin/seatunnel.sh:ro
+      - ${DS_SEATUNNEL_CONNECTIONS_FILE:?设置 DS_SEATUNNEL_CONNECTIONS_FILE}:/opt/datahub/seatunnel/conf/connections.json:ro

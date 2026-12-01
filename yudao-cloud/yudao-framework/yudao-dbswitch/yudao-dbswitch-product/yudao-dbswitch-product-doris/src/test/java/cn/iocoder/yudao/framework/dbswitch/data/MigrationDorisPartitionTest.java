@@ -8,6 +8,7 @@ import cn.iocoder.yudao.framework.dbswitch.data.domain.DbSwitchResult;
 import cn.iocoder.yudao.framework.dbswitch.data.entity.SourceDataSourceProperties;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
 import cn.iocoder.yudao.framework.dbswitch.data.service.MigrationService;
+import cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes;
 import cn.iocoder.yudao.framework.dbswitch.dbsynch.doris.DorisDatabaseSyncImpl;
 import cn.iocoder.yudao.framework.dbswitch.dbwriter.PartialBatchWriteException;
 import cn.iocoder.yudao.framework.dbswitch.dbwriter.doris.DorisWriterImpl;
@@ -146,6 +147,43 @@ class MigrationDorisPartitionTest {
             assertFalse(execute(crossRequest(ProductTypeEnum.POSTGRESQL,pgSchema,ProductTypeEnum.DORIS,schema,"bounded_rows",false)).getIfAllSuccess().get());assertEquals(0,count("bounded_rows"));
         }finally{sql(pg,"DROP SCHEMA "+pgSchema+" CASCADE");}}
     }
+    @Test
+    @EnabledIfSystemProperty(named="datahub.test.postgres.url", matches="jdbc:postgresql://127[.]0[.]0[.]1:[0-9]+/.+")
+    void postgresqlExistingDorisUniqueTargetUpsertsWithoutDiscardingTargetOnlyRows() throws Exception {
+        String sourceSchema = "olap_" + UUID.randomUUID().toString().replace("-", "");
+        String sourceTable = sourceSchema + ".source_rows";
+        try (var pg = pg()) {
+            sql(pg, "CREATE SCHEMA " + sourceSchema);
+            try {
+                sql(pg, "CREATE TABLE " + sourceTable + " (id int PRIMARY KEY, amount int NOT NULL)");
+                sql(pg, "INSERT INTO " + sourceTable + " VALUES (1, 10), (2, 20)");
+                sql("CREATE TABLE " + table("target_rows") + " (id INT NOT NULL, amount INT NOT NULL)"
+                        + " ENGINE=OLAP UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1"
+                        + " PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true')");
+                sql("INSERT INTO " + table("target_rows") + " VALUES (99, 990)");
+                var request = crossRequest(ProductTypeEnum.POSTGRESQL, sourceSchema,
+                        ProductTypeEnum.DORIS, schema, "target_rows", false);
+                request.getSource().getFirst().setIncludeOrExclude(1);
+                request.getSource().getFirst().setSourceTableNames(List.of("source_rows"));
+                request.getSource().getFirst().setSourcePrimaryKeys(List.of("id"));
+                request.getTarget().setWriteMode(MigrationWriteModes.UPSERT_EXISTING);
+                request.setExpectedPhysicalColumns(List.of("id", "amount"));
+                request.setTypeMappingAcknowledgements(List.of());
+                success(execute(request));
+                assertEquals(List.of(List.of("1", "10"), List.of("2", "20"), List.of("99", "990")),
+                        rows("target_rows"));
+                sql(pg, "UPDATE " + sourceTable + " SET amount=11 WHERE id=1");
+                sql(pg, "INSERT INTO " + sourceTable + " VALUES (3, 30)");
+                success(execute(request));
+                assertEquals(List.of(List.of("1", "11"), List.of("2", "20"), List.of("3", "30"), List.of("99", "990")),
+                        rows("target_rows"));
+                assertEquals(List.of("id"), shape("target_rows").keys());
+            } finally {
+                sql(pg, "DROP SCHEMA " + sourceSchema + " CASCADE");
+            }
+        }
+    }
+
     /** A partitioned native source is read as plain rows into PostgreSQL: FULL, then DIFF including a cross-partition key move. */
     @Test @EnabledIfSystemProperty(named="datahub.test.postgres.url",matches="jdbc:postgresql://127[.]0[.]0[.]1:[0-9]+/.+")
     void partitionedDorisSourceFullAndDifferenceIntoPostgreSql()throws Exception {

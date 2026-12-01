@@ -16,6 +16,8 @@ import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.CLICKHOUSE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DORIS;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.ORACLE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.POSTGRESQL;
@@ -25,28 +27,39 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SY
 /** 通过 DS 数据源编号编译 DataX 表同步参数，连接信息仅由 Worker 解析。 */
 final class FullSyncDataxAdapter {
 
-    private static final Set<ProductTypeEnum> PRODUCTS = Set.of(MYSQL, POSTGRESQL, ORACLE, SQLSERVER, CLICKHOUSE);
+    private static final Set<ProductTypeEnum> NATIVE_PRODUCTS =
+            Set.of(MYSQL, MARIADB, POSTGRESQL, ORACLE, SQLSERVER, CLICKHOUSE);
 
     private FullSyncDataxAdapter() {
     }
 
-    static Set<ProductTypeEnum> products() {
-        return PRODUCTS;
+    static Set<ProductTypeEnum> sourceProducts() {
+        return NATIVE_PRODUCTS;
+    }
+
+    static Set<ProductTypeEnum> targetProducts() {
+        return NATIVE_PRODUCTS;
+    }
+
+    static String datasourceType(ProductTypeEnum product) {
+        // DS 3.4.2 使用 MYSQL 数据源和 MySQL 插件读写 MariaDB，平台仍保留真实产品类型。
+        return product == MARIADB ? MYSQL.name() : product.name();
     }
 
     static boolean supportsPair(ProductTypeEnum source, ProductTypeEnum target, boolean repeatable) {
         if (source == null || target == null) {
             return false;
         }
-        return PRODUCTS.contains(source) && PRODUCTS.contains(target) && (!repeatable || target == POSTGRESQL);
+        return NATIVE_PRODUCTS.contains(source) && NATIVE_PRODUCTS.contains(target) && (!repeatable || target == POSTGRESQL);
     }
 
     static int datasourceBinding(IntegrationRuntimeProperties properties, Long databaseId, ProductTypeEnum product) {
         var binding = properties.getDatabaseBindings().get(databaseId);
+        String expectedType = datasourceType(product);
         if (binding == null || binding.getDsDatasourceId() == null || binding.getDsDatasourceId() <= 0
-                || !product.name().equals(binding.getDsType())) {
+                || !expectedType.equals(binding.getDsType())) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID,
-                    "数据连接未登记匹配的受管 DolphinScheduler " + product.name() + " 数据源绑定：" + databaseId);
+                    "数据连接未登记匹配的受管 DolphinScheduler " + expectedType + " 数据源绑定：" + databaseId);
         }
         return binding.getDsDatasourceId();
     }
@@ -57,7 +70,7 @@ final class FullSyncDataxAdapter {
         if (!supportsPair(source, target, repeatable)) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, repeatable
                     ? "DataX 周期同步要求受管来源和 PostgreSQL 目标库"
-                    : "DataX 受管同步支持 MySQL、PostgreSQL、Oracle、SQL Server 和 ClickHouse");
+                    : "所选数据库组合缺少受管 DataX 读写能力");
         }
         String projection = columns.stream().map(column -> projectionColumn(source, column))
                 .collect(Collectors.joining(", "));
@@ -66,8 +79,8 @@ final class FullSyncDataxAdapter {
             // 保留已发布 PostgreSQL 工作流的 SQL 序列化及计划摘要。
             sql = RestrictedSelectGuard.parseBound(source, sql, input.schema()).getNormalizedSql();
         }
-        var options = new DataxTaskParameters.Options(sourceBinding, source.name(), targetBinding, target.name(),
-                sql, relation(target, output), 1024, 1024, 1, 0, 0, 0, batchSize);
+        var options = new DataxTaskParameters.Options(sourceBinding, datasourceType(source), targetBinding,
+                datasourceType(target), sql, relation(target, output), 1024, 1024, 1, 0, 0, 0, batchSize);
         return repeatable ? DataxTaskParameters.upsert(options, output.schema(), output.table(), keys)
                 : DataxTaskParameters.build(options);
     }
@@ -76,6 +89,9 @@ final class FullSyncDataxAdapter {
                                     ProductTypeEnum source, ProductTypeEnum target) {
         if (Boolean.TRUE.equals(output.getAutoIncrement())
                 || Boolean.FALSE.equals(output.getNullable()) && !Boolean.FALSE.equals(input.getNullable())) {
+            return false;
+        }
+        if (target == DORIS && source != POSTGRESQL && source != MYSQL && source != MARIADB) {
             return false;
         }
         String sourceType = type(input, source);
@@ -87,6 +103,9 @@ final class FullSyncDataxAdapter {
         }
         if (decimal(source, sourceType) && decimal(target, targetType)) {
             return decimalFits(input, output);
+        }
+        if (target == DORIS) {
+            return varcharFitsDoris(input, output, source, sourceType, targetType);
         }
         if (dayDate(source, sourceType) && dayDate(target, targetType)) {
             return source == target || target == POSTGRESQL && source != CLICKHOUSE;
@@ -133,6 +152,7 @@ final class FullSyncDataxAdapter {
 
     private static boolean decimal(ProductTypeEnum product, String type) {
         return "NUMERIC".equals(type) || "DECIMAL".equals(type) || product == ORACLE && "NUMBER".equals(type)
+                || product == DORIS && "DECIMALV3".equals(type)
                 || product == CLICKHOUSE && Set.of("DECIMAL32", "DECIMAL64", "DECIMAL128").contains(type);
     }
 
@@ -145,6 +165,18 @@ final class FullSyncDataxAdapter {
                 && sourcePrecision > 0 && targetPrecision > 0 && sourceScale >= 0 && targetScale >= sourceScale
                 && sourcePrecision >= sourceScale && targetPrecision >= targetScale
                 && targetPrecision - targetScale >= sourcePrecision - sourceScale;
+    }
+
+    private static boolean varcharFitsDoris(DatabaseTableColumnRespVO input, DatabaseTableColumnRespVO output,
+                                           ProductTypeEnum source, String sourceType, String targetType) {
+        if (!"VARCHAR".equals(targetType) || !("VARCHAR".equals(sourceType)
+                || source == POSTGRESQL && "CHARACTER VARYING".equals(sourceType))) {
+            return false;
+        }
+        // 来源 VARCHAR 的上限按字符计算，Doris VARCHAR 的上限按 UTF-8 字节计算。
+        Integer sourceLength = input.getLength();
+        Integer targetLength = output.getLength();
+        return sourceLength != null && sourceLength > 0 && targetLength != null && targetLength >= 4L * sourceLength;
     }
 
     private static boolean dayDate(ProductTypeEnum product, String type) {
@@ -181,7 +213,7 @@ final class FullSyncDataxAdapter {
     private static boolean text(ProductTypeEnum product, String type) {
         return switch (product) {
             case POSTGRESQL -> Set.of("VARCHAR", "CHARACTER VARYING", "TEXT").contains(type);
-            case MYSQL -> Set.of("VARCHAR", "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT").contains(type);
+            case MYSQL, MARIADB -> Set.of("VARCHAR", "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT").contains(type);
             case ORACLE -> Set.of("VARCHAR2", "NVARCHAR2").contains(type);
             case SQLSERVER -> Set.of("VARCHAR", "NVARCHAR").contains(type);
             case CLICKHOUSE -> "STRING".equals(type);

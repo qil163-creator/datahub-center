@@ -11,6 +11,7 @@ import java.util.Map;
 
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.CLICKHOUSE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DORIS;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.ORACLE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.POSTGRESQL;
@@ -62,7 +63,7 @@ class FullSyncDataxAdapterTest {
         properties.setDatabaseBindings(Map.of(9L, binding));
         assertEquals(22, FullSyncDataxAdapter.datasourceBinding(properties, 9L, ORACLE));
         assertThrows(ServiceException.class, () -> FullSyncDataxAdapter.datasourceBinding(properties, 9L, MYSQL));
-        assertTrue(FullSyncDataxAdapter.products().contains(ORACLE));
+        assertTrue(FullSyncDataxAdapter.sourceProducts().contains(ORACLE));
 
         var table = new EtlTableReference("public", "table", null);
         assertThrows(ServiceException.class, () -> FullSyncDataxAdapter.parameters(
@@ -94,6 +95,64 @@ class FullSyncDataxAdapterTest {
                 column("NUMERIC", 16, 5), ORACLE, POSTGRESQL));
     }
 
+    @Test
+    void acceptsOnlyVerifiedScalarFamiliesAndSafeWidthsForDoris() {
+        assertTrue(FullSyncDataxAdapter.compatibleColumn(column("INT4"), column("int"), POSTGRESQL, DORIS));
+        assertTrue(FullSyncDataxAdapter.compatibleColumn(column("MEDIUMINT"), column("int"), MYSQL, DORIS));
+        assertTrue(FullSyncDataxAdapter.compatibleColumn(column("BIGINT"), column("bigint"), MARIADB, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("INT8"), column("int"), POSTGRESQL, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("INT UNSIGNED"), column("bigint"), MYSQL, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("INT"), column("int"), SQLSERVER, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("DATE"), column("date"), MARIADB, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("FLOAT"), column("float"), MYSQL, DORIS));
+    }
+
+    @Test
+    void validatesDorisExactDecimalPrecisionAndUtf8ByteLength() {
+        assertTrue(FullSyncDataxAdapter.compatibleColumn(column("NUMERIC", 18, 5),
+                column("decimalv3(20,7)", 20, 7), POSTGRESQL, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("DECIMAL", 18, 5),
+                column("decimal(18,7)", 18, 7), MYSQL, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("DECIMAL", 18, 5),
+                column("decimal(20,4)", 20, 4), MARIADB, DORIS));
+        assertTrue(FullSyncDataxAdapter.compatibleColumn(columnWithLength("CHARACTER VARYING", 32),
+                columnWithLength("varchar(128)", 128), POSTGRESQL, DORIS));
+        assertTrue(FullSyncDataxAdapter.compatibleColumn(columnWithLength("VARCHAR", 32),
+                columnWithLength("varchar(128)", 128), MARIADB, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(columnWithLength("VARCHAR", 32),
+                columnWithLength("varchar(127)", 127), MYSQL, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(column("VARCHAR"),
+                columnWithLength("varchar(128)", 128), POSTGRESQL, DORIS));
+        assertFalse(FullSyncDataxAdapter.compatibleColumn(columnWithLength("TEXT", 32),
+                columnWithLength("varchar(128)", 128), MYSQL, DORIS));
+    }
+
+    @Test
+    void usesMysqlDatasourceTypeForMariaDbReadAndAppend() {
+        var properties = new IntegrationRuntimeProperties();
+        var binding = new IntegrationRuntimeProperties.DatabaseBinding();
+        binding.setDsType("MYSQL");
+        binding.setDsDatasourceId(22);
+        properties.setDatabaseBindings(Map.of(9L, binding));
+        assertEquals(22, FullSyncDataxAdapter.datasourceBinding(properties, 9L, MARIADB));
+        assertTrue(FullSyncDataxAdapter.sourceProducts().contains(MARIADB));
+        assertTrue(FullSyncDataxAdapter.targetProducts().contains(MARIADB));
+        assertTrue(FullSyncDataxAdapter.supportsPair(POSTGRESQL, MARIADB, false));
+        assertFalse(FullSyncDataxAdapter.supportsPair(POSTGRESQL, MARIADB, true));
+
+        var task = FullSyncDataxAdapter.parameters(22, 23, MARIADB, POSTGRESQL,
+                new EtlTableReference("source_db", "source", null), new EtlTableReference("public", "target", null),
+                List.of("id"), List.of(), 500, false);
+        assertEquals("MYSQL", task.get("dsType"));
+        assertEquals("SELECT `id` FROM `source_db`.`source`", task.get("sql"));
+
+        var append = FullSyncDataxAdapter.parameters(23, 22, POSTGRESQL, MARIADB,
+                new EtlTableReference("public", "source", null), new EtlTableReference("target_db", "target", null),
+                List.of("id"), List.of(), 500, false);
+        assertEquals("MYSQL", append.get("dtType"));
+        assertEquals("`target_db`.`target`", append.get("targetTable"));
+    }
+
     private static DatabaseTableColumnRespVO column(String type) {
         var column = new DatabaseTableColumnRespVO();
         column.setFieldTypeName(type);
@@ -105,6 +164,12 @@ class FullSyncDataxAdapterTest {
         var column = column(type);
         column.setPrecision(precision);
         column.setScale(scale);
+        return column;
+    }
+
+    private static DatabaseTableColumnRespVO columnWithLength(String type, int length) {
+        var column = column(type);
+        column.setLength(length);
         return column;
     }
 }

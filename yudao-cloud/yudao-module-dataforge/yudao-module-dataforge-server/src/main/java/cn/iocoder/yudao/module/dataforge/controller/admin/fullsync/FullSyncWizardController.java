@@ -50,20 +50,32 @@ public class FullSyncWizardController {
         var workerGroups = wizardService.dbSwitchWorkerGroups();
         var datax = catalog.products("DATAX");
         var dbSwitch = catalog.products("DBSWITCH");
+        var dorisGroups = catalog.dataxDorisWorkerGroups();
+        var seaTunnel = catalog.products("SEATUNNEL");
+        var seaTunnelGroups = catalog.seaTunnelWorkerGroups();
         return success(List.of(
                 new EngineCapability("DATAX", !datax.sourceProducts().isEmpty(),
-                        "DolphinScheduler 原生 DataX 任务，执行能力以来源、目标及写入模式为准", null,
-                        datax.sourceProducts(), datax.targetProducts(), datax.periodicTargetProducts(), datax.targetsBySource()),
+                        "由 DolphinScheduler 调度 DataX，执行能力以来源、目标及写入模式为准", null,
+                        datax.sourceProducts(), datax.targetProducts(), datax.periodicTargetProducts(), datax.targetsBySource(),
+                        dorisGroups.isEmpty() ? Map.of() : Map.of("DORIS", dorisGroups),
+                        dorisGroups.isEmpty() ? Map.of("DORIS", "需配置 DataX Doris 运行程序和受管 Worker 分组") : Map.of()),
                 new EngineCapability("DBSWITCH", !workerGroups.isEmpty(), workerGroups.isEmpty()
                         ? "请配置 DB Switch 运行程序、受管 Worker 分组和数据连接"
                         : "由 DolphinScheduler Worker 运行，支持具备读写能力的结构型连接器", workerGroups,
                         dbSwitch.sourceProducts(), dbSwitch.targetProducts(), dbSwitch.periodicTargetProducts(),
-                        dbSwitch.targetsBySource())));
+                        dbSwitch.targetsBySource(), Map.of(), Map.of()),
+                new EngineCapability("SEATUNNEL", !seaTunnelGroups.isEmpty() && !seaTunnel.sourceProducts().isEmpty(),
+                        seaTunnelGroups.isEmpty() ? "请配置 SeaTunnel 运行程序、专用 DS 环境、受管 Worker 分组和数据连接"
+                                : "由 DolphinScheduler 原生 SeaTunnel 节点执行，向已有目标表追加",
+                        seaTunnelGroups, seaTunnel.sourceProducts(), seaTunnel.targetProducts(),
+                        seaTunnel.periodicTargetProducts(), seaTunnel.targetsBySource(), Map.of(), Map.of())));
     }
 
     public record EngineCapability(String code, boolean available, String description, List<String> workerGroups,
                                    List<String> sourceProducts, List<String> targetProducts,
-                                   List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource) {
+                                   List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource,
+                                   Map<String, List<String>> targetWorkerGroups,
+                                   Map<String, String> targetUnavailableReasons) {
     }
 
     @DeleteMapping("/{id}")

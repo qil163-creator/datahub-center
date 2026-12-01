@@ -58,7 +58,7 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @NotNull
     private String dirtyDataStrategy = "STOP";
 
-    @Pattern(regexp = "SPARK|FLINK|DATAX|DBSWITCH")
+    @Pattern(regexp = "SPARK|FLINK|DATAX|DBSWITCH|SEATUNNEL")
     @NotNull
     private String engine = "DATAX";
 
@@ -148,7 +148,7 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
         private String description;
     }
 
-    @Schema(description = "DOLPHIN_DATAX、DOLPHIN_DBSWITCH 为受管模式，DBSWITCH 为历史模式", example = "DOLPHIN_DATAX")
+    @Schema(description = "DOLPHIN_DATAX、DOLPHIN_DBSWITCH、DOLPHIN_SEATUNNEL 为受管模式", example = "DOLPHIN_DATAX")
     private String executionMode;
 
     /** 服务端冻结的运行计划，不能通过保存步骤写入。 */

@@ -12,7 +12,6 @@ import {
   Select,
 } from 'antdv-next';
 
-import { DBSWITCH_EXECUTION_MODE } from '#/api/dataforge/fullsync';
 import { CronTab } from '#/components/cron-tab';
 
 const props = defineProps<{
@@ -22,7 +21,6 @@ const props = defineProps<{
   workerGroups?: string[];
 }>();
 const emit = defineEmits<{ 'update:config': [config: FullSyncConfig] }>();
-const dbSwitch = computed(() => props.native && props.config.executionMode === DBSWITCH_EXECUTION_MODE);
 const workerOptions = computed(() => props.workerGroups?.map((group) => ({ label: group, value: group })));
 function patch<K extends keyof FullSyncConfig>(
   key: K,
@@ -345,16 +343,17 @@ const visibleNumericFields = computed(() => numericFields.filter(
         <label>Worker分组</label>
         <div>
           <Select
-            v-if="dbSwitch && workerOptions?.length"
+            v-if="workerGroups !== undefined"
             :value="config.workerGroup"
             :options="workerOptions"
+            :disabled="!workerOptions?.length"
             placeholder="请选择Worker分组"
             @update:value="setWorkerGroup"
           />
           <Input
             v-else
             :value="config.workerGroup"
-            :disabled="!native || dbSwitch"
+            :disabled="!native"
             placeholder="请输入Worker分组"
             @update:value="patch('workerGroup', $event)"
           />

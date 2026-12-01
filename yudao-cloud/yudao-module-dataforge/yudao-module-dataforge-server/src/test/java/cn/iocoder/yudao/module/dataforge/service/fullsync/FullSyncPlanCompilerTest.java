@@ -110,11 +110,45 @@ class FullSyncPlanCompilerTest {
     @Test
     void rejectsUnverifiedDorisTargetBeforeReadingTableMetadata() {
         when(runtime.environmentCode("DATAX")).thenReturn(-1L);
-        allowPostgres("DATAX");
         when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.POSTGRESQL));
         when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.DORIS));
         assertThrows(ServiceException.class, () -> compiler.compile(9L, config()));
         verifyNoInteractions(databases);
+    }
+
+    @Test
+    void dataxDorisAppendUsesManagedWorkerAndRequiresADuplicateKeyTarget() {
+        when(runtime.environmentCode("DATAX")).thenReturn(57L);
+        when(catalogs.dataxDorisWorkerGroups()).thenReturn(List.of("default"));
+        when(catalogs.products("DATAX")).thenReturn(new FullSyncProductCatalog.Products(
+                List.of("POSTGRESQL"), List.of("DORIS"), List.of(), Map.of("POSTGRESQL", List.of("DORIS"))));
+        properties.setDataxDorisDatabaseIds(Set.of(10L, 11L));
+        properties.setDatabaseBindings(Map.of());
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.POSTGRESQL));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.DORIS));
+        when(databases.getTableMeta(10L, "orders")).thenReturn(table("orders"));
+        var doris = table("ods_orders");
+        doris.getColumns().getFirst().setFieldTypeName("BIGINT");
+        var ddl = "CREATE TABLE `ods_orders` (`id` bigint NOT NULL) ENGINE=OLAP DUPLICATE KEY(`id`) "
+                + "DISTRIBUTED BY HASH(`id`) BUCKETS 1 PROPERTIES('replication_num'='1')";
+        doris.setCreateSql(ddl.replace("DUPLICATE", "UNIQUE"));
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(doris);
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config()));
+
+        doris.setCreateSql(ddl);
+        var plan = compiler.compile(9L, config());
+        assertNull(plan.sourceDatasourceId());
+        assertNull(plan.targetDatasourceId());
+        var node = plan.nodes().getFirst();
+        assertEquals("SHELL", node.taskType());
+        String command = node.parameters().get("rawScript").toString();
+        String prefix = "exec /opt/datahub/datax/bin/run ";
+        assertTrue(command.startsWith(prefix));
+        var job = JsonUtils.parseMap(new String(Base64.getUrlDecoder().decode(command.substring(prefix.length())),
+                StandardCharsets.UTF_8));
+        assertEquals(Map.of("sourceDatabaseId", "10", "targetDatabaseId", "11", "sourceProduct", "POSTGRESQL",
+                "sourceSchema", "public", "sourceTable", "orders", "targetSchema", "public", "targetTable", "ods_orders",
+                "columns", List.of("id"), "batchSize", 1000), job);
     }
 
     @Test
@@ -176,6 +210,38 @@ class FullSyncPlanCompilerTest {
         config.setEngine("DBSWITCH");
         assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
         verifyNoInteractions(access, connections, databases);
+    }
+
+    @Test
+    void seaTunnelCompilesNativeNodeWithFixedScriptAndCredentialFreePlan() {
+        when(runtime.environmentCode("SEATUNNEL")).thenReturn(58L);
+        when(catalogs.seaTunnelWorkerGroups()).thenReturn(List.of("default"));
+        when(catalogs.products("SEATUNNEL")).thenReturn(new FullSyncProductCatalog.Products(List.of("POSTGRESQL"),
+                List.of("POSTGRESQL"), List.of(), Map.of("POSTGRESQL", List.of("POSTGRESQL"))));
+        properties.setSeaTunnelDatabaseIds(Set.of(10L, 11L));
+        properties.setDatabaseBindings(Map.of());
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        var config = config();
+        config.setEngine("SEATUNNEL");
+        config.setSeatunnelConfig("不允许用户提交原生运行脚本");
+
+        var plan = compiler.compile(9L, config);
+        var node = plan.nodes().getFirst();
+        assertEquals("SEATUNNEL", node.taskType());
+        assertEquals("seatunnel.sh", node.parameters().get("startupScript"));
+        assertEquals(true, node.parameters().get("useCustom"));
+        assertNull(plan.sourceDatasourceId());
+        var workerPlan = JsonUtils.parseMap(node.parameters().get("rawScript").toString());
+        assertEquals(Map.ofEntries(Map.entry("sourceDatabaseId", "10"), Map.entry("targetDatabaseId", "11"),
+                Map.entry("sourceProduct", "POSTGRESQL"), Map.entry("targetProduct", "POSTGRESQL"),
+                Map.entry("sourceSchema", "public"), Map.entry("sourceTable", "orders"),
+                Map.entry("targetSchema", "public"), Map.entry("targetTable", "ods_orders"),
+                Map.entry("columns", List.of("id")), Map.entry("batchSize", 1000), Map.entry("upsertKeys", List.of())),
+                workerPlan);
+
+        config.setExecutionMethod("CRON");
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
     }
 
     private void usePostgresConnections() {

@@ -22,6 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DB_SWITCH;
 import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX;
 import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DBSWITCH;
+import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_SEATUNNEL;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -119,7 +120,7 @@ class FullSyncInstanceServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {EXECUTION_MODE_DOLPHIN_DATAX, EXECUTION_MODE_DOLPHIN_DBSWITCH})
+    @ValueSource(strings = {EXECUTION_MODE_DOLPHIN_DATAX, EXECUTION_MODE_DOLPHIN_DBSWITCH, EXECUTION_MODE_DOLPHIN_SEATUNNEL})
     void requestsStopForAnOwnedRunningInstance(String mode) {
         wizard.setExecutionMode(mode);
         stubOwnedInstance("RUNNING_EXECUTION");

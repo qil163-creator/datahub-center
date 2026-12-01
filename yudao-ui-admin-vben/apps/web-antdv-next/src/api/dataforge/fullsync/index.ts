@@ -8,7 +8,7 @@ import {
 import { requestClient } from '#/api/request';
 
 export type Id = number | string;
-export type FullSyncManagedEngine = 'DATAX' | 'DBSWITCH';
+export type FullSyncManagedEngine = 'DATAX' | 'DBSWITCH' | 'SEATUNNEL';
 export interface DatabaseOption {
   id: Id;
   name: string;
@@ -146,6 +146,8 @@ export interface FullSyncEngineCapability {
   available: boolean;
   description: string;
   workerGroups?: string[];
+  targetWorkerGroups?: Record<string, string[]>;
+  targetUnavailableReasons?: Record<string, string>;
   sourceProducts?: string[];
   targetProducts?: string[];
   periodicTargetProducts?: string[];
@@ -160,17 +162,24 @@ export interface WizardPageParams {
 }
 const base = '/dataforge/full-sync/wizard';
 export const LIST_PATH = '/develop/integrate/full-sync';
-export const DATAX_EXECUTION_MODE = 'DOLPHIN_DATAX';
-export const DBSWITCH_EXECUTION_MODE = 'DOLPHIN_DBSWITCH';
-export const fullSyncEngineLabels = { DATAX: 'DataX', DBSWITCH: 'DB Switch' };
+export const fullSyncExecutionModes = { DATAX: 'DOLPHIN_DATAX', DBSWITCH: 'DOLPHIN_DBSWITCH', SEATUNNEL: 'DOLPHIN_SEATUNNEL' };
+export const fullSyncEngineLabels = { DATAX: 'DataX', DBSWITCH: 'DB Switch', SEATUNNEL: 'SeaTunnel' };
+export function fullSyncEngineForMode(mode?: string): FullSyncManagedEngine | undefined {
+  switch (mode) {
+    case fullSyncExecutionModes.DATAX: { return 'DATAX'; }
+    case fullSyncExecutionModes.DBSWITCH: { return 'DBSWITCH'; }
+    case fullSyncExecutionModes.SEATUNNEL: { return 'SEATUNNEL'; }
+    default: { return undefined; }
+  }
+}
 export function isManagedExecutionMode(mode?: string) {
-  return mode === DATAX_EXECUTION_MODE || mode === DBSWITCH_EXECUTION_MODE;
+  return fullSyncEngineForMode(mode) !== undefined;
 }
 export function isManagedFullSync(wizard: Wizard) {
   return wizard.managed ?? wizard.nativeDatax ?? false;
 }
 export function fullSyncEngineLabel(wizard: Wizard) {
-  const label = fullSyncEngineLabels[wizard.config.executionMode === DATAX_EXECUTION_MODE ? 'DATAX' : 'DBSWITCH'];
+  const label = fullSyncEngineLabels[fullSyncEngineForMode(wizard.config.executionMode) ?? 'DBSWITCH'];
   return isManagedFullSync(wizard) ? label : `${label}（历史）`;
 }
 export function hasFullSyncInstanceHistory(wizard: Wizard) {
@@ -189,7 +198,7 @@ export function createDefaultConfig(): FullSyncConfig {
     engineType: 1,
     accessMode: 2,
     includeOrExclude: 1,
-    executionMode: DATAX_EXECUTION_MODE,
+    executionMode: fullSyncExecutionModes.DATAX,
     mapperType: 'SINGLE',
     configMap: {},
     tableProperties: {},

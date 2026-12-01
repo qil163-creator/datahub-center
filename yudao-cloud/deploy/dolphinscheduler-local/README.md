@@ -12,11 +12,19 @@
 
 ## 整库同步的 DataX 执行环境
 
-整库同步按选中的来源表生成一个 DolphinScheduler 工作流，每张表对应一个原生 DataX 节点。发布工作流、手动执行和启停 Cron 调度分别操作。Cron 使用 Asia/Shanghai。任务详情中的运行实例从该工作流查询，节点日志在返回前脱敏。
+整库同步按选中的来源表生成一个 DolphinScheduler 工作流。常规方向执行原生 DataX 节点，写入 Doris 的方向使用受管 Shell 启动同一个 DataX 引擎。发布工作流、手动执行和启停 Cron 调度分别操作。Cron 使用 Asia/Shanghai。任务详情中的运行实例从该工作流查询。
 
 1. 在受管 DolphinScheduler Worker 部署 DataX 及实际来源和目标的 reader/writer。整库同步使用 DS 原生 MySQL、PostgreSQL、Oracle、SQL Server 或 ClickHouse 节点配置。复用 [平台集成执行配置](PLATFORM_API_VALIDATION.md#独立环境) 中的项目、运行用户、工作分组、DataX 环境和 `dataforge.integration.database-bindings`。平台连接与调度器数据源须指向相同的物理数据库，连接凭据由调度器数据源管理。
 2. 预建字段兼容的目标表。单次执行向已有表追加。周期运行或自动重试使用 PostgreSQL 目标以及已部署 `DATAX_UPSERT` 的 Worker 分组，来源和目标需要匹配的主键。插件安装见 [PostgreSQL 写入组件说明](../../yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/runtime/postgresql-upsert/README.md)。
 3. 首次验收使用独立样例表，核对实例终态、节点日志和目标表数据。
+
+### DataX 写入 Doris
+
+PostgreSQL、MySQL 和 MariaDB 可手动向已有 Doris Duplicate Key 普通表追加，数据库、表及字段使用字母、数字和下划线组成的普通物理名称。源账号需要表读权限及非空密码，目标账号需要查表及 Stream Load 所需权限。在 DataForge 的 `dataforge.integration.datax-doris-worker-groups` 和 `dataforge.integration.datax-doris-database-ids` 中登记已部署此入口的 Worker 分组及其受管源、目标连接 ID。
+
+在 Linux Worker 上部署已有的 DataX reader、`doriswriter`、Python 3.8 或更新版本，并以只读方式挂载 `datax-doris-run.py` 到 `/opt/datahub/datax/bin/run`。本地 Docker 可使用 `compose.datax-doris.yaml` 并设置 `DS_DATAX_DORIS_CONNECTIONS_FILE` 为宿主机连接文件绝对路径。JSON 对象按数据库 ID 配置 `product`、`jdbcUrl`、`username`、`password`。在根对象的 `datax` 字段下按 Doris 目标 ID 配置 `dorisLoadUrls`，值为同集群 FE 的 `host:port` 数组。MariaDB 可在 `datax` 下按源 ID 增加 `jdbcUrl`，使用指向同一地址、端口和库名的 MySQL JDBC URL。连接文件仅向受管 Worker 任务账号提供。DS 项目和 Worker 分组的 Shell 编辑及提交权限仅授予管理员信任的账号。
+
+受管入口在 Linux 内存里写入 DataX 作业配置，工作流参数仅携带连接编号和物理表投影。实例日志记录启动、退出状态、读取及错误计数。同步失败或停止后，先核对已经写入的批次。
 
 ## 整库同步的 DB Switch 执行环境
 
@@ -49,6 +57,10 @@ DB Switch 使用一个独立 Java 25 进程。每张表对应一个受管 Shell 
 4. 使用隔离的样例表验收手动运行、Cron 触发、节点日志和停止。追加按批提交。停止或失败时，已提交的行可能保留，需核对目标数据再决定是否再次执行。周期任务以已配置的主键重复写入，启停 Cron 与停止当前实例分别操作。
 
    MySQL 周期目标需要 InnoDB 基表及唯一的完整非空匹配主键。原生写入器要复核 InnoDB 表身份，MySQL 8 的目标账号还需能够读取 `information_schema.INNODB_TABLES`，使用 `PROCESS` 权限。生产权限按目标环境的原生校验要求确定。
+
+## 整库同步的 SeaTunnel 执行环境
+
+每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管 JDBC 批任务。Worker 安装、连接绑定和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。
 
 ## qData 集成页面与执行覆盖
 

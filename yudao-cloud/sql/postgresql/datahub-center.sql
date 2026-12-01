@@ -1,4 +1,4 @@
--- Included migrations through: 0308
+-- Included migrations through: 0309
 -- 0128 仅为首次统一前显式开启的测试数据清空；新库安装不执行清空，其结构与数据不受影响。
 -- 仅用于全新数据库，禁止在已有环境重复导入；已有库必须按编号执行增量迁移。
 -- 此基线供统一模型新版应用使用；旧版应用不兼容 0127 删除业务过程与业务对象后的结构。
@@ -65484,7 +65484,7 @@ CREATE TABLE IF NOT EXISTS dh_dataforge_full_sync_wizard (
     CONSTRAINT ck_dh_full_sync_wizard_step CHECK (current_step BETWEEN 1 AND 4),
     CONSTRAINT ck_dh_full_sync_wizard_revision CHECK (revision > 0),
     CONSTRAINT ck_dh_full_sync_wizard_status CHECK (status IN ('DRAFT','SUBMITTING','SUBMITTED','FAILED','UNKNOWN')),
-    CONSTRAINT ck_dh_full_sync_wizard_mode CHECK (execution_mode IN ('DBSWITCH','DOLPHIN_DATAX','DOLPHIN_DBSWITCH')),
+    CONSTRAINT ck_dh_full_sync_wizard_mode CHECK (execution_mode IN ('DBSWITCH','DOLPHIN_DATAX','DOLPHIN_DBSWITCH','DOLPHIN_SEATUNNEL')),
     CONSTRAINT ck_dh_full_sync_wizard_config CHECK (jsonb_typeof(config_json) = 'object')
 );
 
@@ -69163,7 +69163,7 @@ SET LOCAL lock_timeout = '10s';
 ALTER TABLE dh_dataforge_full_sync_wizard
     ALTER COLUMN execution_mode SET DEFAULT 'DOLPHIN_DATAX';
 COMMENT ON COLUMN dh_dataforge_full_sync_wizard.execution_mode IS
-    '整库同步执行模式；DOLPHIN_DATAX 与 DOLPHIN_DBSWITCH 由 DolphinScheduler 调度，DBSWITCH 为历史执行模式';
+    '整库同步执行模式；DOLPHIN_DATAX、DOLPHIN_DBSWITCH、DOLPHIN_SEATUNNEL 由 DolphinScheduler 调度，DBSWITCH 为历史执行模式';
 
 LOCK TABLE system_menu, system_role_menu IN SHARE ROW EXCLUSIVE MODE;
 DO $full_sync_permissions$

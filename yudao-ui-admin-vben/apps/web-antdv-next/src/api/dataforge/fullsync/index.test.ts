@@ -6,6 +6,7 @@ import {
   createDefaultConfig,
   createWizard,
   deleteWizard,
+  fullSyncEngineForMode,
   fullSyncEngineLabel,
   getDatabaseOptions,
   getDatabaseTables,
@@ -101,7 +102,7 @@ describe('整库同步配置契约', () => {
 
   it('读取整库同步引擎的服务端能力说明', async () => {
     const capabilities = [
-      { code: 'DATAX', available: true, description: '执行引擎', sourceProducts: ['MYSQL', 'POSTGRESQL'], targetProducts: ['POSTGRESQL'], periodicTargetProducts: ['POSTGRESQL'] },
+      { code: 'DATAX', available: true, description: '执行引擎', sourceProducts: ['MYSQL', 'POSTGRESQL'], targetProducts: ['POSTGRESQL'], periodicTargetProducts: ['POSTGRESQL'], targetWorkerGroups: {}, targetUnavailableReasons: { DORIS: '需配置 DataX Doris 运行程序和受管 Worker 分组' } },
       { code: 'DBSWITCH', available: false, description: '未配置受管 Worker 分组', workerGroups: [] },
     ];
     request.get.mockResolvedValueOnce(capabilities);
@@ -129,6 +130,21 @@ describe('整库同步配置契约', () => {
     expect(isManagedFullSync(managed)).toBe(true);
     expect(fullSyncEngineLabel(managed)).toBe('DB Switch');
     expect(hasFullSyncInstanceHistory(managed)).toBe(true);
+  });
+
+  it('识别受管 SeaTunnel 任务的引擎名称及运行实例历史', () => {
+    const wizard: Wizard = {
+      id: '12',
+      revision: '2',
+      currentStep: 4,
+      status: 'SUBMITTED',
+      managed: true,
+      dsWorkflowCode: '90071992547409931',
+      config: { ...createDefaultConfig(), engine: 'SEATUNNEL', executionMode: 'DOLPHIN_SEATUNNEL' },
+    };
+    expect(fullSyncEngineForMode(wizard.config.executionMode)).toBe('SEATUNNEL');
+    expect(fullSyncEngineLabel(wizard)).toBe('SeaTunnel');
+    expect(hasFullSyncInstanceHistory(wizard)).toBe(true);
   });
 
   it('删除提交当前版本，服务端可以拒绝过期操作', async () => {

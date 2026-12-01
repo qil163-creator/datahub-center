@@ -41,6 +41,7 @@ public class FullSyncWizardService {
     public static final String EXECUTION_MODE_DB_SWITCH = "DBSWITCH";
     public static final String EXECUTION_MODE_DOLPHIN_DATAX = "DOLPHIN_DATAX";
     public static final String EXECUTION_MODE_DOLPHIN_DBSWITCH = "DOLPHIN_DBSWITCH";
+    public static final String EXECUTION_MODE_DOLPHIN_SEATUNNEL = "DOLPHIN_SEATUNNEL";
 
     public static final String STATUS_DRAFT = "DRAFT";
     public static final String STATUS_SUBMITTING = "SUBMITTING";
@@ -125,7 +126,7 @@ public class FullSyncWizardService {
         String expectedMode = old.getExecutionMode();
         boolean convertible = old.getDataAccessId() == null && old.getDsWorkflowCode() == null
                 && old.getDsScheduleId() == null && old.getDsInstanceId() == null;
-        if (convertible && (managedModeValue(expectedMode) || managedModeValue(req.getConfig().getExecutionMode()))) {
+        if (convertible && (isManagedExecutionMode(expectedMode) || isManagedExecutionMode(req.getConfig().getExecutionMode()))) {
             expectedMode = managedMode(req.getConfig());
         }
         FullSyncWizardConfigVO config = requestConfig(req.getConfig(), expectedMode);
@@ -452,21 +453,23 @@ public class FullSyncWizardService {
     }
 
     private boolean isNative(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
-        return managedModeValue(config.getExecutionMode())
+        return isManagedExecutionMode(config.getExecutionMode())
                 && (config.getNativePlanFingerprint() != null
                     || (row.getDsWorkflowCode() == null && row.getDsProjectCode() == null
                         && row.getDataAccessId() == null && config.getDataxJobJson() == null));
     }
 
-    private static boolean managedModeValue(String mode) {
-        return EXECUTION_MODE_DOLPHIN_DATAX.equals(mode) || EXECUTION_MODE_DOLPHIN_DBSWITCH.equals(mode);
+    public static boolean isManagedExecutionMode(String mode) {
+        return EXECUTION_MODE_DOLPHIN_DATAX.equals(mode) || EXECUTION_MODE_DOLPHIN_DBSWITCH.equals(mode)
+                || EXECUTION_MODE_DOLPHIN_SEATUNNEL.equals(mode);
     }
 
     private static String managedMode(FullSyncWizardConfigVO config) {
         return switch (Objects.toString(config.getEngine(), "")) {
             case "DATAX" -> EXECUTION_MODE_DOLPHIN_DATAX;
             case "DBSWITCH" -> EXECUTION_MODE_DOLPHIN_DBSWITCH;
-            default -> throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请选择 DataX 或 DB Switch 执行引擎");
+            case "SEATUNNEL" -> EXECUTION_MODE_DOLPHIN_SEATUNNEL;
+            default -> throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请选择 DataX、DB Switch 或 SeaTunnel 执行引擎");
         };
     }
 
@@ -475,7 +478,7 @@ public class FullSyncWizardService {
             throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID, config.getExecutionMode());
         }
         config.setExecutionMode(mode);
-        if (managedModeValue(mode) && !mode.equals(managedMode(config))) {
+        if (isManagedExecutionMode(mode) && !mode.equals(managedMode(config))) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "执行引擎与任务执行模式不一致");
         }
         clearExternalInputs(config);
@@ -512,7 +515,7 @@ public class FullSyncWizardService {
     }
 
     private void validateStep(FullSyncWizardConfigVO config, int step) {
-        if (!EXECUTION_MODE_DB_SWITCH.equals(config.getExecutionMode()) && !managedModeValue(config.getExecutionMode())) {
+        if (!EXECUTION_MODE_DB_SWITCH.equals(config.getExecutionMode()) && !isManagedExecutionMode(config.getExecutionMode())) {
             throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID, config.getExecutionMode());
         }
         if (StrUtil.isBlank(config.getTaskName())) {
@@ -550,7 +553,7 @@ public class FullSyncWizardService {
                     && (StrUtil.isBlank(config.getCron()) || !CronExpression.isValidExpression(config.getCron()))) {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步周期任务必须填写有效 Cron");
             }
-            if (managedModeValue(config.getExecutionMode())
+            if (isManagedExecutionMode(config.getExecutionMode())
                     && (!Set.of("MANUAL", "CRON").contains(config.getExecutionMethod())
                         || "CRON".equals(config.getExecutionMethod()) != (config.getTaskType() == 3))) {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "执行方式与任务类型不一致");

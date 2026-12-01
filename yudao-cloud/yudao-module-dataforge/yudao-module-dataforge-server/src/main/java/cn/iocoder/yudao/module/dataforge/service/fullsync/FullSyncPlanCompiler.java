@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+import cn.iocoder.yudao.framework.dbswitch.product.doris.DorisNativeSchema;
 import cn.iocoder.yudao.framework.dolphinscheduler.model.WorkflowDefinitionParameters;
 import cn.iocoder.yudao.framework.etl.core.connection.EtlConnectionInfo;
 import cn.iocoder.yudao.framework.etl.core.connection.EtlTableReference;
@@ -25,6 +26,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_STEP_INVALID;
@@ -37,7 +40,8 @@ class FullSyncPlanCompiler {
     private static final Set<String> SUPPORTED_TYPES = Set.of("INT2", "INT4", "INT8", "SMALLINT", "INTEGER", "BIGINT",
             "BOOL", "BOOLEAN", "DATE", "VARCHAR", "TEXT", "NUMERIC", "DECIMAL");
     private static final int MAX_TABLES = 100;
-    private static final int MAX_DB_SWITCH_PAYLOAD_LENGTH = 96 * 1024;
+    private static final int MAX_WORKER_PAYLOAD_LENGTH = 96 * 1024;
+    private static final Pattern WORKER_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,62}");
 
     @Resource
     private ExecutionAccessService access;
@@ -64,17 +68,12 @@ class FullSyncPlanCompiler {
     }
 
     List<String> dbSwitchWorkerGroups() {
-        if (properties.getDsProjectCode() == null || properties.getDsProjectCode() <= 0
-                || properties.getTenantCode() == null || properties.getTenantCode().isBlank()
-                || "root".equalsIgnoreCase(properties.getTenantCode()) || properties.getDbSwitchDatabaseIds().size() < 2) {
-            return List.of();
-        }
-        return properties.getDbSwitchWorkerGroups().stream()
-                .filter(properties.getWorkerGroups()::contains).sorted().toList();
+        return properties.eligibleWorkerGroups(properties.getDbSwitchWorkerGroups(), properties.getDbSwitchDatabaseIds());
     }
 
     Plan compile(Long wizardId, FullSyncWizardConfigVO config) {
         boolean dbSwitch = "DBSWITCH".equals(config.getEngine());
+        boolean seaTunnel = "SEATUNNEL".equals(config.getEngine());
         String workerGroup = config.getWorkerGroup();
         var project = properties.getDsProjectCode();
         String executionUser = properties.getTenantCode();
@@ -91,6 +90,10 @@ class FullSyncPlanCompiler {
                 || !properties.getDbSwitchDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
             throw invalid("请为 DB Switch 配置已部署独立程序的 Worker 分组及受管数据连接");
         }
+        if (seaTunnel && (!catalogs.seaTunnelWorkerGroups().contains(workerGroup)
+                || !properties.getSeaTunnelDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
+            throw invalid("请为 SeaTunnel 配置专用 DS 环境、已部署执行脚本的 Worker 分组及受管数据连接");
+        }
         access.requireDatabase(sourceId);
         access.requireDatabase(targetId);
         EtlConnectionInfo source = connections.resolve(sourceId);
@@ -98,17 +101,25 @@ class FullSyncPlanCompiler {
         ProductTypeEnum sourceProduct = source.getProductType();
         ProductTypeEnum targetProduct = target.getProductType();
         boolean repeatable = "CRON".equals(config.getExecutionMethod());
+        boolean datax = "DATAX".equals(config.getEngine());
+        boolean dataxDoris = datax && targetProduct == ProductTypeEnum.DORIS;
+        boolean nativeDatax = datax && !dataxDoris;
+        if (dataxDoris && (repeatable || !catalogs.dataxDorisWorkerGroups().contains(workerGroup)
+                || !properties.getDataxDorisDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
+            throw invalid(repeatable ? "DataX 写入 Doris 仅支持人工追加"
+                    : "请为 DataX Doris 配置已部署运行程序的 Worker 分组及受管数据连接");
+        }
         if (!catalogs.products(config.getEngine()).supports(sourceProduct, targetProduct, repeatable)
-                || !dbSwitch && !FullSyncDataxAdapter.supportsPair(sourceProduct, targetProduct, repeatable)) {
+                || nativeDatax && !FullSyncDataxAdapter.supportsPair(sourceProduct, targetProduct, repeatable)) {
             throw invalid(repeatable ? "所选引擎和目标连接缺少按主键周期写入能力" : "所选引擎或连接缺少表结构读取或写入能力");
         }
-        Integer sourceBinding = dbSwitch ? null : FullSyncDataxAdapter.datasourceBinding(properties, sourceId, sourceProduct);
-        Integer targetBinding = dbSwitch ? null : FullSyncDataxAdapter.datasourceBinding(properties, targetId, targetProduct);
+        Integer sourceBinding = nativeDatax ? FullSyncDataxAdapter.datasourceBinding(properties, sourceId, sourceProduct) : null;
+        Integer targetBinding = nativeDatax ? FullSyncDataxAdapter.datasourceBinding(properties, targetId, targetProduct) : null;
         int batchSize = config.getBatchSize() == null ? 1000 : config.getBatchSize();
-        if (dbSwitch && (batchSize < 1 || batchSize > 10_000)) {
-            throw invalid("DB Switch 批次大小须为 1 至 10000");
+        if (!nativeDatax && (batchSize < 1 || batchSize > 10_000)) {
+            throw invalid("批次大小须为 1 至 10000");
         }
-        if (repeatable && !dbSwitch && !properties.getDataxUpsertWorkerGroups().contains(workerGroup)) {
+        if (repeatable && nativeDatax && !properties.getDataxUpsertWorkerGroups().contains(workerGroup)) {
             throw invalid("周期全量同步要求执行 Worker 已安装平台受管 DATAX_UPSERT 插件");
         }
         if (!repeatable && config.getRetryTimes() != 0) {
@@ -134,6 +145,9 @@ class FullSyncPlanCompiler {
             var sourceMeta = exactTable(source, sourceName);
             var targetMeta = exactTable(target, targetName);
             verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct, dbSwitch);
+            if (dataxDoris) {
+                requireDorisDuplicateKey(targetMeta);
+            }
             var input = EtlTableReference.resolve(source, sourceName, null);
             var output = EtlTableReference.resolve(target, targetName, null);
             boolean sameConnection = sourceBinding != null && sourceBinding.equals(targetBinding)
@@ -145,12 +159,31 @@ class FullSyncPlanCompiler {
                 verifyMatchingKeys(sourceMeta, targetMeta, dbSwitch);
             }
             var columns = targetMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
-            String taskType = dbSwitch ? "SHELL" : repeatable ? "DATAX_UPSERT" : "DATAX";
-            var parameters = dbSwitch ? dbSwitchParameters(sourceId, targetId, sourceProduct, targetProduct,
-                        input, output, columns, batchSize,
-                        repeatable ? targetMeta.getPrimaryKeys() : List.of())
-                    : FullSyncDataxAdapter.parameters(sourceBinding, targetBinding, sourceProduct, targetProduct,
+            String taskType;
+            Map<String, Object> parameters;
+            if (dbSwitch || seaTunnel) {
+                var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
+                        input.schema(), input.table(), output.schema(), output.table(), columns, batchSize,
+                        repeatable ? targetMeta.getPrimaryKeys() : List.of());
+                if (seaTunnel) {
+                    requireWorkerIdentifiers("SeaTunnel", input, output, columns);
+                    taskType = "SEATUNNEL";
+                    parameters = seaTunnelParameters(job);
+                } else {
+                    taskType = "SHELL";
+                    parameters = shellParameters("/opt/datahub/dbswitch/bin/run", job);
+                }
+            } else if (dataxDoris) {
+                requireWorkerIdentifiers("DataX 写入 Doris", input, output, columns);
+                taskType = "SHELL";
+                var job = new DataxDorisJob(sourceId.toString(), targetId.toString(), sourceProduct.name(),
+                        input.schema(), input.table(), output.schema(), output.table(), columns, batchSize);
+                parameters = shellParameters("/opt/datahub/datax/bin/run", job);
+            } else {
+                taskType = repeatable ? "DATAX_UPSERT" : "DATAX";
+                parameters = FullSyncDataxAdapter.parameters(sourceBinding, targetBinding, sourceProduct, targetProduct,
                         input, output, columns, targetMeta.getPrimaryKeys(), batchSize, repeatable);
+            }
             String id = "table_" + (nodes.size() + 1);
             List<String> upstream = nodes.isEmpty() ? List.of() : List.of(nodes.getLast().id());
             nodes.add(new WorkflowDefinitionParameters.Node(id, sourceName + " → " + targetName,
@@ -164,33 +197,42 @@ class FullSyncPlanCompiler {
                 config.getTaskPriority(), config.getExecutionStrategy(), config.getRetryTimes(),
                 config.getRetryInterval(), config.getDelayTime(), Objects.toString(config.getCron(), ""))));
         return new Plan(project, workerGroup, executionUser, environment, sourceBinding, targetBinding,
-                dbSwitch ? null : sourceProduct.name(), dbSwitch ? null : targetProduct.name(),
+                nativeDatax ? FullSyncDataxAdapter.datasourceType(sourceProduct) : null,
+                nativeDatax ? FullSyncDataxAdapter.datasourceType(targetProduct) : null,
                 List.copyOf(nodes), fingerprint, repeatable);
     }
 
-    private static Map<String, Object> dbSwitchParameters(Long sourceId, Long targetId, ProductTypeEnum sourceProduct,
-            ProductTypeEnum targetProduct,
-            EtlTableReference input, EtlTableReference output, List<String> columns, int batchSize,
-            List<String> upsertKeys) {
-        var job = new DbSwitchJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
-                input.schema(), input.table(), output.schema(), output.table(), columns, batchSize, upsertKeys);
+    private static Map<String, Object> shellParameters(String program, Object job) {
         String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 JsonUtils.toJsonString(job).getBytes(StandardCharsets.UTF_8));
-        if (payload.length() > MAX_DB_SWITCH_PAYLOAD_LENGTH) {
-            throw invalid("DB Switch 单表同步计划超出 Worker 参数上限");
+        if (payload.length() > MAX_WORKER_PAYLOAD_LENGTH) {
+            throw invalid("单表同步计划超出 Worker 参数上限");
         }
-        return Map.of("rawScript", "exec /opt/datahub/dbswitch/bin/run " + payload,
+        return Map.of("rawScript", "exec " + program + " " + payload,
                 "localParams", List.of(), "resourceList", List.of());
     }
 
-    private record DbSwitchJob(String sourceDatabaseId, String targetDatabaseId, String sourceProduct,
-                               String targetProduct, String sourceSchema,
-                               String sourceTable, String targetSchema, String targetTable, List<String> columns,
-                               int batchSize, List<String> upsertKeys) {
+    private static Map<String, Object> seaTunnelParameters(TableSyncJob job) {
+        String config = JsonUtils.toJsonString(job);
+        if (config.getBytes(StandardCharsets.UTF_8).length > MAX_WORKER_PAYLOAD_LENGTH) {
+            throw invalid("SeaTunnel 单表同步计划超出 Worker 参数上限");
+        }
+        return Map.of("startupScript", "seatunnel.sh", "useCustom", true, "rawScript", config,
+                "localParams", List.of(), "resourceList", List.of());
+    }
+
+    private record DataxDorisJob(String sourceDatabaseId, String targetDatabaseId, String sourceProduct,
+                                 String sourceSchema, String sourceTable, String targetSchema, String targetTable,
+                                 List<String> columns, int batchSize) {
+    }
+
+    private record TableSyncJob(String sourceDatabaseId, String targetDatabaseId, String sourceProduct,
+                                String targetProduct, String sourceSchema, String sourceTable, String targetSchema,
+                                String targetTable, List<String> columns, int batchSize, List<String> upsertKeys) {
     }
 
     private static void requireSupportedOptions(FullSyncWizardConfigVO config) {
-        if (!Set.of("DATAX", "DBSWITCH").contains(Objects.toString(config.getEngine(), ""))
+        if (!Set.of("DATAX", "DBSWITCH", "SEATUNNEL").contains(Objects.toString(config.getEngine(), ""))
                 || !Objects.equals(config.getSourceType(), 1)
                 || !Objects.equals(config.getIncludeOrExclude(), 1) || !config.isTargetSyncExit()
                 || config.isTargetOnlyCreate() || config.isTargetDropTable() || config.isTargetTruncateData()
@@ -247,6 +289,33 @@ class FullSyncPlanCompiler {
                 && Objects.equals(input.getLength(), output.getLength())
                 && Objects.equals(input.getPrecision(), output.getPrecision())
                 && Objects.equals(input.getScale(), output.getScale());
+    }
+
+    private static void requireDorisDuplicateKey(DatabaseTableMetaRespVO target) {
+        var comments = target.getColumns().stream().collect(Collectors.toMap(DatabaseTableColumnRespVO::getFieldName,
+                column -> Objects.toString(column.getRemarks(), "")));
+        try {
+            if ("DUPLICATE".equals(DorisNativeSchema.parseCatalog(target.getCreateSql(),
+                    Objects.toString(target.getRemarks(), ""), comments).model())) {
+                return;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // 无法确认表模型时拒绝追加，防止实际写入发生聚合或覆盖。
+        }
+        throw invalid("DataX 追加要求目标是可核对的 Doris DUPLICATE KEY 表：" + target.getTableName());
+    }
+
+    private static void requireWorkerIdentifiers(String engine, EtlTableReference input,
+                                                  EtlTableReference output, List<String> columns) {
+        if (columns.size() > 1600 || columns.stream().anyMatch(name -> !workerIdentifier(name))
+                || !workerIdentifier(input.schema()) || !workerIdentifier(input.table())
+                || !workerIdentifier(output.schema()) || !workerIdentifier(output.table())) {
+            throw invalid(engine + "要求库名、表名和列名为 63 字符以内的普通英文标识符");
+        }
+    }
+
+    private static boolean workerIdentifier(String name) {
+        return name != null && WORKER_IDENTIFIER.matcher(name).matches();
     }
 
     private static boolean compatibleDataxField(DatabaseTableColumnRespVO input, DatabaseTableColumnRespVO output,

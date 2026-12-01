@@ -2,7 +2,7 @@ import type { FullSyncConfig } from '#/api/dataforge/fullsync';
 
 import { describe, expect, it } from 'vitest';
 
-import { databaseChoices, reconcileTableSelection, targetProductsForSource } from './selection';
+import { databaseChoices, reconcileTableSelection, targetProductsForSource, workerGroupsForTarget } from './selection';
 
 describe('整库同步连接类型按执行引擎区分读写能力', () => {
   const connections = [
@@ -39,6 +39,36 @@ describe('整库同步连接类型按执行引擎区分读写能力', () => {
     expect(targetProductsForSource(capability, 'MYSQL')).toEqual(['MYSQL']);
     expect(targetProductsForSource(capability, 'TDENGINE')).toEqual([]);
     expect(targetProductsForSource({ ...capability, targetsBySource: undefined }, 'MYSQL')).toEqual(['MYSQL', 'POSTGRESQL']);
+  });
+
+  it('同步到 Doris 时 DataX 使用专用 Worker 分组，其他目标沿用通用选择', () => {
+    const capability = {
+      code: 'DATAX' as const,
+      available: true,
+      description: '',
+      workerGroups: ['default'],
+      targetWorkerGroups: { DORIS: ['doris-loader'] },
+    };
+    expect(workerGroupsForTarget('DATAX', 'DORIS', capability)).toEqual(['doris-loader']);
+    expect(workerGroupsForTarget('DATAX', 'POSTGRESQL', capability)).toBeUndefined();
+    expect(workerGroupsForTarget('DATAX', 'DORIS')).toEqual([]);
+    expect(workerGroupsForTarget('DBSWITCH', 'DORIS', { ...capability, code: 'DBSWITCH' })).toEqual(['default']);
+  });
+
+  it('受管 SeaTunnel 使用自己的 Worker 分组和连接方向', () => {
+    const capability = {
+      code: 'SEATUNNEL' as const,
+      available: true,
+      description: '',
+      workerGroups: ['seatunnel-batch'],
+      sourceProducts: ['POSTGRESQL'],
+      targetProducts: ['POSTGRESQL'],
+      periodicTargetProducts: [],
+      targetsBySource: { POSTGRESQL: ['POSTGRESQL'] },
+    };
+    expect(workerGroupsForTarget('SEATUNNEL', 'POSTGRESQL', capability)).toEqual(['seatunnel-batch']);
+    expect(targetProductsForSource(capability, 'POSTGRESQL')).toEqual(['POSTGRESQL']);
+    expect(targetProductsForSource(capability, 'DORIS')).toEqual([]);
   });
 });
 

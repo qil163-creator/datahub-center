@@ -34,7 +34,7 @@ vi.mock('#/hooks/use-object-request', () => ({
 vi.mock('#/api/dataforge/fullsync', () => ({
   fullSyncEngineLabel: () => 'DataX',
   hasFullSyncInstanceHistory: () => false,
-  isManagedExecutionMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH'].includes(mode),
+  isManagedExecutionMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH', 'DOLPHIN_SEATUNNEL'].includes(mode),
   isManagedFullSync: (row: any) => row.managed ?? row.nativeDatax ?? false,
   isPublishedFullSync: (row: any) => row.status === 'SUBMITTED' && row.config.taskStatus === 1,
   offlineWizard: vi.fn(),

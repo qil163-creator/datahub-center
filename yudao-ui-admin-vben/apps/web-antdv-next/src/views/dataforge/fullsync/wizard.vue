@@ -40,9 +40,9 @@ import { getDatabaseTypeSimpleList } from '#/api/dataforge/databasetype';
 import {
   createDefaultConfig,
   createWizard,
-  DATAX_EXECUTION_MODE,
-  DBSWITCH_EXECUTION_MODE,
+  fullSyncEngineForMode,
   fullSyncEngineLabels,
+  fullSyncExecutionModes,
   getDatabaseOptions,
   getDatabaseTables,
   getFullSyncCapabilities,
@@ -67,6 +67,7 @@ import {
   legacyFullSyncProducts,
   reconcileTableSelection,
   targetProductsForSource,
+  workerGroupsForTarget,
 } from './selection';
 
 import './wizard.css';
@@ -155,19 +156,20 @@ const scrollArea = ref<HTMLElement>();
 const mappingStep = ref<InstanceType<typeof MappingStep>>();
 const steps = ['配置基础信息', '选择来源表', '配置多表映射', '配置属性'];
 const native = computed(() => existing.value ? isManagedFullSync(existing.value) : true);
-const dbSwitch = computed(() => config.value.executionMode === DBSWITCH_EXECUTION_MODE);
-const currentEngine = computed(() => dbSwitch.value ? 'DBSWITCH' : 'DATAX');
+const currentEngine = computed(() => fullSyncEngineForMode(config.value.executionMode) ?? 'DATAX');
 const canRelease = computed(() => hasAccessByCodes(['dataforge:full-sync:release']));
-const executionEngines = computed(() => capabilities.value.filter((item) => item.code in fullSyncEngineLabels).map((item) => ({
+const executionEngines = computed(() => capabilities.value.filter((item) => Object.hasOwn(fullSyncEngineLabels, item.code)).map((item) => ({
   description: item.description,
   disabled: !item.available,
   label: fullSyncEngineLabels[item.code],
   value: item.code,
 })));
 const engineCapability = computed(() => capabilities.value.find((item) => item.code === currentEngine.value));
-const engineUnavailable = computed(() => native.value && existing.value && dbSwitch.value && !engineCapability.value?.available
-  ? engineCapability.value?.description || 'DB Switch 的受管运行环境暂不可用'
-  : '');
+const engineUnavailable = computed(() => {
+  if (!native.value || !existing.value) return '';
+  if (engineCapability.value?.available ?? currentEngine.value === 'DATAX') return '';
+  return engineCapability.value?.description || `${fullSyncEngineLabels[currentEngine.value]} 的受管运行环境暂不可用`;
+});
 const sourceProducts = computed(() => engineCapability.value?.sourceProducts);
 const sourceDatabases = computed(() => databaseChoices(databases.value, native.value, sourceProducts.value));
 const sourceProduct = computed(() => sourceDatabases.value.find((database) =>
@@ -175,16 +177,32 @@ const sourceProduct = computed(() => sourceDatabases.value.find((database) =>
 )?.productId);
 const targetProducts = computed(() => targetProductsForSource(engineCapability.value, sourceProduct.value));
 const targetDatabases = computed(() => databaseChoices(databases.value, native.value, targetProducts.value));
-function typeOptions(items: ReturnType<typeof databaseChoices>, unsupported: string, products = legacyFullSyncProducts) {
-  const enabledTypes = new Set(items.filter((item) => !item.disabled).map((item) => item.type));
-  const types = new Map([...new Set(items.map((item) => item.type))].map((type) =>
-    [type, enabledTypes.has(type) ? '' : unsupported],
-  ));
+const targetUnavailableReasons = computed(() => engineCapability.value?.targetUnavailableReasons);
+const selectedTarget = computed(() => targetDatabases.value.find((database) =>
+  String(database.id) === String(config.value.targetDatabaseId),
+));
+const workerGroups = computed(() => native.value
+  ? workerGroupsForTarget(currentEngine.value, selectedTarget.value?.productId, engineCapability.value)
+  : undefined);
+const hasDedicatedDataxWorker = computed(() => currentEngine.value === 'DATAX' && workerGroups.value !== undefined);
+function typeOptions(
+  items: ReturnType<typeof databaseChoices>,
+  unsupported: string,
+  products = legacyFullSyncProducts,
+  blockReasons?: Record<string, string>,
+) {
+  const unavailable = (product?: string) => blockReasons?.[product ?? ''] ?? unsupported;
+  const types = new Map<string, string>();
+  for (const item of items) {
+    if (!types.has(item.type) || !item.disabled) {
+      types.set(item.type, item.disabled ? unavailable(item.productId) : '');
+    }
+  }
   if (native.value) {
     const supported = new Set(products);
     for (const type of connectorTypes.value) {
       if (isStructuredCategory(type.categoryCode) && !types.has(type.typeName)) {
-        types.set(type.typeName, supported.has(type.productId ?? '') ? '暂无已启用连接' : unsupported);
+        types.set(type.typeName, supported.has(type.productId ?? '') ? '暂无已启用连接' : unavailable(type.productId));
       }
     }
   }
@@ -201,19 +219,20 @@ const targetTypes = computed(() => typeOptions(
     ? '当前引擎与源库组合不支持作为目标库'
     : '当前引擎不支持作为目标库',
   targetProducts.value,
+  targetUnavailableReasons.value,
 ));
-function connectionOptions(items: ReturnType<typeof databaseChoices>, type?: string) {
+function connectionOptions(items: ReturnType<typeof databaseChoices>, type?: string, blockReasons?: Record<string, string>) {
   return items.filter((item) => item.type === type).map((item) => ({
     value: String(item.id),
-    label: item.disabled ? `${item.name}（当前引擎不支持）` : item.name,
+    label: item.disabled ? `${item.name}（${blockReasons?.[item.productId ?? ''] ?? '当前引擎不支持'}）` : item.name,
     disabled: item.disabled,
   }));
 }
 const sourceOptions = computed(() => connectionOptions(sourceDatabases.value, sourceType.value));
-const targetOptions = computed(() => connectionOptions(targetDatabases.value, targetType.value));
+const targetOptions = computed(() => connectionOptions(targetDatabases.value, targetType.value, targetUnavailableReasons.value));
 const periodicUnavailable = computed(() => {
   const supported = engineCapability.value?.periodicTargetProducts;
-  const selected = targetDatabases.value.find((database) => String(database.id) === String(config.value.targetDatabaseId));
+  const selected = selectedTarget.value;
   return native.value && supported && selected && !supported.includes(selected.productId ?? '')
     ? `${fullSyncEngineLabels[currentEngine.value]} 同步到 ${selected.type} 时仅支持手动执行。`
     : '';
@@ -280,11 +299,11 @@ function restoreConfig(value: FullSyncConfig): FullSyncConfig {
   return { ...value, executionMode: value.executionMode || 'DBSWITCH' };
 }
 function setEngine(value: unknown) {
-  if (existing.value || (value !== 'DATAX' && value !== 'DBSWITCH') || value === config.value.engine) return;
+  if (existing.value || value === config.value.engine) return;
   const capability = capabilities.value.find((item) => item.code === value && item.available);
-  if (!capability) return;
-  config.value.engine = value;
-  config.value.executionMode = value === 'DBSWITCH' ? DBSWITCH_EXECUTION_MODE : DATAX_EXECUTION_MODE;
+  if (!capability || !Object.hasOwn(fullSyncExecutionModes, capability.code)) return;
+  config.value.engine = capability.code;
+  config.value.executionMode = fullSyncExecutionModes[capability.code];
   config.value.workerGroup = capability.workerGroups?.[0] ?? 'default';
   if (!sourceTypes.value.some((item) => item.value === sourceType.value && !item.disabled)) {
     sourceType.value = undefined;
@@ -293,6 +312,13 @@ function setEngine(value: unknown) {
     clearSource();
   }
   reconcileTargetChoice();
+  selectDedicatedWorkerGroup();
+}
+function selectDedicatedWorkerGroup() {
+  const allowedGroups = workerGroups.value;
+  if (hasDedicatedDataxWorker.value && allowedGroups?.length && !allowedGroups.includes(config.value.workerGroup ?? '')) {
+    config.value.workerGroup = allowedGroups[0];
+  }
 }
 function reconcileTargetChoice() {
   if (!targetTypes.value.some((item) => item.value === targetType.value && !item.disabled)) {
@@ -338,6 +364,7 @@ function setTargetDatabase(id: unknown) {
   if (String(config.value.targetDatabaseId) === id) return;
   config.value.targetDatabaseId = id;
   clearTableMappings();
+  selectDedicatedWorkerGroup();
 }
 function setResponsible(id: unknown) {
   if (typeof id !== 'string' && typeof id !== 'number') return;
@@ -458,7 +485,7 @@ function validation() {
     return '当前引擎不支持所选源数据库，请重新选择数据库连接。';
   }
   if (native.value && !targetOptions.value.some((item) => item.value === String(config.value.targetDatabaseId) && !item.disabled)) {
-    return '当前引擎不支持所选目标数据库，请重新选择数据库连接。';
+    return targetUnavailableReasons.value?.[selectedTarget.value?.productId ?? ''] || '当前引擎不支持所选目标数据库，请重新选择数据库连接。';
   }
   if (String(config.value.sourceDatabaseId) === String(config.value.targetDatabaseId))
     return '源数据库和目标数据库不能相同';
@@ -491,6 +518,9 @@ function validation() {
     } catch (error) {
       return error instanceof Error ? error.message : '请检查 Cron 表达式';
     }
+  }
+  if (step.value === 3 && hasDedicatedDataxWorker.value && !workerGroups.value?.includes(config.value.workerGroup ?? '')) {
+    return '请选择可执行当前目标同步的 Worker 分组。';
   }
   return '';
 }
@@ -769,7 +799,7 @@ watch(
                 </h2>
                 <p v-if="native" class="fws-section-description">
                   由 DolphinScheduler 调度 {{ fullSyncEngineLabels[currentEngine] }}，将来源表同步到目标连接的已有物理表。可选连接取决于执行引擎对源库和目标库的支持。
-                  <template v-if="dbSwitch">两端使用管理员为 DB Switch 配置的数据连接。</template>
+                  <template v-if="currentEngine !== 'DATAX'">两端使用管理员为 {{ fullSyncEngineLabels[currentEngine] }} 配置的数据连接。</template>
                 </p>
                 <p v-if="native && !sourceTypes.some((item) => !item.disabled)" class="fws-section-description">
                   当前没有可作为源库的已启用连接。
@@ -996,7 +1026,7 @@ watch(
                 :config="config"
                 :native="native"
                 :periodic-unavailable="periodicUnavailable"
-                :worker-groups="dbSwitch ? engineCapability?.workerGroups : undefined"
+                :worker-groups="workerGroups"
                 @update:config="replaceConfig"
               />
             </fieldset>

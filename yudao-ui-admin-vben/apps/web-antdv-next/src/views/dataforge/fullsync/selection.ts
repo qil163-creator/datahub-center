@@ -1,4 +1,4 @@
-import type { DatabaseOption, FullSyncConfig, FullSyncEngineCapability } from '#/api/dataforge/fullsync';
+import type { DatabaseOption, FullSyncConfig, FullSyncEngineCapability, FullSyncManagedEngine } from '#/api/dataforge/fullsync';
 
 const structuredCategories = new Set(['ANALYTICAL', 'RELATIONAL', 'TIME_SERIES']);
 export const legacyFullSyncProducts = ['POSTGRESQL'];
@@ -11,6 +11,16 @@ export function targetProductsForSource(capability?: FullSyncEngineCapability, s
   return sourceProduct && capability?.targetsBySource
     ? capability.targetsBySource[sourceProduct] ?? []
     : capability?.targetProducts;
+}
+
+export function workerGroupsForTarget(
+  engine: FullSyncManagedEngine,
+  targetProduct?: string,
+  capability?: FullSyncEngineCapability,
+) {
+  if (engine !== 'DATAX') return capability?.workerGroups ?? [];
+  if (!targetProduct) return undefined;
+  return capability?.targetWorkerGroups?.[targetProduct] ?? (targetProduct === 'DORIS' ? [] : undefined);
 }
 
 export function databaseChoices(

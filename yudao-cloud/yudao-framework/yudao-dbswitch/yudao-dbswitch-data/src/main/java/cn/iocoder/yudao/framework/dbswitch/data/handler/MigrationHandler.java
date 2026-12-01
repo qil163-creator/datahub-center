@@ -27,8 +27,10 @@ import cn.iocoder.yudao.framework.dbswitch.common.util.StringUtil;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.model.TableDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.LogicalColumn;
+import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.LossyMappingAcknowledgement;
 import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.TableTypeMappingPlan;
 import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.TypeFidelity;
+import cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.TypeMappingIssue;
 import cn.iocoder.yudao.framework.dbswitch.core.service.IMetaDataByDatasourceService;
 import cn.iocoder.yudao.framework.dbswitch.core.service.impl.MetaDataByDataSourceServiceImpl;
 import cn.iocoder.yudao.framework.dbswitch.data.config.MigrationRequest;
@@ -38,6 +40,7 @@ import cn.iocoder.yudao.framework.dbswitch.data.domain.BatchCommitSummary;
 import cn.iocoder.yudao.framework.dbswitch.data.entity.SourceDataSourceProperties;
 import cn.iocoder.yudao.framework.dbswitch.data.entity.TargetDataSourceProperties;
 import cn.iocoder.yudao.framework.dbswitch.data.util.BytesUnitUtils;
+import cn.iocoder.yudao.framework.dbswitch.data.util.MigrationWriteModes;
 import cn.iocoder.yudao.framework.dbswitch.dbchange.ChangeCalculatorService;
 import cn.iocoder.yudao.framework.dbswitch.dbchange.IDatabaseChangeCaculator;
 import cn.iocoder.yudao.framework.dbswitch.dbchange.IDatabaseRowHandler;
@@ -741,11 +744,12 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
         if (SourceType.TABLE.getCode()
                 .equals(sourceProperties.getSourceType()) && sourceProductType != targetProductType
                 && runtime.products().typeMappings().supports(sourceProductType, targetProductType)) {
+            var acknowledged = LossyMappingAcknowledgement.acceptanceFor(
+                    properties.getTypeMappingAcknowledgements(), targetProductType, targetSchemaName, targetTableName);
             var mapping = new cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.TypeMappingOptions(
-                    runtime.products().typeMappings(),
-                    cn.iocoder.yudao.framework.dbswitch.core.schema.mapping.LossyMappingAcknowledgement.acceptanceFor(
-                            properties.getTypeMappingAcknowledgements(), targetProductType, targetSchemaName,
-                            targetTableName));
+                    runtime.products().typeMappings(), column -> acknowledged.accepts(column)
+                    || MigrationWriteModes.acceptsGeneratedKeyLoss(targetProductType,
+                    targetProperties.getWriteMode(), column.lossCodes()));
             var retained = targetColumnDescriptions.stream()
                     .filter(column -> StringUtils.hasLength(column.getFieldName())).toList();
             var plan = cn.iocoder.yudao.framework.dbswitch.core.util.GenerateSqlUtils.planCrossProductColumns(
@@ -1075,7 +1079,11 @@ public class MigrationHandler implements Supplier<DbSwitchTableResult> {
         }
         var actual = mapper.toNative(new LogicalColumn(name, logical.value(), column.isNullable(),
                 targetPrimaryKeys.contains(name), targetProductType, actualNativeType));
-        if (actual.fidelity() != TypeFidelity.EXACT
+        boolean matchesExistingKey = actual.fidelity() == TypeFidelity.LOSSY
+                && MigrationWriteModes.acceptsGeneratedKeyLoss(targetProductType, targetProperties.getWriteMode(),
+                actual.issues().stream().filter(issue -> issue.severity() == TypeMappingIssue.Severity.LOSS)
+                        .map(TypeMappingIssue::code).collect(Collectors.toSet()));
+        if (actual.fidelity() != TypeFidelity.EXACT && !matchesExistingKey
                 || !plan.column(name).targetNativeType().equals(actual.value().typeSql())) {
             throw new UnsupportedOperationException("目标字段原生类型与无损跨产品映射计划不同");
         }
