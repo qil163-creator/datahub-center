@@ -772,13 +772,8 @@ const getTitle = computed(() =>
             </div>
             <div class="form-item">
               <label class="form-item__label">状态</label>
-              <RadioGroup
-                v-model:value="form.status"
-                :options="[
-                  { label: '下线', value: 0 },
-                  { label: '上线', value: 1 },
-                ]"
-              />
+              <span>{{ form.status === 1 ? '已上线' : '已下线' }}</span>
+              <div class="form-item__tip">保存后可在列表中发布或下线。</div>
             </div>
             <div class="form-item form-item--full">
               <label class="form-item__label">描述</label>

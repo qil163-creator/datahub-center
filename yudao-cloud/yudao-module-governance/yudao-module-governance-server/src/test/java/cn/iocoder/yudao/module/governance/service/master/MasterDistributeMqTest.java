@@ -20,6 +20,34 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MasterDistributeMqTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rabbitPasswordIsHiddenAndCanOnlyBeReusedOnTheSameConnection(boolean legacy) {
+        var mq = MasterMqFixture.rabbit(5672, "fixture", "key");
+        mq.getRabbit().setPassword("fixture-password");
+        var config = new MasterDistributeConfigVO();
+        config.setMq(mq);
+        var task = new cn.iocoder.yudao.module.governance.dal.dataobject.master.MasterDistributeDO();
+        task.setDistributeType(3);
+        if (!legacy) {
+            MasterDistributeRabbitCredentials.store(task, mq);
+        }
+        task.setDistributeJson(cn.iocoder.yudao.framework.common.util.json.JsonUtils.toJsonString(config));
+        if (!legacy) {
+            assertFalse(task.getDistributeJson().contains("fixture-password"));
+            assertNotNull(task.getRequestSecrets());
+        }
+        MasterDistributeRabbitCredentials.redact(task, mq);
+        assertTrue(mq.getRabbit().getPasswordConfigured());
+        assertNull(mq.getRabbit().getPassword());
+        MasterDistributeRabbitCredentials.retain(task, mq);
+        assertEquals("fixture-password", mq.getRabbit().getPassword());
+        mq.getRabbit().setHost("other.invalid");
+        mq.getRabbit().setPassword(null);
+        MasterDistributeRabbitCredentials.retain(task, mq);
+        assertNull(mq.getRabbit().getPassword());
+    }
+
     @ParameterizedTest @ValueSource(strings = {"", "bad host:9092", "localhost", "localhost:0", "localhost:65536", "localhost:9092,", "user:secret@localhost:9092", "localhost:9092/path", "localhost:9092?q=x"})
     void invalidKafkaAddressIsRejectedBeforeOpeningProducer(String address) {
         assertThrows(IllegalArgumentException.class, () -> MasterDistributeExecutor.validateMq(MasterMqFixture.kafka(address, "fixture")));
@@ -65,6 +93,9 @@ class MasterDistributeMqTest {
                     new RecordMetadata(new TopicPartition("fixture", 0), 0, 0, 0, 0, 1)));
         }); var fixture = new MasterMqFixture(MasterMqFixture.kafka("127.0.0.1:19092", "fixture"))) {
             fixture.execute(); fixture.outcome(true, 3);
+            assertEquals(2L, fixture.run.getTotalCount());
+            assertEquals(2L, fixture.run.getSuccessCount());
+            assertEquals(0L, fixture.run.getUnknownCount());
             assertEquals("all", properties.get().getProperty(ProducerConfig.ACKS_CONFIG));
             assertEquals("true", properties.get().getProperty(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG));
             assertEquals("1", properties.get().getProperty(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION));
@@ -119,6 +150,9 @@ class MasterDistributeMqTest {
         }); var fixture = new MasterMqFixture(MasterMqFixture.kafka("localhost:9092", "fixture"))) {
             try {
                 fixture.execute(); fixture.outcome(true, 5); assertEquals(1L, fixture.run.getDataCount());
+                assertEquals(2L, fixture.run.getTotalCount());
+                assertEquals(1L, fixture.run.getSuccessCount());
+                assertEquals(1L, fixture.run.getUnknownCount());
                 assertEquals(failure.contains("interrupt"), Thread.currentThread().isInterrupted());
                 var producer = producers.constructed().getFirst(); verify(producer, times(2)).send(any());
                 verify(producer).close(Duration.ZERO); verify(producer, never()).close(); verify(producer, never()).flush();

@@ -3,11 +3,10 @@ import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { FoundationDatabaseApi } from '#/api/dataforge/database';
 import type { SafetyStaticTaskApi } from '#/api/governance/statictask';
 
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 
 import { useAccess } from '@vben/access';
 import { confirm, Page, useVbenModal } from '@vben/common-ui';
-import { isEmpty } from '@vben/utils';
 
 import { message, Switch, Tag } from 'antdv-next';
 
@@ -124,14 +123,15 @@ async function handleDelete(row: SafetyStaticTaskApi.Task) {
 }
 
 async function handleDeleteBatch() {
+  if (!canDeleteSelection.value) return;
   await confirm($t('ui.actionMessage.deleteBatchConfirm'));
   const hideLoading = message.loading({
     content: $t('ui.actionMessage.deletingBatch'),
     duration: 0,
   });
   try {
-    await deleteSafetyStaticTaskList(checkedIds.value);
-    checkedIds.value = [];
+    await deleteSafetyStaticTaskList(checkedTasks.value.map((task) => task.id!));
+    checkedTasks.value = [];
     message.success($t('ui.actionMessage.deleteSuccess'));
     handleRefresh();
   } finally {
@@ -139,13 +139,16 @@ async function handleDeleteBatch() {
   }
 }
 
-const checkedIds = ref<SafetyStaticTaskApi.Id[]>([]);
+const checkedTasks = ref<SafetyStaticTaskApi.Task[]>([]);
+const canDeleteSelection = computed(
+  () => checkedTasks.value.length > 0 && checkedTasks.value.every((task) => task.status === 1),
+);
 function handleRowCheckboxChange({
   records,
 }: {
   records: SafetyStaticTaskApi.Task[];
 }) {
-  checkedIds.value = records.map((item) => item.id!);
+  checkedTasks.value = records;
 }
 
 const [Grid, gridApi] = useVbenVxeGrid({
@@ -210,7 +213,7 @@ onMounted(async () => {
               danger: true,
               icon: ACTION_ICON.DELETE,
               auth: ['governance:safety-static-task:delete'],
-              disabled: isEmpty(checkedIds),
+              disabled: !canDeleteSelection,
               onClick: handleDeleteBatch,
             },
           ]"

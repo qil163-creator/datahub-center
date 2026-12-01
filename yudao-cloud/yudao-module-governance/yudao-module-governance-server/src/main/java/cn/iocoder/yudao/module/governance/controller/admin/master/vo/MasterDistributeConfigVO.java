@@ -156,7 +156,11 @@ public class MasterDistributeConfigVO {
         private String username;
 
         @Schema(description = "密码")
+        @lombok.ToString.Exclude
         private String password;
+
+        @Schema(description = "是否已配置 RabbitMQ 密码")
+        private Boolean passwordConfigured;
 
         @Schema(description = "虚拟主机", example = "/")
         private String virtualHost;

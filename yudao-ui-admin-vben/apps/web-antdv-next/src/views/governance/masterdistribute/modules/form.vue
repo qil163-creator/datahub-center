@@ -748,6 +748,11 @@ const [ModalComponent, modalApi] = useVbenModal({
               <label class="form-item__label">密码</label>
               <Input.Password
                 v-model:value="mqConfig.rabbit!.password"
+                :placeholder="
+                  mqConfig.rabbit!.passwordConfigured
+                    ? '同一连接留空沿用原密码'
+                    : '请输入密码'
+                "
                 allow-clear
               />
             </div>

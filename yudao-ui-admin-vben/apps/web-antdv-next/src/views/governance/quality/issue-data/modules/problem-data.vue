@@ -37,6 +37,7 @@ const warningLevels: Record<string, string> = {
 const { hasAccessByCodes } = useAccess();
 const visible = ref(false);
 const rule = ref<QualityReportApi.Rule>();
+const selectedIssueId = ref<QualityIssueDataApi.Id>();
 const loading = ref(false);
 const failed = ref(false);
 const rows = ref<QualityIssueDataApi.SourceRow[]>([]);
@@ -67,6 +68,7 @@ function close() {
   request.begin();
   mutations.begin();
   rule.value = undefined;
+  selectedIssueId.value = undefined;
   rows.value = [];
   fields.value = [];
   selectedKeys.value = [];
@@ -78,12 +80,16 @@ function close() {
   failed.value = false;
 }
 
-async function open(value: QualityReportApi.Rule) {
+async function open(
+  value: QualityReportApi.Rule,
+  issueId?: QualityIssueDataApi.Id,
+) {
   close();
   clearReactiveObject(filters);
   page.pageNo = 1;
   page.total = 0;
   rule.value = value;
+  selectedIssueId.value = issueId;
   visible.value = true;
   await load();
 }
@@ -98,6 +104,7 @@ async function load(reset = false) {
   try {
     const data = await getIssueRows({
       auditLogId: rule.value.id,
+      issueId: selectedIssueId.value,
       pageNo: page.pageNo,
       pageSize: page.pageSize,
       filters: Object.fromEntries(
@@ -142,6 +149,7 @@ async function mutate(
   try {
     await actOnIssueRows({
       auditLogId: rule.value.id,
+      issueId: selectedIssueId.value,
       action,
       rows: selected.map((row) => ({
         rowKey: row.rowKey,
@@ -228,21 +236,23 @@ defineExpose({ open, close });
     @cancel="close"
   >
     <form class="quality-problem-filter" @submit.prevent="load(true)">
-      <label v-for="field in fields" :key="field"
-        ><span>{{ field }}</span
-        ><Input
+      <label v-for="field in fields" :key="field">
+        <span>{{ field }}</span>
+        <Input
           v-model:value="filters[field]"
           :placeholder="`请输入 ${field}`"
           allow-clear
-      /></label>
+        />
+      </label>
       <div class="quality-problem-filter-buttons">
         <Button
           class="quality-report-query"
           html-type="submit"
           :disabled="loading"
         >
-          查询 </Button
-        ><Button @click="reset">重置</Button>
+          查询
+        </Button>
+        <Button @click="reset">重置</Button>
       </div>
     </form>
     <div class="quality-problem-bulk">
@@ -271,9 +281,7 @@ defineExpose({ open, close });
         :key="action"
         title="该操作暂未开放"
       >
-        <span
-          ><Button type="link" disabled>⟳ {{ action }}</Button></span
-        >
+        <span><Button type="link" disabled>⟳ {{ action }}</Button></span>
       </Tooltip>
     </div>
     <Alert
@@ -314,9 +322,7 @@ defineExpose({ open, close });
               {{ field }}：{{ record.values[field] ?? '-' }}
             </p>
           </div>
-          <span v-if="!record.processable" class="quality-problem-ambiguous"
-            >无法唯一定位，暂不可处置</span
-          >
+          <span v-if="!record.processable" class="quality-problem-ambiguous">无法唯一定位，暂不可处置</span>
         </template>
         <template v-else-if="column.key === 'fields'">
           {{ rule?.fieldLabels?.join('，') || rule?.checkField || '-' }}
@@ -338,8 +344,9 @@ defineExpose({ open, close });
         <template v-else-if="column.key === 'state'">
           <span
             :class="record.state === 'IGNORED' ? 'quality-problem-ignored' : ''"
-            >{{ record.state === 'IGNORED' ? '已忽略' : '未修复' }}</span
           >
+            {{ record.state === 'IGNORED' ? '已忽略' : '未修复' }}
+          </span>
         </template>
         <template v-else-if="column.key === 'actions'">
           <TableAction
@@ -376,9 +383,8 @@ defineExpose({ open, close });
       </template>
       <template #emptyText>
         <div class="quality-report-empty">
-          <img :src="emptyImage" alt="" aria-hidden="true" /><span
-            >暂无记录</span
-          >
+          <img :src="emptyImage" alt="" aria-hidden="true" />
+          <span>暂无记录</span>
         </div>
       </template>
     </Table>
@@ -393,15 +399,16 @@ defineExpose({ open, close });
     @cancel="remarkRow = undefined"
     @ok="remarkRow && mutate('REMARK', [remarkRow])"
   >
-    <label class="quality-problem-remark"
-      ><span>备注</span
-      ><TextArea
+    <label class="quality-problem-remark">
+      <span>备注</span>
+      <TextArea
         v-model:value="remark"
         :maxlength="500"
         :rows="4"
         show-count
         placeholder="请输入备注"
-    /></label>
+      />
+    </label>
   </Modal>
   <RepairForm ref="repairRef" />
 </template>

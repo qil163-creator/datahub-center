@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.dataforge.controller.admin.filltable;
 
 import com.mzt.logapi.starter.annotation.LogRecord;
 import com.mzt.logapi.context.LogRecordContext;
+import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseSimpleRespVO;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.dataforge.controller.admin.filltable.vo.*;
@@ -34,6 +35,13 @@ public class FillTableController {
 
     @Resource
     private FillTableService fillTableService;
+
+    @GetMapping("/ods-target")
+    @Operation(summary = "获取新增填报表的 ODS 目标数据源")
+    @PreAuthorize("@ss.hasPermission('dataforge:fill-table:create')")
+    public CommonResult<DatabaseSimpleRespVO> getOdsTarget() {
+        return success(fillTableService.getOdsTarget());
+    }
 
     /**
      * 创建填报表。

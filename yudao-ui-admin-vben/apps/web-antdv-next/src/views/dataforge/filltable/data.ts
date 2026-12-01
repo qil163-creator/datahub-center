@@ -5,7 +5,6 @@ import type { DataforgeFillTableApi } from '#/api/dataforge/filltable';
 import { handleTree } from '@vben/utils';
 
 import { z } from '#/adapter/form';
-import { getDatabaseSimpleList } from '#/api/dataforge/database';
 import { getDeptList } from '#/api/system/dept';
 import { createHiddenIdField } from '#/views/dataforge/common/form-section';
 
@@ -204,21 +203,8 @@ export function useFormSchema(): VbenFormSchema[] {
       fieldName: 'databaseId',
       label: '目标数据源',
       rules: 'selectRequired',
-      component: 'ApiSelect',
-      componentProps: {
-        api: async () => {
-          const list = await getDatabaseSimpleList();
-          return list.map((item) => ({
-            label: `${item.name ?? item.id}${item.usageType === 2 ? '（中台库）' : ''}`,
-            value: item.id,
-          }));
-        },
-        labelField: 'label',
-        optionFilterProp: 'label',
-        placeholder: '发布后物理表将建在该数据源',
-        showSearch: true,
-        valueField: 'value',
-      },
+      component: 'Select',
+      componentProps: { disabled: true, options: [], placeholder: '读取绑定的数据源' },
     },
     {
       fieldName: 'orgId',

@@ -117,6 +117,12 @@ describe('quality task aggregate form', () => {
     expect(task.objectIds).toEqual([3]);
     expect(result).not.toBe(task);
   });
+  it('保留模板或共享规则任务的原始关联并排除展示字段', () => {
+    for (const binding of [{ ruleSetId: '9007199254740997' }, { ruleIds: ['9007199254740997'] }]) {
+      const task = { ...binding, objectIds: ['9007199254740993'], objects: [], evaluations: [], linkedRules: [] };
+      expect(taskPayload(task)).toEqual({ ...binding, objectIds: task.objectIds });
+    }
+  });
   it('does not send time conditions for unrelated rules', () => {
     expect(evaluation().config.conditions).toBeUndefined();
     expect(evaluation('TIME_ORDER_VALIDATION').config.conditions).toEqual([

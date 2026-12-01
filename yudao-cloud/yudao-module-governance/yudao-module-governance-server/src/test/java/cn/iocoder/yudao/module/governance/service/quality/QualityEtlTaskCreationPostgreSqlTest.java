@@ -92,6 +92,7 @@ class QualityEtlTaskCreationPostgreSqlTest {
         registerMapper(QualityRuleMapper.class, sessions); registerMapper(QualityEtlTaskCreationMapper.class, sessions);
         app.registerBean(QualityTaskInstanceMapper.class, () -> mock(QualityTaskInstanceMapper.class));
         app.registerBean(QualityRuleSetMapper.class, () -> mock(QualityRuleSetMapper.class));
+        app.registerBean(QualityRuleSetItemMapper.class, () -> mock(QualityRuleSetItemMapper.class));
         databases = mock(MasterDatabaseResolver.class); databaseApi = mock(DatabaseApi.class);
         var route = new MasterDatabaseResolver.ConnectionInfo(); route.setDatabaseId(60L); route.setProductType(ProductTypeEnum.POSTGRESQL); route.setSchema(schema);
         when(databases.resolve(eq(60L), any())).thenAnswer(call -> { assertFalse(TransactionSynchronizationManager.isActualTransactionActive()); return route; });

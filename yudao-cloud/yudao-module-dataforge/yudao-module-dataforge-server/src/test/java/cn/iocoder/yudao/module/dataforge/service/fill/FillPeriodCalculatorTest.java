@@ -111,6 +111,18 @@ public class FillPeriodCalculatorTest {
         assertEquals(LocalDateTime.of(2026, 9, 8, 17, 30), info.deadlineTime());
     }
 
+    @Test
+    public void futureOpenUsesOpenDateForDeadline() {
+        LocalDateTime published = LocalDateTime.of(2026, 12, 1, 9, 0);
+        FillPeriodConfig config = new FillPeriodConfig();
+        config.setOnceOpenTime("2026-12-15T08:00:00");
+        assertEquals(LocalDateTime.of(2026, 12, 22, 17, 30),
+                FillPeriodCalculator.buildPeriod(PLAN_ID, 1, config, published).deadlineTime());
+        config.setOnceDeadlineTime("2026-12-15T08:00:00");
+        assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,
+                () -> FillPeriodCalculator.buildPeriod(PLAN_ID, 1, config, published));
+    }
+
     // ==================== 生成时点推进 ====================
 
     @Test

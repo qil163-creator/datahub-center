@@ -365,16 +365,56 @@ describe('治理任务实例的规则检测结果', () => {
     expect(text).toContain('降幅超过上限 30%');
 
     vi.mocked(auditApi.getMetricTrend).mockResolvedValue([
-      { auditLogId: 0, value: '10', lower: null, upper: null, resultType: 'SKIPPED' },
-      { auditLogId: 1, value: '3', lower: '7', upper: null, resultType: 'FAIL' },
+      {
+        auditLogId: 0,
+        value: '10',
+        lower: null,
+        upper: null,
+        resultType: 'SKIPPED',
+      },
+      {
+        auditLogId: 1,
+        value: '3',
+        lower: '7',
+        upper: null,
+        resultType: 'FAIL',
+      },
     ]);
     modalButton('趋势')?.click();
     await flush();
     expect(auditApi.getMetricTrend).toHaveBeenCalledWith(1);
     expect(modal()?.textContent ?? '').toContain('订单表行数波动 · 行数趋势');
     expect(
-      modal()?.querySelector('[data-trend-points]')?.getAttribute('data-trend-points'),
+      modal()
+        ?.querySelector('[data-trend-points]')
+        ?.getAttribute('data-trend-points'),
     ).toBe('2');
+  });
+
+  it('超过单页的规则结果可按实例翻页查看', async () => {
+    harness.permissions.push('governance:quality-audit-log:query');
+    harness.route = { query: { instanceId: '9007199254740995' } };
+    vi.mocked(api.getTaskInstance).mockResolvedValue(etlInstance);
+    vi.mocked(auditApi.getAuditLogPage)
+      .mockResolvedValueOnce({
+        list: [{ id: 1, ruleName: '首页规则' }],
+        total: 101,
+      })
+      .mockResolvedValueOnce({
+        list: [{ id: 101, ruleName: '末页规则' }],
+        total: 101,
+      });
+    await mountPage();
+    modalButton('下一页')?.click();
+    await flush();
+    expect(auditApi.getAuditLogPage).toHaveBeenLastCalledWith({
+      instanceId: '9007199254740995',
+      pageNo: 2,
+      pageSize: 100,
+    });
+    expect(modal()?.textContent).toContain('末页规则');
+    expect(modal()?.textContent).not.toContain('首页规则');
+    expect(modalButton('下一页')?.disabled).toBe(true);
   });
 
   it('没有检测结果权限时不请求规则结果', async () => {

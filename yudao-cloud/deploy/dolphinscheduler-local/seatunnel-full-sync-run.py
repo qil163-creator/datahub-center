@@ -26,6 +26,7 @@ PLAN_FIELDS = {
 }
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 DATABASE_ID = re.compile(r"[1-9][0-9]{0,18}")
+REQUEST_ID = re.compile(r"full_sync_request_id=RUN:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 LOGGING = """status = warn
 name = DataHubSeaTunnelWorker
 appender.console.type = Console
@@ -112,11 +113,10 @@ def validate_plan(plan):
             raise InvalidPlan("同步计划的数据库产品无效")
         if not identifier(plan[side + "Schema"]) or not identifier(plan[side + "Table"]):
             raise InvalidPlan("同步计划的库名或表名无效")
-    columns, keys = plan["columns"], plan["upsertKeys"]
-    if not identifiers(columns, 1, 1600) or not identifiers(keys, 0, 32) or not set(keys) <= set(columns):
-        raise InvalidPlan("字段列表或主键无效")
-    if keys and plan["targetProduct"] != "POSTGRESQL":
-        raise InvalidPlan("按键更新要求 PostgreSQL 目标表")
+    if not identifiers(plan["columns"], 1, 1600):
+        raise InvalidPlan("字段列表无效")
+    if plan["upsertKeys"] != []:
+        raise InvalidPlan("SeaTunnel 批同步仅支持追加")
     if type(plan["batchSize"]) is not int or not 1 <= plan["batchSize"] <= 10000:
         raise InvalidPlan("批次大小须为 1 至 10000")
 
@@ -171,15 +171,10 @@ def make_job(plan, bindings):
     values = ", ".join("?" for _ in columns)
     source["query"] = f"SELECT {source_projection} FROM {table_sql(plan, 'source')}"
     statement = f"INSERT INTO {table_sql(plan, 'target')} ({target_projection}) VALUES ({values})"
-    keys = plan["upsertKeys"]
-    if keys:
-        conflict = ", ".join(quote("POSTGRESQL", name) for name in keys)
-        changed = [quote("POSTGRESQL", name) for name in columns if name not in keys]
-        action = "DO UPDATE SET " + ", ".join(f"{name} = EXCLUDED.{name}" for name in changed) if changed else "DO NOTHING"
-        statement += f" ON CONFLICT ({conflict}) {action}"
     sink.update({"query": statement, "batch_size": plan["batchSize"], "max_retries": 0,
                  "schema_save_mode": "IGNORE", "data_save_mode": "APPEND_DATA"})
-    return {"env": {"job.mode": "BATCH", "parallelism": 1}, "source": [source], "transform": [], "sink": [sink]}
+    return {"env": {"job.mode": "BATCH", "parallelism": 1, "job.retry.times": 0},
+            "source": [source], "transform": [], "sink": [sink]}
 
 
 def run_engine(config, work):
@@ -226,13 +221,19 @@ def run_engine(config, work):
         return 143
 
 
+def config_path(args):
+    if len(args) not in (2, 4) or args[0] not in ("--config", "-c"):
+        raise InvalidPlan("需要 DolphinScheduler 生成的受管同步计划")
+    # 原生任务会把手动运行的关联编号放到 -i；该编号只用于 DS 对账，不传给引擎。
+    if len(args) == 4 and (args[2] != "-i" or not REQUEST_ID.fullmatch(args[3])):
+        raise InvalidPlan("调度参数不符合整库同步约定")
+    return Path(args[1])
+
+
 def main(args):
-    if len(args) != 2 or args[0] not in ("--config", "-c"):
-        print("SeaTunnel 需要 DolphinScheduler 生成的受管同步计划", file=sys.stderr)
-        return 2
     try:
         os.umask(0o077)
-        plan = read_json(Path(args[1]), 128 * 1024)
+        plan = read_json(config_path(args), 128 * 1024)
         validate_plan(plan)
         job = make_job(plan, read_json(BINDINGS_FILE, 256 * 1024))
         with (tempfile.TemporaryDirectory(prefix="datahub-seatunnel-", dir="/dev/shm") as secret,

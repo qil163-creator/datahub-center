@@ -70,12 +70,20 @@ const [Form, formApi] = useVbenForm({
   schema: useFormSchema(
     () => models.value,
     () => fields.value,
+    () => editId.value !== undefined,
   ),
   handleValuesChange: async (values, changed) => {
     if (!shown.value) return;
     if (changed.includes('modelId')) {
       fields.value = [];
-      await loadFields(values.modelId);
+      const loadingFields = loadFields(values.modelId);
+      for (const row of segments.value) {
+        if (row.segmentType === 'ATTRIBUTE') row.segmentValue = '';
+      }
+      await Promise.all([
+        formApi.setFieldValue('fieldName', undefined),
+        loadingFields,
+      ]);
     }
     queuePreview();
   },
@@ -134,7 +142,8 @@ async function preview() {
     data.segments.length === 0 ||
     data.segments.some((row) => !row.segmentValue)
   ) {
-    if (current()) example.value = '';
+    example.value = '';
+    previewFailed.value = false;
     return;
   }
   try {
@@ -243,7 +252,19 @@ const [Modal, modalApi] = useVbenModal<{ id?: GovernanceMasterManageApi.Id }>({
 </script>
 
 <template>
-  <Modal :title="title" class="w-[680px]" content-class="p-5">
+  <Modal
+    :title="title"
+    :confirm-disabled="!shown || loadFailed"
+    class="w-[680px]"
+    content-class="p-5"
+  >
+    <Alert
+      v-if="loadFailed"
+      class="mb-3"
+      type="error"
+      show-icon
+      title="编码规则表单加载失败，请关闭后重试"
+    />
     <Form />
     <div class="bg-muted/40 mb-5 rounded-md border border-dashed p-4">
       <div class="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
@@ -259,7 +280,7 @@ const [Modal, modalApi] = useVbenModal<{ id?: GovernanceMasterManageApi.Id }>({
       class="mb-3"
       type="warning"
       show-icon
-      message="编码预览失败，请检查规则配置。"
+      title="编码预览失败，请检查规则配置。"
     />
     <div class="mb-3 flex items-center gap-2">
       <strong>编码段配置</strong>

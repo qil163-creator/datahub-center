@@ -5,6 +5,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
 import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.tasktemplate.QualityTaskTemplatePageReqVO;
 import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.tasktemplate.QualityTaskTemplateRespVO;
@@ -60,6 +61,12 @@ public class QualityTaskTemplateServiceImpl implements QualityTaskTemplateServic
 
     @Resource
     private MetaTableMapper metaTableMapper;
+
+    @Resource
+    private QualityTemplateFieldService fieldService;
+
+    @Resource
+    private QualityTaskEvaluationMapper evaluationMapper;
 
     /**
      * 创建任务模板。
@@ -144,27 +151,49 @@ public class QualityTaskTemplateServiceImpl implements QualityTaskTemplateServic
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int materializeTemplate(Long id) {
-        QualityTaskTemplateDO template = validateExists(id);
-        QualityCheckObjectSources.requireAvailable(databaseApi, List.of(template.getDatasourceConnId()));
+        Long datasourceId = validateExists(id).getDatasourceConnId();
+        QualityCheckObjectSources.requireAvailable(databaseApi, List.of(datasourceId));
+        QualityTaskTemplateDO template = lockTemplate(id);
+        if (!Objects.equals(datasourceId, template.getDatasourceConnId())) {
+            throw exception(AUDIT_RULE_CONFIG_INVALID, "模板数据源已变更，请重新同步");
+        }
         List<MetaTableDO> tables = resolveTableScope(template);
         List<Long> ruleIds = resolveRuleIds(template);
+        boolean expandFields = StrUtil.isNotBlank(template.getFieldSelectStrategy());
+        List<QualityRuleDO> fieldRules = expandFields ? fieldService.rules(template, ruleIds) : List.of();
         int limit = template.getTaskLimit() == null ? 5000 : template.getTaskLimit();
+        long existingCount = taskMapper.selectCount(new LambdaQueryWrapperX<QualityTaskDO>()
+                .likeRight(QualityTaskDO::getTaskCode, TASK_CODE_PREFIX + id + "-"));
         int generated = 0;
+        boolean noMatchingFields = false;
         for (MetaTableDO table : tables) {
-            if (generated >= limit) {
-                break;
-            }
             String taskCode = TASK_CODE_PREFIX + template.getId() + "-" + table.getId();
             // 幂等：已物化过的表跳过（全量同步只补新表）
-            if (taskMapper.selectCount(new LambdaQueryWrapperX<QualityTaskDO>()
-                    .eq(QualityTaskDO::getTaskCode, taskCode)) > 0) {
+            QualityTaskDO existing = taskMapper.selectByTaskCode(taskCode);
+            if (existing != null) {
+                // 重新同步时仅按已记录的创建人补齐旧物化任务的调度身份。
+                if (existing.getOwnerUserId() == null && cn.hutool.core.util.NumberUtil.isLong(existing.getCreator())) {
+                    taskMapper.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate(QualityTaskDO.class)
+                            .set(QualityTaskDO::getOwnerUserId, Long.valueOf(existing.getCreator()))
+                            .eq(QualityTaskDO::getId, existing.getId()).isNull(QualityTaskDO::getOwnerUserId));
+                }
                 continue;
             }
-            Long objectId = findOrCreateCheckObject(template, table);
+            if (existingCount + generated >= limit) {
+                continue;
+            }
+            var evaluations = expandFields ? fieldService.bind(template, table, fieldRules) : List.<QualityTaskEvaluationDO>of();
+            if (expandFields && evaluations.isEmpty()) {
+                noMatchingFields = true;
+                continue;
+            }
+            String physicalName = expandFields ? fieldService.tableName(table) : table.getTableName();
+            Long objectId = findOrCreateCheckObject(template, table, physicalName);
             QualityTaskDO task = QualityTaskDO.builder()
                     .taskName(template.getTemplateName() + "-" + table.getTableName())
                     .taskCode(taskCode)
                     .taskCategory("模板物化")
+                    .ownerUserId(SecurityFrameworkUtils.getLoginUserId())
                     .executeStrategy(QualityTaskDO.STRATEGY_SERIAL)
                     // 生成的任务为手动调度，统一由模板调度触发，防止海量定时器并发
                     .scheduleType(QualityTaskDO.SCHEDULE_MANUAL)
@@ -185,7 +214,17 @@ public class QualityTaskTemplateServiceImpl implements QualityTaskTemplateServic
                         .map(ruleId -> QualityTaskRuleDO.builder().taskId(task.getId()).ruleId(ruleId).build())
                         .toList());
             }
+            if (!evaluations.isEmpty()) {
+                evaluations.forEach(evaluation -> {
+                    evaluation.setTaskId(task.getId());
+                    evaluation.setObjectId(objectId);
+                });
+                evaluationMapper.insertBatch(evaluations);
+            }
             generated++;
+        }
+        if (generated == 0 && noMatchingFields) {
+            throw exception(AUDIT_RULE_CONFIG_INVALID, "待生成表没有符合字段选择策略和规则参数的有效字段");
         }
         return generated;
     }
@@ -196,6 +235,9 @@ public class QualityTaskTemplateServiceImpl implements QualityTaskTemplateServic
     private List<MetaTableDO> resolveTableScope(QualityTaskTemplateDO template) {
         LambdaQueryWrapperX<MetaTableDO> wrapper = new LambdaQueryWrapperX<>();
         wrapper.eq(MetaTableDO::getDatasourceId, template.getDatasourceConnId());
+        if (StrUtil.isNotBlank(template.getFieldSelectStrategy())) {
+            wrapper.eq(MetaTableDO::getObjectStatus, cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaDbDO.OBJECT_STATUS_ACTIVE);
+        }
         String scopeType = StrUtil.blankToDefault(template.getTableScopeType(),
                 QualityTaskTemplateDO.SCOPE_DATASOURCE);
         switch (scopeType) {
@@ -230,19 +272,20 @@ public class QualityTaskTemplateServiceImpl implements QualityTaskTemplateServic
     /**
      * 查找或创建检查对象。
      */
-    private Long findOrCreateCheckObject(QualityTaskTemplateDO template, MetaTableDO table) {
+    private Long findOrCreateCheckObject(QualityTaskTemplateDO template, MetaTableDO table, String physicalName) {
         QualityCheckObjectDO existing = checkObjectMapper.selectOne(
                 new LambdaQueryWrapperX<QualityCheckObjectDO>()
                         .eq(QualityCheckObjectDO::getDatasourceConnId, template.getDatasourceConnId())
-                        .eq(QualityCheckObjectDO::getTableName, table.getTableName())
+                        .eq(QualityCheckObjectDO::getTableName, physicalName)
+                        .eq(StrUtil.isNotBlank(template.getFieldSelectStrategy()), QualityCheckObjectDO::getTableId, table.getId())
                         .last("LIMIT 1"));
         if (existing != null) {
             return existing.getId();
         }
         QualityCheckObjectDO checkObject = QualityCheckObjectDO.builder()
-                .objectName(template.getTemplateName() + "-" + table.getTableName())
+                .objectName(StrUtil.maxLength(template.getTemplateName() + "-" + physicalName, 128))
                 .datasourceConnId(template.getDatasourceConnId())
-                .tableName(table.getTableName())
+                .tableName(physicalName)
                 .tableId(table.getId())
                 .remark("由任务模板物化自动创建")
                 .build();

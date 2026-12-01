@@ -2,12 +2,17 @@ package cn.iocoder.yudao.module.supply.service.dataapi;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.module.dataforge.api.database.PublishedQueryApi;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.governance.api.security.SafetySecurityApi;
 import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiExecuteRespVO;
+import cn.iocoder.yudao.module.supply.dal.dataobject.apilog.ApiLogDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.app.SupplyAppDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.appapi.AppApiDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
+import cn.iocoder.yudao.module.supply.dal.mysql.apilog.ApiLogMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.app.SupplyAppMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.appapi.AppApiMapper;
 import cn.iocoder.yudao.module.supply.framework.config.SupplyDataApiProperties;
@@ -15,6 +20,7 @@ import cn.iocoder.yudao.module.supply.service.app.SupplyGrantValidity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -31,6 +37,7 @@ import static org.mockito.Mockito.*;
 class DataApiCachePolicyTest {
     private final Map<String, Object> cache = new HashMap<>();
     private final SupplyApiRedisStore redis = mock(SupplyApiRedisStore.class);
+    private final ApiLogMapper logs = mock(ApiLogMapper.class);
     private final ProbeExecutor executor = new ProbeExecutor();
     private MockedStatic<SecurityFrameworkUtils> security;
 
@@ -42,7 +49,12 @@ class DataApiCachePolicyTest {
         properties.setResultCacheEnabled(true);
         ReflectionTestUtils.setField(executor, "dataApiProperties", properties);
         ReflectionTestUtils.setField(executor, "redisStore", redis);
+        ReflectionTestUtils.setField(executor, "apiLogMapper", logs);
         ReflectionTestUtils.setField(executor, "safetySecurityApi", mock(SafetySecurityApi.class));
+        var publishedQueries = mock(PublishedQueryApi.class);
+        when(publishedQueries.query(any())).thenAnswer(call -> CommonResult.success(new PageResult<>(
+                List.of(Map.of("id", ++executor.reads)), 1L)));
+        ReflectionTestUtils.setField(executor, "publishedQueryApi", publishedQueries);
         var resolver = mock(SupplyDatabaseResolver.class);
         var connection = new SupplyDatabaseResolver.ConnectionInfo();
         connection.setProductType(ProductTypeEnum.POSTGRESQL);
@@ -85,7 +97,7 @@ class DataApiCachePolicyTest {
 
         assertThat(invoke(false, 2L).getRows()).containsExactly(Map.of("id", 1));
         assertThat(cache).hasSize(1);
-        clearInvocations(redis);
+        clearInvocations(redis, logs);
         doAnswer(call -> {
             Object cached = cache.get(call.getArgument(0));
             assertThat(cached).isNotNull();
@@ -97,6 +109,10 @@ class DataApiCachePolicyTest {
         assertThatThrownBy(() -> invoke(false, 2L)).isInstanceOf(ServiceException.class)
                 .satisfies(error -> assertThat(((ServiceException) error).getCode())
                         .isEqualTo(cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_NOT_AUTHORIZED.getCode()));
+        var logged = ArgumentCaptor.forClass(ApiLogDO.class);
+        verify(logs).insert(logged.capture());
+        assertThat(logged.getValue().getStatus()).isEqualTo(ApiLogDO.STATUS_FAILED);
+        assertThat(logged.getValue().getRejectStage()).isEqualTo("GRANT");
         verify(redis).getResult(anyString());
         verify(redis, never()).putResult(anyString(), any(), anyLong());
         assertThat(executor.reads).isEqualTo(1);
@@ -136,7 +152,7 @@ class DataApiCachePolicyTest {
                 .configType(DataApiDO.CONFIG_TYPE_TABLE).apiType(DataApiDO.API_TYPE_QUERY)
                 .databaseId(4L).tableName("public.orders").requestParamsJson("[]").responseFieldsJson("[]")
                 .cacheEnabled(1).cacheSeconds(60).build();
-        return executor.execute(api, Map.of(), 1, 20, "127.0.0.1", false, false,
+        return executor.execute(api, Map.of(), 1, 20, "127.0.0.1", false, true,
                 appId, personal, personal ? DataApiExecuteMode.ADMIN_EXECUTE : DataApiExecuteMode.APP_GATEWAY);
     }
 

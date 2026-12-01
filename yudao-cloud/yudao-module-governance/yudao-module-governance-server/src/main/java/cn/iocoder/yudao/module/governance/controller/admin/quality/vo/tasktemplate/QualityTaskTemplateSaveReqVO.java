@@ -1,6 +1,8 @@
 package cn.iocoder.yudao.module.governance.controller.admin.quality.vo.tasktemplate;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -66,6 +68,8 @@ public class QualityTaskTemplateSaveReqVO {
     private String syncMode;
 
     @Schema(description = "生成任务数上限")
+    @Min(1)
+    @Max(10000)
     private Integer taskLimit;
 
     @Schema(description = "机构标识字段")

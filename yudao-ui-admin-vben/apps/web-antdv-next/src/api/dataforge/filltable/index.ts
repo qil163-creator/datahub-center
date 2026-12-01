@@ -9,7 +9,7 @@ export namespace DataforgeFillTableApi {
     tableEngName?: string; // 物理表英文名
     tableCnName?: string; // 表中文名
     description?: string; // 描述
-    databaseId?: number; // 目标数据源id
+    databaseId?: number | string; // 目标数据源id
     databaseName?: string; // 目标数据源名称
     status?: number; // 发布状态：0-未发布 1-已发布
     releaseUserName?: string; // 发布人
@@ -92,6 +92,13 @@ export namespace DataforgeFillTableApi {
     /** 0-停用 1-启用 */
     enabled?: number;
   }
+}
+
+/** 获取新增模板绑定的 ODS 数据源 */
+export function getFillOdsTarget() {
+  return requestClient.get<{ id: number | string; name: string }>(
+    '/dataforge/fill-table/ods-target',
+  );
 }
 
 /** 查询填报表分页 */

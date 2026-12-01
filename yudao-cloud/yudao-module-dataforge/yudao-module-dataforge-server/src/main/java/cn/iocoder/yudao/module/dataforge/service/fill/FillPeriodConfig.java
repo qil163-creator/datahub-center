@@ -55,7 +55,7 @@ public class FillPeriodConfig {
     private String onceOpenTime;
 
     /**
-     * 一次性任务：截止时间（ISO-8601），缺省为发布后 7 天的 17:30
+     * 一次性任务：截止时间（ISO-8601），缺省为开放日后 7 天的 17:30
      */
     private String onceDeadlineTime;
 

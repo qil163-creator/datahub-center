@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.fill;
 
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmStartSelectNodeRespDTO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillSubmissionPreviewRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillSubmissionRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillSubmitReqVO;
@@ -21,11 +22,16 @@ public interface FillSubmissionService {
      */
     FillSubmitRespVO submit(Long workItemId, FillSubmitReqVO reqVO);
 
+    List<BpmStartSelectNodeRespDTO> getApprovalNodes(Long workItemId, boolean emptyReport);
+
     /**
      * 撤回审批中的提交（仅实际提交人）：先经 BPM 成功终止流程实例，
      * 保留原快照，实例转入整改中重新开放草稿
      */
     void withdraw(Long submissionId, String reason);
+
+    /** 由实际提交人将失败的启动事件安排到下一轮投递。 */
+    void retryApprovalStart(Long submissionId);
 
     /**
      * 工作项的全部提交记录（按提交次数倒序）

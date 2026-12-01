@@ -7,6 +7,7 @@ import { useAccess } from '@vben/access';
 import { useVbenModal } from '@vben/common-ui';
 
 import {
+  Alert,
   Button,
   Input,
   message,
@@ -136,6 +137,7 @@ function selectConnection(id?: Api.Id) {
   model.value.host = selected?.host;
   model.value.port = selected?.port;
   model.value.username = selected?.username;
+  if (model.value.collectType === 2) model.value.filePath = '/';
   selectedScopes.value = [];
   scopes.value = [];
   void loadScopes();
@@ -205,6 +207,7 @@ function setTables(db: string, tables: string[]) {
 }
 async function initialize(input?: Api.CollectTask) {
   const current = request.begin();
+  ready.value = false;
   attempted.value = false;
   failed.value = false;
   modalApi.setState({ loading: true, confirmDisabled: true });
@@ -244,7 +247,7 @@ async function initialize(input?: Api.CollectTask) {
       modalApi.setState({ loading: false, confirmDisabled: !ready.value });
   }
 }
-const [Modal, modalApi] = useVbenModal({
+const [Modal, modalApi] = useVbenModal<Api.CollectTask>({
   class: 'metadata-modal top-[6vh] w-[1200px] max-w-[calc(100vw-32px)]',
   fullscreenButton: false,
   confirmText: '确定',
@@ -260,7 +263,7 @@ const [Modal, modalApi] = useVbenModal({
       modalApi.unlock();
       return;
     }
-    const input = modalApi.getData() as Api.CollectTask | undefined;
+    const input = modalApi.getData();
     identity.value = `${String(input?.id ?? 'new')}/${String(input?.collectType ?? 1)}`;
     await initialize(input);
   },
@@ -322,7 +325,12 @@ const [Modal, modalApi] = useVbenModal({
 <template>
   <Modal :title="title">
     <PathPickerModal @select="setFilePath" />
-    <div class="metadata-form-grid">
+    <Alert v-if="failed" type="error" message="采集任务配置加载失败">
+      <template #action>
+        <Button type="link" @click="initialize(modalApi.getData())">重试</Button>
+      </template>
+    </Alert>
+    <div v-else class="metadata-form-grid">
       <div class="metadata-form-item metadata-form-item--required">
         <label>来源系统</label><Select
           :value="selectedSystem?.id"
@@ -467,7 +475,11 @@ const [Modal, modalApi] = useVbenModal({
         class="metadata-scope-transfer metadata-form-item--wide"
       >
         <div>
-          <template v-if="scopeFailed"></template>
+          <Alert v-if="scopeFailed" type="error" message="读取可选库表失败">
+            <template #action>
+              <Button type="link" @click="loadScopes">重试</Button>
+            </template>
+          </Alert>
           <span v-else-if="scopeLoading">正在读取库表…</span>
           <Transfer
             :data-source="
@@ -502,14 +514,6 @@ const [Modal, modalApi] = useVbenModal({
                 @change="(values) => setTables(scope.db, values as string[])"
               />
             </div>
-            <div class="scope-row">
-              <span class="min-w-[150px]">黑名单</span>
-              <Select
-                v-model:value="blacklist"
-                mode="tags"
-                placeholder="输入忽略的表名或通配符，按回车添加"
-              />
-            </div>
           </details>
           <div
             v-if="!scopeLoading && !scopeFailed && !scopes.length"
@@ -518,6 +522,17 @@ const [Modal, modalApi] = useVbenModal({
             请先选择数据连接；当前没有可选库表。
           </div>
         </div>
+      </div>
+      <div
+        v-if="model.collectType === 1"
+        class="metadata-form-item metadata-form-item--wide"
+      >
+        <label>黑名单</label>
+        <Select
+          v-model:value="blacklist"
+          mode="tags"
+          placeholder="输入忽略的库名、表名或通配符，按回车添加"
+        />
       </div>
       <div class="metadata-form-item metadata-form-item--wide">
         <label>描述</label><TextArea

@@ -50,7 +50,6 @@ import {
   formatSupplyDate,
   formatSupplyDateTime,
   formatSupplyDateTimeRange,
-  toSupplyDateTimeMillis,
 } from '../../utils/format';
 import { getUserNickname } from '../data';
 
@@ -545,14 +544,6 @@ async function handleAuthSubmit() {
           foreverFlag: authForm.value.foreverFlag,
           startDate: authForm.value.foreverFlag === 0 ? startDate : undefined,
           endDate: authForm.value.foreverFlag === 0 ? endDate : undefined,
-          validFrom:
-            authForm.value.foreverFlag === 0
-              ? toSupplyDateTimeMillis(authForm.value.dateRange?.[0])
-              : undefined,
-          validTo:
-            authForm.value.foreverFlag === 0
-              ? toSupplyDateTimeMillis(authForm.value.dateRange?.[1])
-              : undefined,
           description: authForm.value.description,
         }));
     if (!isCurrent()) return;
@@ -572,17 +563,13 @@ async function handleAuthSubmit() {
   }
 }
 
-const rangePickerProps = computed(() =>
-  editingGrant.value
-    ? {
-        ...getRangePickerDefaultProps(),
-        format: 'YYYY-MM-DD',
-        valueFormat: 'YYYY-MM-DD',
-        showTime: false as const,
-        placeholder: ['开始日期', '结束日期'] as [string, string],
-      }
-    : getRangePickerDefaultProps(),
-);
+const rangePickerProps = {
+  ...getRangePickerDefaultProps(),
+  format: 'YYYY-MM-DD',
+  valueFormat: 'YYYY-MM-DD',
+  showTime: false,
+  placeholder: ['开始日期', '结束日期'] as [string, string],
+};
 
 watch(
   () => authForm.value.foreverFlag,

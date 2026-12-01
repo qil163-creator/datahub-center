@@ -144,6 +144,10 @@ logging:
 
 # 芋道配置项，设置当前项目所有自定义的配置
 yudao:
+  dataforge:
+    fill:
+      # 开发库基线中的 ODS 数据连接。
+      ods-database-id: ${DATAFORGE_FILL_ODS_DATABASE_ID:3}
   env: # 多环境的配置项
     tag: ${HOSTNAME}
   captcha:

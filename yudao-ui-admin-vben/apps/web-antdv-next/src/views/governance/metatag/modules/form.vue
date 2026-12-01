@@ -13,6 +13,7 @@ import {
   getMetaTag,
   updateMetaTag,
 } from '#/api/governance/metatag';
+import { useObjectRequest } from '#/hooks/use-object-request';
 import { GOVERNANCE_MODAL_FORM } from '#/views/governance/common/form-layout';
 
 import { useFormSchema } from '../data';
@@ -20,9 +21,18 @@ import { useFormSchema } from '../data';
 defineOptions({ name: 'GovernanceMetaTagForm' });
 
 const emit = defineEmits<{ (e: 'success'): void }>();
-const formData = ref<GovernanceMetaTagApi.Tag>();
+const editingId = ref<GovernanceMetaTagApi.Id>();
+const ready = ref(false);
+const saving = ref(false);
+const request = useObjectRequest(
+  () => editingId.value,
+  () => {
+    ready.value = false;
+    saving.value = false;
+  },
+);
 const getTitle = computed(() =>
-  formData.value?.id ? '编辑元数据标签' : '新增元数据标签',
+  editingId.value === undefined ? '新增元数据标签' : '编辑元数据标签',
 );
 
 const [Form, formApi] = useVbenForm({
@@ -30,46 +40,61 @@ const [Form, formApi] = useVbenForm({
   schema: useFormSchema(),
 });
 
-const [Modal, modalApi] = useVbenModal({
+const [Modal, modalApi] = useVbenModal<GovernanceMetaTagApi.Tag>({
   async onConfirm() {
-    const { valid } = await formApi.validate();
-    if (!valid) {
-      return;
-    }
+    if (!ready.value || saving.value) return;
+    const current = request.begin();
+    saving.value = true;
     modalApi.lock();
-    const data = (await formApi.getValues()) as GovernanceMetaTagApi.Tag;
     try {
-      await (formData.value?.id ? updateMetaTag(data) : createMetaTag(data));
-      await modalApi.close();
+      const { valid } = await formApi.validate();
+      if (!valid || !current()) return;
+      const data = (await formApi.getValues()) as GovernanceMetaTagApi.Tag;
+      if (!current()) return;
+      await (editingId.value === undefined
+        ? createMetaTag(data)
+        : updateMetaTag({ ...data, id: editingId.value }));
+      if (!current()) return;
       emit('success');
       message.success('保存成功');
+      await modalApi.close();
     } finally {
-      modalApi.unlock();
+      if (current()) {
+        saving.value = false;
+        modalApi.unlock();
+      }
     }
   },
   async onOpenChange(isOpen: boolean) {
+    ready.value = false;
+    saving.value = false;
+    const input = modalApi.getData();
+    editingId.value = isOpen ? input?.id : undefined;
+    const current = request.begin();
     if (!isOpen) {
-      formData.value = undefined;
+      modalApi.unlock();
       await formApi.reset();
       return;
     }
-    const data = modalApi.getData() as GovernanceMetaTagApi.Tag;
-    if (!data?.id) {
+    if (editingId.value === undefined) {
+      ready.value = true;
       return;
     }
     modalApi.lock();
     try {
-      formData.value = await getMetaTag(data.id);
-      await formApi.setValues(formData.value);
+      const tag = await getMetaTag(editingId.value);
+      if (!current() || String(tag.id) !== String(editingId.value)) return;
+      await formApi.setValues(tag);
+      if (current()) ready.value = true;
     } finally {
-      modalApi.unlock();
+      if (current()) modalApi.unlock();
     }
   },
 });
 </script>
 
 <template>
-  <Modal :title="getTitle" class="w-[800px]">
+  <Modal :title="getTitle" :confirm-disabled="!ready" class="w-[800px]">
     <Form class="mx-4" />
   </Modal>
 </template>

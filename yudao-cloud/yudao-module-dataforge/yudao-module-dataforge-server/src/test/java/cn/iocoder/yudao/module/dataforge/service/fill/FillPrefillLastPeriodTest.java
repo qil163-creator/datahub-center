@@ -12,6 +12,7 @@ import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillWorkItemDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillAssigneeMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillDraftRowMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillOperationMapper;
+import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanOrgAssigneeMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanOrgMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillSubmissionMapper;
@@ -135,8 +136,11 @@ class FillPrefillLastPeriodTest {
     private final FillSubmissionMapper submissionMapper = mock(FillSubmissionMapper.class);
     private final FillDraftService prefillDraftService = mock(FillDraftService.class);
 
-    private FillTaskServiceImpl taskService() {
+    private FillTaskServiceImpl taskService(int prefill) {
         FillTaskServiceImpl service = new FillTaskServiceImpl();
+        FillPlanMapper plans = mock(FillPlanMapper.class);
+        when(plans.selectByIdForUpdate(1L)).thenReturn(monthlyPlan(prefill));
+        ReflectionTestUtils.setField(service, "planMapper", plans);
         ReflectionTestUtils.setField(service, "taskMapper", taskMapper);
         ReflectionTestUtils.setField(service, "workItemMapper", workItemMapper);
         ReflectionTestUtils.setField(service, "assigneeMapper", assigneeMapper);
@@ -167,14 +171,14 @@ class FillPrefillLastPeriodTest {
 
     private static FillPlanDO monthlyPlan(int prefill) {
         FillPlanDO plan = FillPlanDO.builder().id(1L).name("月报").tableId(4L).tableVersionId(5L)
-                .periodType(FillPeriodTypeEnum.MONTHLY.getType()).prefillLastPeriod(prefill).build();
+                .periodType(FillPeriodTypeEnum.MONTHLY.getType()).prefillLastPeriod(prefill).status(1).build();
         plan.setCreator("8");
         return plan;
     }
 
     @Test
     void generationPrefillsOnlyOrgsWithApprovedNonEmptyLastPeriodData() {
-        FillTaskServiceImpl service = taskService();
+        FillTaskServiceImpl service = taskService(1);
         when(taskMapper.selectPreviousTask(any(), any(), any()))
                 .thenReturn(FillTaskDO.builder().id(1L).planId(1L).build());
         // 甲：上期审批通过 → 带入；乙：上期零上报 → 跳过；丙：上期被驳回 → 跳过
@@ -205,7 +209,7 @@ class FillPrefillLastPeriodTest {
 
     @Test
     void generationDoesNotPrefillWhenSwitchIsOff() {
-        FillTaskServiceImpl service = taskService();
+        FillTaskServiceImpl service = taskService(0);
 
         service.generateForPlan(monthlyPlan(0), LocalDateTime.of(2026, 11, 1, 8, 0));
 

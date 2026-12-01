@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiSaveReqVO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiReleaseDO;
 import cn.iocoder.yudao.module.supply.dal.mysql.apicategory.ApiCategoryMapper;
@@ -38,6 +39,53 @@ class DataApiPublishServiceTest {
         assertThat(service.getDataApiDocument(1L).getPath()).isEqualTo("/published");
         api.setActiveReleaseId(null);
         assertThat(service.getDataApiDocument(1L).getPath()).isEqualTo("/draft");
+    }
+
+    @Test
+    void offlineEditReplacesPendingDraftIncludingWizardSettings() {
+        DataApiMapper mapper = mock(DataApiMapper.class);
+        DataApiDO api = onlineApi(4);
+        api.setActiveReleaseId(9L);
+        api.setStatus(DataApiDO.STATUS_OFFLINE);
+        api.setDraftJson("{\"name\":\"先前的草稿\"}");
+        when(mapper.selectByIdForUpdate(1L)).thenReturn(api);
+        when(mapper.selectById(1L)).thenReturn(api);
+        DataApiServiceImpl service = newService(mapper, mock(DataApiReleaseMapper.class));
+        DataApiSaveReqVO request = new DataApiSaveReqVO();
+        request.setId(1L);
+        request.setName("下线后编辑");
+        request.setCategoryId(42L);
+        request.setDescription("新描述");
+        request.setRemark("新备注");
+        request.setAlarmEnabled(1);
+
+        service.updateDataApi(request);
+
+        var change = ArgumentCaptor.forClass(DataApiDO.class);
+        verify(mapper).updateById(change.capture());
+        assertThat(change.getValue().getDraftJson()).isNotBlank();
+        api.setDraftJson(change.getValue().getDraftJson());
+        var editor = service.getDataApi(1L);
+        assertThat(editor.getName()).isEqualTo("下线后编辑");
+        assertThat(editor.getCategoryId()).isEqualTo(42L);
+        assertThat(editor.getDescription()).isEqualTo("新描述");
+        assertThat(editor.getRemark()).isEqualTo("新备注");
+        assertThat(editor.getAlarmEnabled()).isEqualTo(1);
+        assertThat(editor.getStatus()).isEqualTo(DataApiDO.STATUS_OFFLINE);
+    }
+
+    @Test
+    void oldSnapshotsRetainPreviouslyUnversionedWizardFields() {
+        DataApiDO api = onlineApi(3);
+        api.setCategoryId(88L);
+        api.setDescription("原描述");
+        api.setRemark("原备注");
+        api.setAlarmEnabled(1);
+        DataApiContract.applySnapshot(api, java.util.Map.of("name", "旧版本"));
+        assertThat(api.getCategoryId()).isEqualTo(88L);
+        assertThat(api.getDescription()).isEqualTo("原描述");
+        assertThat(api.getRemark()).isEqualTo("原备注");
+        assertThat(api.getAlarmEnabled()).isEqualTo(1);
     }
 
     @Test

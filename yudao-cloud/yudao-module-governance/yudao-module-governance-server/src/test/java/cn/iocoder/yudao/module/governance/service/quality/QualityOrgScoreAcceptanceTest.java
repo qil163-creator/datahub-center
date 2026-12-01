@@ -54,7 +54,7 @@ class QualityOrgScoreAcceptanceTest {
 
     @Test
     void t30UnrunAndErrorAreNotDefaultFullScore() {
-        when(ruleSetMapper.selectById(1L)).thenReturn(QualityRuleSetDO.builder().id(1L).build());
+        when(ruleSetMapper.selectForUpdate(1L)).thenReturn(QualityRuleSetDO.builder().id(1L).build());
         when(ruleSetItemMapper.selectListByRuleSetId(1L)).thenReturn(List.of(
                 QualityRuleSetItemDO.builder().ruleId(10L).build(),
                 QualityRuleSetItemDO.builder().ruleId(11L).build()));
@@ -65,12 +65,20 @@ class QualityOrgScoreAcceptanceTest {
 
         int written = service.calculateScore(1L, "202601", "202601");
         assertThat(written).isEqualTo(0);
-        verify(orgScoreMapper).insertBatch(org.mockito.ArgumentMatchers.argThat(list -> list.isEmpty()));
+        verify(orgScoreMapper).deleteByRuleSetAndPeriod(1L, "202601", "202601");
+        verify(orgScoreMapper, org.mockito.Mockito.never()).insertBatch(any());
+    }
+
+    @Test
+    void recalculatingAnEmptySetClearsPreviousScores() {
+        when(ruleSetMapper.selectForUpdate(1L)).thenReturn(QualityRuleSetDO.builder().id(1L).build());
+        assertThat(service.calculateScore(1L, "202601", "202601")).isZero();
+        verify(orgScoreMapper).deleteByRuleSetAndPeriod(1L, "202601", "202601");
     }
 
     @Test
     void t30PassRateUsesExecutedPassFailDenominator() {
-        when(ruleSetMapper.selectById(1L)).thenReturn(QualityRuleSetDO.builder().id(1L).build());
+        when(ruleSetMapper.selectForUpdate(1L)).thenReturn(QualityRuleSetDO.builder().id(1L).build());
         when(ruleSetItemMapper.selectListByRuleSetId(1L)).thenReturn(List.of(
                 QualityRuleSetItemDO.builder().ruleId(10L).build(),
                 QualityRuleSetItemDO.builder().ruleId(11L).build()));
@@ -78,12 +86,15 @@ class QualityOrgScoreAcceptanceTest {
         when(auditLogMapper.selectList(any())).thenReturn(List.of(
                 QualityAuditLogDO.builder().ruleId(10L).resultType(QualityAuditLogDO.RESULT_PASS).build(),
                 QualityAuditLogDO.builder().ruleId(11L).resultType(QualityAuditLogDO.RESULT_FAIL).build()));
-        when(issueDataMapper.selectList(any())).thenReturn(List.of());
+        when(issueDataMapper.selectList(any())).thenReturn(List.of(
+                cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityIssueDataDO.builder()
+                        .regionCode("999999999999999999999").statScope("ORG").ruleId(11L).build()));
 
         service.calculateScore(1L, "202601", "202601");
         ArgumentCaptor<java.util.List> captor = ArgumentCaptor.forClass(java.util.List.class);
         verify(orgScoreMapper).insertBatch(captor.capture());
-        assertThat(captor.getValue()).isNotEmpty();
+        assertThat(captor.getValue()).hasSize(2);
+        assertThat(captor.getValue().get(1)).extracting("orgCode").isEqualTo("999999999999999999999");
         Object first = captor.getValue().getFirst();
         assertThat(first).extracting("scoreRate").isEqualTo(new BigDecimal("50.00"));
         assertThat(first).extracting("totalRuleCount").isEqualTo(2L);

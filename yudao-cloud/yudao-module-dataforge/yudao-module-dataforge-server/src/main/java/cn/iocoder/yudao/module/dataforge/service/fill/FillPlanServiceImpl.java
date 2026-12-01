@@ -17,6 +17,7 @@ import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanOrgAssigneeMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanOrgMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillTargetScopeRegistryMapper;
+import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillTableVersionMapper;
 import cn.iocoder.yudao.module.dataforge.enums.fill.FillMergeStrategyEnum;
 import cn.iocoder.yudao.module.dataforge.enums.fill.FillPeriodTypeEnum;
 import cn.iocoder.yudao.module.dataforge.enums.fill.FillPlanStatusEnum;
@@ -40,6 +41,7 @@ import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertList;
+import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertMap;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertSet;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
 
@@ -54,6 +56,9 @@ public class FillPlanServiceImpl implements FillPlanService {
 
     @Resource
     private FillPlanMapper planMapper;
+
+    @Resource
+    private FillTableVersionMapper versionMapper;
 
     @Resource
     private FillPlanCategoryService categoryService;
@@ -72,6 +77,9 @@ public class FillPlanServiceImpl implements FillPlanService {
 
     @Resource
     private FillTaskService fillTaskService;
+
+    @Resource
+    private FillBpmAdapter bpmAdapter;
 
     @Resource
     private DeptApi deptApi;
@@ -93,6 +101,7 @@ public class FillPlanServiceImpl implements FillPlanService {
         FillPlanDO plan = BeanUtils.toBean(createReqVO, FillPlanDO.class);
         plan.setStatus(FillPlanStatusEnum.DRAFT.getStatus());
         applyDefaults(plan);
+        validateOnceWindow(plan.getPeriodType(), plan.getPeriodConfig());
         planMapper.insert(plan);
         saveOrgs(plan.getId(), createReqVO.getOrgs());
         // 组织/人员远程快照完成后才获取分类事务锁，避免持锁执行跨服务调用
@@ -123,6 +132,10 @@ public class FillPlanServiceImpl implements FillPlanService {
         }
         if (StrUtil.isBlank(update.getPeriodConfig())) {
             update.setPeriodConfig(null);
+        }
+        if (update.getPeriodConfig() != null || !Objects.equals(old.getPeriodType(), update.getPeriodType())) {
+            validateOnceWindow(update.getPeriodType(), update.getPeriodConfig() != null
+                    ? update.getPeriodConfig() : old.getPeriodConfig());
         }
         planMapper.updateById(update);
         planOrgMapper.deleteByPlanId(updateReqVO.getId());
@@ -200,8 +213,16 @@ public class FillPlanServiceImpl implements FillPlanService {
         PageResult<FillPlanDO> pageResult = planMapper.selectPage(pageReqVO, categoryIds);
         Map<Long, String> categoryNames = categoryService.getCategoryNameMap(pageResult.getList().stream()
                 .map(FillPlanDO::getCategoryId).filter(Objects::nonNull).collect(Collectors.toSet()));
+        Set<Long> versionIds = convertSet(pageResult.getList(), FillPlanDO::getTableVersionId);
+        Map<Long, FillTableVersionDO> versions = versionIds.isEmpty() ? Collections.emptyMap() :
+                convertMap(versionMapper.selectByIds(versionIds), FillTableVersionDO::getId);
         List<FillPlanRespVO> list = convertList(pageResult.getList(), plan -> {
             FillPlanRespVO resp = BeanUtils.toBean(plan, FillPlanRespVO.class);
+            FillTableVersionDO version = versions.get(plan.getTableVersionId());
+            if (version != null) {
+                resp.setTableName(version.getName());
+                resp.setTableVersionNo(version.getVersionNo());
+            }
             if (plan.getCategoryId() != null) {
                 resp.setCategoryName(categoryNames.get(plan.getCategoryId()));
             }
@@ -238,6 +259,7 @@ public class FillPlanServiceImpl implements FillPlanService {
                 throw exception(FILL_PLAN_ORG_NO_ASSIGNEE, org.getOrgName());
             }
         }
+        bpmAdapter.requireActiveDefinition(plan.getProcessDefinitionKey());
         // 3. 目标表写入冲突检测 + 登记
         registerTargetScope(plan, version);
         // 4. 计算生成位点并启用
@@ -280,6 +302,13 @@ public class FillPlanServiceImpl implements FillPlanService {
             release.setStatus(0);
             targetScopeRegistryMapper.updateById(release);
         });
+    }
+
+    private static void validateOnceWindow(Integer periodType, String periodConfig) {
+        if (FillPeriodTypeEnum.ONCE.getType().equals(periodType)) {
+            FillPeriodCalculator.buildPeriod(null, periodType, FillPeriodCalculator.parseConfig(periodConfig),
+                    LocalDateTime.now());
+        }
     }
 
     // ---------------------------------------------------------------- 内部方法

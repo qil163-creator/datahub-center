@@ -274,6 +274,7 @@ public class MasterDistributeExecutor {
             MasterDistributeApiPolicy.Plan mappingPlan = type == MasterDistributeTypeEnum.API
                     ? apiPolicy.plan(model.getId(), config.getApi()) : null;
             if (type == MasterDistributeTypeEnum.MQ) {
+                MasterDistributeRabbitCredentials.restore(distribute, config.getMq());
                 validateMq(config.getMq());
             }
             if (Thread.currentThread().isInterrupted()) {
@@ -367,6 +368,22 @@ public class MasterDistributeExecutor {
         MigrationService migrationService = new MigrationService(properties, tableResult -> {
         }, null, dbSwitchRuntime);
         DbSwitchResult result = migrationService.run();
+        long accepted = 0;
+        long rejected = 0;
+        long unknown = 0;
+        for (var table : result.getTableResultList()) {
+            var progress = table.getBatchProgress();
+            if (progress != null) {
+                accepted += progress.acknowledgedRows();
+                rejected += progress.rejectedRows();
+                unknown += progress.unknownRows();
+            }
+        }
+        // 使用 DB Switch 逐批回执，旧执行器的读取行数仅供日志查看。
+        logDO.setTotalCount(accepted + rejected + unknown);
+        logDO.setSuccessCount(accepted);
+        logDO.setFailureCount(rejected);
+        logDO.setUnknownCount(unknown);
         // 保留未知语义交由外层记录核查原因，不能仅凭表级成功标志宣布派发成功。
         if (result.getTermination() != MigrationTermination.CONFIRMED) {
             throw new UnconfirmedWriteException();
@@ -636,13 +653,31 @@ public class MasterDistributeExecutor {
                 && value.getBytes(StandardCharsets.UTF_8).length <= 255;
     }
 
+    private void beginMqBatch(MasterDistributeLogDO run, int size) {
+        run.setTotalCount(run.getDataCount() + size);
+        run.setUnknownCount((long) size);
+        if (!coordinator.progress(run, List.of())) {
+            throw new IllegalStateException("运行租约已失效，未发送");
+        }
+    }
+
+    private void confirmMqBatch(MasterDistributeLogDO run, long bytes) throws InterruptedException {
+        run.setDataCount(run.getTotalCount());
+        run.setSuccessCount(run.getTotalCount());
+        run.setUnknownCount(0L);
+        run.setByteCount(BytesUnitUtils.bytesSizeToHuman(bytes));
+        if (!coordinator.progress(run, List.of())) {
+            throw new IllegalStateException("回执未能持久确认");
+        }
+        requireMqNotInterrupted();
+    }
+
     /**
      * 执行MQ。
      */
     private void executeMq(MasterModelDO model, MasterDistributeConfigVO.MqConfig mqConfig,
             MasterDistributeLogDO logDO) throws Exception {
         int fetchSize = mqConfig.getFetchSize() == null ? API_DEFAULT_FETCH_SIZE : mqConfig.getFetchSize();
-        AtomicLong dataCount = new AtomicLong();
         AtomicLong byteCount = new AtomicLong();
         try {
             if (MQ_TYPE_KAFKA.equals(mqConfig.getMqType())) {
@@ -665,15 +700,13 @@ public class MasterDistributeExecutor {
                     readAndBatch(model, fetchSize, batch -> {
                         String message = JsonUtils.toJsonString(batch);
                         requireMqNotInterrupted();
+                        beginMqBatch(logDO, batch.size());
                         var receipt = producer.send(new ProducerRecord<>(kafka.getTopic(), message))
                                 .get(HTTP_TIMEOUT_MS + 5_000, TimeUnit.MILLISECONDS);
                         if (receipt == null || !receipt.hasOffset() || !kafka.getTopic().equals(receipt.topic())) {
                             throw new IllegalStateException("Kafka 未返回有效投递回执");
                         }
-                        requireMqNotInterrupted();
-                        logDO.setDataCount(dataCount.addAndGet(batch.size()));
-                        logDO.setByteCount(BytesUnitUtils.bytesSizeToHuman(
-                                byteCount.addAndGet(message.getBytes(StandardCharsets.UTF_8).length)));
+                        confirmMqBatch(logDO, byteCount.addAndGet(message.getBytes(StandardCharsets.UTF_8).length));
                     });
                 } finally {
                     boolean interrupted = Thread.interrupted();
@@ -719,14 +752,13 @@ public class MasterDistributeExecutor {
                         String message = JsonUtils.toJsonString(batch);
                         byte[] body = message.getBytes(StandardCharsets.UTF_8);
                         requireMqNotInterrupted();
+                        beginMqBatch(logDO, batch.size());
                         channel.basicPublish(rabbit.getExchange(), rabbit.getRoutingKey(), true, properties, body);
                         channel.waitForConfirmsOrDie(HTTP_TIMEOUT_MS);
                         if (returned.get()) {
                             throw new IllegalStateException("RabbitMQ 消息未路由到队列");
                         }
-                        requireMqNotInterrupted();
-                        logDO.setDataCount(dataCount.addAndGet(batch.size()));
-                        logDO.setByteCount(BytesUnitUtils.bytesSizeToHuman(byteCount.addAndGet(body.length)));
+                        confirmMqBatch(logDO, byteCount.addAndGet(body.length));
                     });
                 } finally {
                     boolean interrupted = Thread.interrupted();

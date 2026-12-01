@@ -2,7 +2,10 @@ package cn.iocoder.yudao.module.bpm.framework.flowable;
 
 import cn.iocoder.yudao.framework.common.exception.ErrorCode;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.module.bpm.api.task.BpmProcessInstanceApiImpl;
 import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceCreateReqDTO;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmStartSelectNodeRespDTO;
 import cn.iocoder.yudao.module.bpm.controller.admin.definition.vo.model.BpmModelSaveReqVO;
 import cn.iocoder.yudao.module.bpm.controller.admin.definition.vo.model.simple.BpmSimpleModelNodeVO;
 import cn.iocoder.yudao.module.bpm.controller.admin.task.vo.task.BpmTaskApproveReqVO;
@@ -14,6 +17,10 @@ import cn.iocoder.yudao.module.bpm.enums.definition.BpmSimpleModelNodeTypeEnum;
 import cn.iocoder.yudao.module.bpm.enums.definition.BpmUserTaskApproveMethodEnum;
 import cn.iocoder.yudao.module.bpm.enums.definition.BpmUserTaskApproveTypeEnum;
 import cn.iocoder.yudao.module.bpm.enums.task.BpmProcessInstanceStatusEnum;
+import cn.iocoder.yudao.module.bpm.framework.flowable.core.candidate.BpmTaskCandidateInvoker;
+import cn.iocoder.yudao.module.bpm.framework.flowable.core.candidate.strategy.dept.BpmTaskCandidateStartUserSelectStrategy;
+import cn.iocoder.yudao.module.bpm.framework.flowable.core.candidate.strategy.other.BpmTaskCandidateAssignEmptyStrategy;
+import cn.iocoder.yudao.module.bpm.framework.flowable.core.candidate.strategy.user.BpmTaskCandidateStartUserStrategy;
 import cn.iocoder.yudao.module.bpm.framework.flowable.core.enums.BpmTaskCandidateStrategyEnum;
 import cn.iocoder.yudao.module.bpm.framework.flowable.core.util.FlowableUtils;
 import cn.iocoder.yudao.module.bpm.service.definition.BpmModelServiceImpl;
@@ -35,11 +42,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static cn.iocoder.yudao.framework.test.core.util.AssertUtils.assertServiceException;
 import static cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants.MODEL_UPDATE_FAIL_NOT_MANAGER;
 import static cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants.PROCESS_DEFINITION_NOT_EXISTS;
+import static cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants.PROCESS_INSTANCE_START_USER_SELECT_ASSIGNEES_NOT_CONFIG;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
@@ -113,6 +125,57 @@ public class BpmModelDeployFlowableTest extends BaseFlowableUnitTest {
                 .forEach(deployment -> repositoryService.deleteDeployment(deployment.getId(), true));
         repositoryService.createModelQuery().modelKey(MODEL_KEY).list()
                 .forEach(model -> repositoryService.deleteModel(model.getId()));
+    }
+
+    @Test
+    public void fillModelDeploysAndAssignsTaskToSelectedReviewer() throws Exception {
+        var model = JsonUtils.parseObject(Files.readString(Path.of("../../deploy/dataforge-fill/model.json")),
+                BpmModelSaveReqVO.class);
+        model.setManagerUserIds(List.of(1L));
+        var startUser = new BpmTaskCandidateStartUserStrategy();
+        ReflectionTestUtils.setField(startUser, "processInstanceService", processInstanceService);
+        var selectedUser = new BpmTaskCandidateStartUserSelectStrategy();
+        ReflectionTestUtils.setField(selectedUser, "processInstanceService", processInstanceService);
+        var empty = new BpmTaskCandidateAssignEmptyStrategy();
+        ReflectionTestUtils.setField(empty, "processDefinitionService", processDefinitionService);
+        var candidates = new BpmTaskCandidateInvoker(List.of(startUser, selectedUser, empty), adminUserApi);
+        doAnswer(delegatesTo(candidates)).when(taskCandidateInvoker).validateBpmnConfig(any());
+        doAnswer(delegatesTo(candidates)).when(taskCandidateInvoker).calculateUsersByTask(any());
+        doAnswer(delegatesTo(candidates)).when(taskCandidateInvoker)
+                .calculateUsersByActivity(any(), any(), any(), any(), any());
+        var api = new BpmProcessInstanceApiImpl();
+        ReflectionTestUtils.setField(api, "processInstanceService", processInstanceService);
+        ReflectionTestUtils.setField(api, "processDefinitionService", processDefinitionServiceImpl);
+        ReflectionTestUtils.setField(api, "tenantEnabled", false);
+        String modelId = modelServiceImpl.createModel(model);
+        try {
+            modelServiceImpl.deployModel(1L, modelId);
+            var definition = processDefinitionServiceImpl.getActiveProcessDefinition(model.getKey());
+            assertNotNull(definition);
+            var variables = Map.<String, Object>of("rowCount", 2, "submitterUserId", 1L);
+            var nodes = api.getStartSelectNodes(1L, definition.getId(), model.getKey(), variables).getCheckedData();
+            String nodeId = model.getSimpleModel().getChildNode().getId();
+            assertEquals(List.of(new BpmStartSelectNodeRespDTO(nodeId, "审批人")), nodes);
+            var request = new BpmProcessInstanceCreateReqDTO().setProcessDefinitionKey(model.getKey())
+                    .setProcessDefinitionId(definition.getId()).setBusinessKey("fill-integration-test")
+                    .setVariables(new HashMap<>(variables));
+            var error = assertThrows(RuntimeException.class, () -> processInstanceService.createProcessInstance(1L, request));
+            assertEquals(PROCESS_INSTANCE_START_USER_SELECT_ASSIGNEES_NOT_CONFIG.getCode(),
+                    assertInstanceOf(ServiceException.class, error.getCause()).getCode());
+
+            request.setStartUserSelectAssignees(Map.of(nodeId, List.of(42L)));
+            String instance = processInstanceService.createProcessInstance(1L, request);
+            Task task = getRunningTask(instance);
+            assertEquals(nodeId, task.getTaskDefinitionKey());
+            assertEquals("42", task.getAssignee());
+            assertEquals(instance, processInstanceService.createProcessInstance(1L, request));
+            approveTask(task);
+            assertProcessInstanceStatus(instance, BpmProcessInstanceStatusEnum.APPROVE.getStatus());
+        } finally {
+            repositoryService.createDeploymentQuery().deploymentKey(model.getKey()).list()
+                    .forEach(deployment -> repositoryService.deleteDeployment(deployment.getId(), true));
+            repositoryService.deleteModel(modelId);
+        }
     }
 
     @Test

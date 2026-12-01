@@ -45,7 +45,7 @@ class QualityIssueRowServiceTest {
         ReflectionTestUtils.setField(service, "evaluationService", evaluations);
         ReflectionTestUtils.setField(service, "transactionManager", transactions);
         var audit = new QualityAuditLogDO(); audit.setId(1L); audit.setTaskId(2L);
-        audit.setInstanceId(3L); audit.setCheckObjectId(4L); audit.setCheckField("secret,amount");
+        audit.setInstanceId(3L); audit.setEvaluationId(21L); audit.setCheckObjectId(4L); audit.setCheckField("secret,amount");
         when(audits.selectById(1L)).thenReturn(audit);
         issue = new QualityIssueDataDO(); issue.setId(5L); issue.setTaskId(2L);
         issue.setInstanceId(3L); issue.setObjectId(4L); issue.setLocationSql("SELECT amount FROM source_rows WHERE amount < 0");
@@ -98,6 +98,44 @@ class QualityIssueRowServiceTest {
         instance.setTaskId(2L); instance.setDefinitionSnapshot("{}");
         assertThrows(ServiceException.class, () -> service.page(query())); verifyNoInteractions(evaluations);
     }
+    @Test void selectedOrganizationUsesItsOwnScopeForBothLookupAndDisposition() {
+        issue.setStatScope(QualityIssueDataDO.SCOPE_ORG);
+        issue.setRegionCode("ORG-7");
+        when(evaluations.readFrozenRows(any(), any(), eq(11L), eq(1000), same(issue))).thenReturn(
+                new QualityTaskEvaluationService.FrozenRows(List.of("org"), List.of(Map.of("org", "ORG-7")), false));
+        var request = query();
+        request.setIssueId(5L);
+        var page = service.page(request);
+        assertEquals(Map.of("org", "ORG-7"), page.getList().getFirst().getValues());
+        var change = action(page.getList().getFirst().getRowKey(), 0);
+        change.setIssueId(5L);
+        service.act(change);
+        verify(evaluations, times(2)).readFrozenRows(any(), any(), eq(11L), eq(1000), same(issue));
+        when(issues.selectList(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of());
+        assertThrows(ServiceException.class, () -> service.page(request));
+    }
+
+    @Test void ruleSetIssueUsesManagedReadWithFrozenSourceAndCannotBeMutated() {
+        var audit = audits.selectById(1L);
+        audit.setEvaluationId(null);
+        audit.setRuleId(17L);
+        issue.setRuleId(17L);
+        var snapshot = JsonUtils.parseObject(instance.getDefinitionSnapshot(), QualityTaskExecutor.GateDefinition.class);
+        snapshot.setRules(List.of(QualityRuleDO.builder().id(17L).build()));
+        instance.setDefinitionSnapshot(JsonUtils.toJsonString(snapshot));
+        var details = mock(QualityIssueDataService.class);
+        ReflectionTestUtils.setField(service, "issueDetails", details);
+        var executor = mock(QualityTaskExecutor.class);
+        ReflectionTestUtils.setField(service, "executor", executor);
+        when(executor.ruleSetIssueSql(any(), same(audit), any(), same(issue))).thenReturn("SELECT ...");
+        when(details.readIssueDetail("SELECT ...", 9L, 1000)).thenReturn(List.of(Map.of("phone", "***")));
+        var displayed = service.page(query()).getList().getFirst();
+        assertFalse(displayed.getProcessable());
+        assertEquals("***", displayed.getValues().get("phone"));
+        assertThrows(ServiceException.class, () -> service.act(action(displayed.getRowKey(), 0)));
+        verifyNoInteractions(evaluations, states, transactions);
+    }
+
     @Test void propagatesProviderDenialWithoutRawQueryFallback() {
         when(evaluations.readFrozenRows(any(), any(), anyLong(), anyInt())).thenThrow(new ServiceException(403, "denied"));
         assertEquals(403, assertThrows(ServiceException.class, () -> service.page(query())).getCode());

@@ -87,6 +87,10 @@ public final class DataApiContract {
     public static Map<String, Object> snapshot(DataApiDO api) {
         Map<String, Object> snap = new LinkedHashMap<>();
         snap.put("name", api.getName());
+        snap.put("categoryId", api.getCategoryId());
+        snap.put("description", StrUtil.nullToEmpty(api.getDescription()));
+        snap.put("remark", StrUtil.nullToEmpty(api.getRemark()));
+        snap.put("alarmEnabled", api.getAlarmEnabled() == null ? 0 : api.getAlarmEnabled());
         snap.put("version", api.getVersion());
         snap.put("path", api.getPath());
         snap.put("method", api.getMethod());
@@ -135,6 +139,19 @@ public final class DataApiContract {
     public static void applySnapshot(DataApiDO target, Map<String, Object> snap) {
         if (snap == null) {
             return;
+        }
+        // 老快照没有记录这些向导字段，读取时沿用已有值。
+        if (snap.containsKey("categoryId")) {
+            target.setCategoryId(lng(snap.get("categoryId")));
+        }
+        if (snap.containsKey("description")) {
+            target.setDescription(str(snap.get("description")));
+        }
+        if (snap.containsKey("remark")) {
+            target.setRemark(str(snap.get("remark")));
+        }
+        if (snap.containsKey("alarmEnabled")) {
+            target.setAlarmEnabled(intg(snap.get("alarmEnabled")));
         }
         target.setName(str(snap.get("name")));
         target.setVersion(str(snap.get("version")));

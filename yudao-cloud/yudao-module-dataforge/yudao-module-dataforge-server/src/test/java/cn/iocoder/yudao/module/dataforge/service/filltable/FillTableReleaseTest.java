@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.dataforge.service.filltable;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.database.impl.DatabasePostgresImpl;
+import cn.iocoder.yudao.framework.dbswitch.core.database.impl.DatabaseDorisImpl;
 import cn.iocoder.yudao.framework.dbswitch.core.model.BasicTableMetadata;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnMetaData;
@@ -122,6 +123,32 @@ class FillTableReleaseTest extends BaseMockitoUnitTest {
 
         verifyNoInteractions(versions);
         verify(tables, never()).updateById(any(FillTableDO.class));
+    }
+
+    @Test
+    void dorisUpsertCreatesOrderedPhysicalUniqueKeysIncludingOrganizationAndPeriod() {
+        var connection = new AccessDatabaseResolver.ConnectionInfo();
+        connection.setProductType(ProductTypeEnum.DORIS);
+        connection.setSchema("ods");
+        when(databaseResolver.resolve(2L, FILL_TABLE_DATABASE_NOT_EXISTS)).thenReturn(connection);
+        when(dbSwitchRuntime.products().metadata(ProductTypeEnum.DORIS)).thenReturn(new DatabaseDorisImpl());
+        when(dbSwitchRuntime.jdbcMetadata(ProductTypeEnum.DORIS)).thenReturn(targetDatabase);
+        table.setMergeStrategy("UPSERT");
+        table.setBusinessKeyFields("field_id,student_name");
+        studentId.setFieldCode("field_id");
+        studentId.setPk(0);
+        studentId.setNullable(0);
+        studentName.setNullable(0);
+        when(tables.selectByIdForUpdate(1L)).thenReturn(table);
+
+        fillTableService.releaseFillTable(1L);
+
+        var ddl = ArgumentCaptor.forClass(String.class);
+        verify(targetDatabase).executeSql(isNull(), isNull(), isNull(), ddl.capture());
+        var sql = ddl.getValue();
+        assertTrue(sql.replaceAll("\\s+", "").contains("UNIQUEKEY(`student_id`,`student_name`,`source_org_id`,`period_key`)"), sql);
+        assertTrue(sql.indexOf("`student_id`") < sql.indexOf("`student_name`"), sql);
+        assertTrue(sql.matches("(?s).*`source_submission_id`\\s+BIGINT.*"), sql);
     }
 
     @Test

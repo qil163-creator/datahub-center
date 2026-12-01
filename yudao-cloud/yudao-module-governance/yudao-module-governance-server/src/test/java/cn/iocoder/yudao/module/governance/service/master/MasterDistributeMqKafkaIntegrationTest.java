@@ -35,9 +35,11 @@ class MasterDistributeMqKafkaIntegrationTest {
         finally { admin.close(Duration.ofSeconds(5)); }
     }
 
-    @Test void acknowledgedBatchesAreReadableOnceWithUnchangedJsonArrayContract() throws Exception {
+    @Test void acknowledgedBatchesAreReadableOnceWithLosslessIntegerIds() throws Exception {
         try (var fixture = new MasterMqFixture(MasterMqFixture.kafka(address, topic))) {
+            org.mockito.Mockito.when(fixture.rows.getObject("id")).thenReturn(1, 9007199254740993L);
             fixture.execute(); fixture.outcome(true, 3); assertEquals(2L, fixture.run.getDataCount());
+            assertEquals(2L, fixture.run.getSuccessCount());
         }
         var props = new Properties(); props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, address);
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
@@ -48,7 +50,7 @@ class MasterDistributeMqKafkaIntegrationTest {
             assertEquals(2L, consumer.endOffsets(List.of(partition)).get(partition));
             List<String> received = new ArrayList<>(); long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (received.size() < 2 && System.nanoTime() < deadline) for (var row : consumer.poll(Duration.ofMillis(200))) received.add(row.value());
-            assertEquals(List.of("[{\"id\":1}]", "[{\"id\":2}]"), received);
+            assertEquals(List.of("[{\"id\":\"1\"}]", "[{\"id\":\"9007199254740993\"}]"), received);
         }
     }
 

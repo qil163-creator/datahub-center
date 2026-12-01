@@ -91,23 +91,31 @@ public class SafetyPermissionBindingResolver {
      */
     public Route route(Long databaseId) {
         requireDatabase(databaseId);
-        // 精简清单没有产品/修订字段；使用既有按 ID 契约。只保留无密路由快照，不记录返回 DTO。
+        // 精简清单没有配置修订字段；使用既有按 ID 契约。只保留无密路由快照，不记录返回 DTO。
         DatabaseConnectionRespDTO connection = databaseApi.getDatabaseConnection(databaseId).getCheckedData();
         if (connection == null || !Objects.equals(databaseId, connection.getId())
                 || blank(connection.getProductType()) || blank(connection.getConfigurationRevision())
                 || blank(connection.getSchema())) {
             throw rejected("数据源精确产品/schema/revision 不可用");
         }
-        ProductTypeEnum product;
-        try {
-            product = ProductTypeEnum.valueOf(connection.getProductType());
-        } catch (IllegalArgumentException ex) {
-            throw rejected("数据源产品未开放精确治理权限");
-        }
-        if (!RestrictedSelectGuard.supportsExactBinding(product)) {
+        ProductTypeEnum product = exactProduct(connection.getProductType());
+        if (product == null) {
             throw rejected("该产品尚未开放精确治理权限");
         }
         return new Route(databaseId, product, connection.getSchema(), connection.getConfigurationRevision());
+    }
+
+    /** 从数据源产品编码解析可用于精确绑定的产品。 */
+    static ProductTypeEnum exactProduct(String code) {
+        if (blank(code)) {
+            return null;
+        }
+        try {
+            ProductTypeEnum product = ProductTypeEnum.valueOf(code);
+            return RestrictedSelectGuard.supportsExactBinding(product) ? product : null;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     /**

@@ -1,9 +1,11 @@
 package cn.iocoder.yudao.module.dataforge.service.filltable;
 
 import cn.hutool.core.collection.CollUtil;
+import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseSimpleRespVO;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.util.SqlTypeSemantics;
+import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.database.AbstractDatabase;
 import cn.iocoder.yudao.framework.dbswitch.core.model.BasicTableMetadata;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
@@ -32,6 +34,9 @@ import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
+import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
+import cn.iocoder.yudao.module.dataforge.enums.database.DatabaseUsageEnum;
+import org.springframework.beans.factory.annotation.Value;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -117,6 +122,39 @@ public class FillTableServiceImpl implements FillTableService {
     @Resource
     private AdminUserApi adminUserApi;
 
+    @Value("${yudao.dataforge.fill.ods-database-id:#{null}}")
+    private Long odsDatabaseId;
+
+    @Override
+    public DatabaseSimpleRespVO getOdsTarget() {
+        DatabaseDO target = odsDatabaseId == null ? null : databaseMapper.selectById(odsDatabaseId);
+        if (target == null || !CommonStatusEnum.ENABLE.getStatus().equals(target.getStatus())
+                || !DatabaseUsageEnum.PLATFORM.getType().equals(target.getUsageType())) {
+            throw exception(FILL_TABLE_ODS_TARGET_INVALID);
+        }
+        DatabaseSimpleRespVO result = new DatabaseSimpleRespVO();
+        result.setId(target.getId());
+        result.setName(target.getName());
+        return result;
+    }
+
+    private void bindOdsTarget(FillTableSaveReqVO reqVO) {
+        Long targetId = getOdsTarget().getId();
+        if (reqVO.getDatabaseId() != null && !targetId.equals(reqVO.getDatabaseId())) {
+            throw exception(FILL_TABLE_ODS_TARGET_MISMATCH);
+        }
+        reqVO.setDatabaseId(targetId);
+        reqVO.setTableEngName(odsTableName(reqVO.getTableEngName()));
+    }
+
+    private static String odsTableName(String name) {
+        String suffix = StrUtil.removePrefix(name, "ods_");
+        if (suffix == null || !NAME_PATTERN.matcher(suffix).matches() || suffix.length() > 59) {
+            throw exception(FILL_TABLE_ENG_NAME_INVALID);
+        }
+        return "ods_" + suffix;
+    }
+
     // ==================== 表定义 CRUD ====================
 
     /**
@@ -127,6 +165,7 @@ public class FillTableServiceImpl implements FillTableService {
      */
     @Override
     public Long createFillTable(FillTableSaveReqVO createReqVO) {
+        bindOdsTarget(createReqVO);
         validateSaveReq(createReqVO);
         FillTableDO fillTable = BeanUtils.toBean(createReqVO, FillTableDO.class);
         fillTable.setStatus(UNRELEASED);
@@ -143,6 +182,18 @@ public class FillTableServiceImpl implements FillTableService {
     public void updateFillTable(FillTableSaveReqVO updateReqVO) {
         FillTableDO old = validateFillTableExists(updateReqVO.getId());
         validateNotReleased(old);
+        if (updateReqVO.getDatabaseId() == null) {
+            updateReqVO.setDatabaseId(old.getDatabaseId());
+        }
+        // ODS 模板改名时继续绑定原物理库；历史非 ODS 模板沿用原有编辑规则。
+        if (StrUtil.startWith(old.getTableEngName(), "ods_")) {
+            if (!Objects.equals(old.getDatabaseId(), updateReqVO.getDatabaseId())) {
+                throw exception(FILL_TABLE_ODS_TARGET_MISMATCH);
+            }
+            if (!Objects.equals(old.getTableEngName(), updateReqVO.getTableEngName())) {
+                updateReqVO.setTableEngName(odsTableName(updateReqVO.getTableEngName()));
+            }
+        }
         validateSaveReq(updateReqVO);
         fillTableMapper.updateById(BeanUtils.toBean(updateReqVO, FillTableDO.class));
     }
@@ -292,32 +343,72 @@ public class FillTableServiceImpl implements FillTableService {
                         conn.getJdbcUrl(), conn.getUsername(), conn.getPassword(), conn.getSchema()).stream()
                 .filter(table -> tableName.equals(table.getTableName()))
                 .findFirst();
+        boolean dorisUpsert = conn.getProductType() == ProductTypeEnum.DORIS
+                && FillMergeStrategyEnum.UPSERT.getStrategy().equals(snapshot.getMergeStrategy());
+        List<String> businessKeys = dorisUpsert ? FillMergeServiceImpl.resolveBusinessKeyColumns(
+                snapshot.getBusinessKeyFields(), convertMap(columns, FillTableColumnDO::getFieldCode, FillTableColumnDO::getName))
+                : List.of();
         if (existingTable.isPresent()) {
             if (existingTable.get().isViewTable()) {
                 throw exception(FILL_TABLE_TARGET_SCHEMA_MISMATCH, tableName, "同名对象是视图");
             }
             BasicTableMetadata actual = metaDataService.queryTableColumnsAndKeys(
                     conn.getJdbcUrl(), conn.getUsername(), conn.getPassword(), conn.getSchema(), tableName);
+            boolean uniqueUpsert = dorisUpsert && !actual.primaryKeys().isEmpty();
+            if (uniqueUpsert) {
+                pkNames = businessKeys;
+                prepareDorisUniqueColumns(columnDescriptions, businessKeys);
+            }
             // 模板新增的普通字段：先确认其余结构一致，再只增不减地补到已有物理表上
             List<ColumnDescription> additions = missingTemplateColumns(tableName, templateColumns, actual);
             Set<String> additionNames = new HashSet<>(convertList(additions, ColumnDescription::getFieldName));
-            validateTargetSchema(tableName, dialect, columnDescriptions, pkNames, actual, additionNames);
+            List<String> physicalKeys = dorisUpsert && !uniqueUpsert ? List.of() : pkNames;
+            validateTargetSchema(tableName, dialect, columnDescriptions, pkNames, actual, additionNames, physicalKeys);
             if (!additions.isEmpty()) {
                 addTemplateColumns(conn, metaDataService, dialect, tableName, additions);
                 actual = metaDataService.queryTableColumnsAndKeys(
                         conn.getJdbcUrl(), conn.getUsername(), conn.getPassword(), conn.getSchema(), tableName);
-                validateTargetSchema(tableName, dialect, columnDescriptions, pkNames, actual, Set.of());
+                validateTargetSchema(tableName, dialect, columnDescriptions, pkNames, actual, Set.of(), physicalKeys);
             }
         } else {
             // UUID 主键由应用生成字符串，DDL 不使用数据库自增。
+            if (dorisUpsert) {
+                pkNames = businessKeys;
+                prepareDorisUniqueColumns(columnDescriptions, businessKeys);
+            }
             List<String> ddlList = GenerateSqlUtils.getDDLCreateTableSQL(
                     dialect, columnDescriptions, pkNames, conn.getSchema(), tableName,
-                    fillTable.getTableCnName(), false, null);
+                    fillTable.getTableCnName(), false, dorisUpsert ? Map.of("olap.preferUniqueKey", "true") : null);
             for (String sql : ddlList) {
                 metaDataService.executeSql(conn.getJdbcUrl(), conn.getUsername(), conn.getPassword(), sql);
             }
         }
         tableVersionService.completeTableRelease(snapshot);
+    }
+
+    private void prepareDorisUniqueColumns(List<ColumnDescription> columns, List<String> businessKeys) {
+        // Doris 要求键列依照 UNIQUE KEY 声明顺序出现在表首。
+        columns.sort(Comparator.comparingInt(column -> {
+            int index = businessKeys.indexOf(column.getFieldName());
+            return index < 0 ? businessKeys.size() : index;
+        }));
+        for (ColumnDescription column : columns) {
+            if (FillMergeServiceImpl.SYS_COL_SUBMISSION_ID.equals(column.getFieldName())) {
+                column.setValType(ColumnMetaData.TYPE_INTEGER);
+                column.setLength(18);
+                column.setPrecision(0);
+            }
+            if (businessKeys.contains(column.getFieldName())) {
+                if (Objects.equals(column.getValType(), ColumnMetaData.TYPE_NUMBER)) {
+                    throw exception(FILL_TABLE_MERGE_CONFIG_INVALID, "Doris 业务键不支持浮点数，请使用整数或定长文本");
+                }
+                if (Objects.equals(column.getValType(), ColumnMetaData.TYPE_STRING)
+                        && (column.getLength() == null || column.getLength() <= 0 || column.getLength() > 65533 / 3)) {
+                    throw exception(FILL_TABLE_MERGE_CONFIG_INVALID, "Doris 文本业务键【" + column.getFieldName() + "】需要有效的 VARCHAR 长度");
+                }
+                column.setNullable(false);
+            }
+        }
     }
 
     /**
@@ -374,7 +465,8 @@ public class FillTableServiceImpl implements FillTableService {
     }
 
     private void validateTargetSchema(String tableName, AbstractDatabase dialect, List<ColumnDescription> expected,
-                                      List<String> primaryKeys, BasicTableMetadata actual, Set<String> pendingAdditions) {
+                                      List<String> primaryKeys, BasicTableMetadata actual, Set<String> pendingAdditions,
+                                      List<String> physicalKeys) {
         Map<String, ColumnDescription> actualColumns = convertMap(actual.columns(), ColumnDescription::getFieldName);
         for (ColumnDescription column : expected) {
             String name = column.getFieldName();
@@ -393,7 +485,7 @@ public class FillTableServiceImpl implements FillTableService {
             throw exception(FILL_TABLE_TARGET_SCHEMA_MISMATCH, tableName, "存在未配置的字段【"
                     + String.join("、", actualColumns.keySet()) + "】");
         }
-        if (!primaryKeys.equals(actual.primaryKeys())) {
+        if (!physicalKeys.equals(actual.primaryKeys())) {
             throw exception(FILL_TABLE_TARGET_SCHEMA_MISMATCH, tableName, "主键字段不同");
         }
     }

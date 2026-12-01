@@ -15,15 +15,16 @@ export namespace QualityRepairOrderApi {
     targetField?: string;
     repairConfig?: string;
     repairSql?: string;
+    maxAffectedRows?: number;
     approvedSnapshot?: string;
     approveStatus?: string;
     execStatus?: string;
     verifyStatus?: string;
     repairDesc?: string;
     execResult?: string;
-    execTime?: string;
+    execTime?: number | string;
     creator?: string;
-    createTime?: string;
+    createTime?: number | string;
   }
 }
 

@@ -1,0 +1,137 @@
+{
+  "type": 20,
+  "formType": 20,
+  "formCustomCreatePath": "/develop/integrate/filling/fill-my",
+  "formCustomViewPath": "dataforge/fill/approval-view/index",
+  "visible": true,
+  "allowCancelRunningProcess": true,
+  "allowWithdrawTask": true,
+  "autoApprovalType": 0,
+  "startUserIds": [],
+  "startDeptIds": [],
+  "key": "dataforge_fill_approval",
+  "name": "数据填报",
+  "category": "dataforge",
+  "simpleModel": {
+    "buttonsSetting": [
+      {
+        "displayName": "提交",
+        "enable": true,
+        "id": 1
+      },
+      {
+        "displayName": "拒绝",
+        "enable": false,
+        "id": 2
+      },
+      {
+        "displayName": "转办",
+        "enable": false,
+        "id": 3
+      },
+      {
+        "displayName": "委派",
+        "enable": false,
+        "id": 4
+      },
+      {
+        "displayName": "加签",
+        "enable": false,
+        "id": 5
+      },
+      {
+        "displayName": "退回",
+        "enable": false,
+        "id": 6
+      }
+    ],
+    "childNode": {
+      "approveMethod": 4,
+      "approveType": 1,
+      "assignEmptyHandler": {
+        "type": 2,
+        "userIds": null
+      },
+      "assignStartUserHandlerType": 1,
+      "buttonsSetting": [
+        {
+          "displayName": "通过",
+          "enable": true,
+          "id": 1
+        },
+        {
+          "displayName": "拒绝",
+          "enable": true,
+          "id": 2
+        },
+        {
+          "displayName": "转办",
+          "enable": true,
+          "id": 3
+        },
+        {
+          "displayName": "委派",
+          "enable": true,
+          "id": 4
+        },
+        {
+          "displayName": "加签",
+          "enable": true,
+          "id": 5
+        },
+        {
+          "displayName": "退回",
+          "enable": true,
+          "id": 6
+        }
+      ],
+      "candidateStrategy": 35,
+      "childNode": {
+        "id": "EndEvent",
+        "name": "结束",
+        "type": 1
+      },
+      "fieldsPermission": [],
+      "id": "Activity__14376406911788226781690",
+      "name": "审批人",
+      "reasonRequire": true,
+      "rejectHandler": {
+        "returnNodeId": null,
+        "type": 1
+      },
+      "showText": "发起人自选",
+      "signEnable": false,
+      "skipExpression": "",
+      "taskAssignListener": {
+        "body": [],
+        "enable": false,
+        "header": [],
+        "path": null
+      },
+      "taskCompleteListener": {
+        "body": [],
+        "enable": false,
+        "header": [],
+        "path": null
+      },
+      "taskCreateListener": {
+        "body": [],
+        "enable": false,
+        "header": [],
+        "path": null
+      },
+      "timeoutHandler": {
+        "enable": false,
+        "maxRemindCount": null,
+        "timeDuration": null,
+        "type": null
+      },
+      "type": 11
+    },
+    "fieldsPermission": [],
+    "id": "StartUserNode",
+    "name": "发起人",
+    "showText": "已设置",
+    "type": 10
+  }
+}

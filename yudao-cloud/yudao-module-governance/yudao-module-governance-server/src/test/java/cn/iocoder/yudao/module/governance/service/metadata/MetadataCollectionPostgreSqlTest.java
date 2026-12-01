@@ -75,6 +75,9 @@ class MetadataCollectionPostgreSqlTest {
         var options=new MetadataSourceOptionsDTO(); options.setConnections(List.of()); options.setSystems(List.of());
         when(provider.options(any())).thenReturn(CommonResult.success(options));
         ReflectionTestUtils.setField(files,"mapper",fileMapper); ReflectionTestUtils.setField(files,"sources",provider);
+        var catalog = mock(MetadataTreeCatalog.class);
+        when(catalog.load(List.of())).thenReturn(new MetadataTreeCatalog.View(List.of(), Map.of(), Set.of()));
+        ReflectionTestUtils.setField(files,"treeCatalog",catalog);
         ReflectionTestUtils.setField(files,"instances",instances);
         ReflectionTestUtils.setField(files,"users",mock(AdminUserApi.class)); ReflectionTestUtils.setField(files,"transactions",tx);
     }

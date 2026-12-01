@@ -5,7 +5,7 @@ import { ref } from 'vue';
 
 import { useVbenModal } from '@vben/common-ui';
 
-import { Button, Checkbox, message, Table } from 'antdv-next';
+import { Alert, Button, Checkbox, message, Table } from 'antdv-next';
 
 import { getDataFilePage } from '#/api/dataforge/datafile';
 import { useObjectRequest } from '#/hooks/use-object-request';
@@ -101,7 +101,7 @@ const [Modal, modalApi] = useVbenModal({
     await load();
   },
   async onConfirm() {
-    if (loading.value || !selected.value) {
+    if (loading.value || failed.value || !selected.value) {
       message.warning('请选择一个目录');
       return;
     }
@@ -118,7 +118,19 @@ const [Modal, modalApi] = useVbenModal({
         <MetadataIcon name="back" />返回
       </Button>
       <span>{{ input?.connectionName }}{{ path === '/' ? '' : path }}</span>
+      <Button
+        type="link"
+        :disabled="loading || failed"
+        @click="selected = path"
+      >
+        选择当前目录
+      </Button>
     </div>
+    <Alert v-if="failed" type="error" message="目录读取失败">
+      <template #action>
+        <Button type="link" @click="load">重试</Button>
+      </template>
+    </Alert>
     <Table
       size="small"
       :loading="loading"
@@ -166,6 +178,7 @@ const [Modal, modalApi] = useVbenModal({
         </template>
       </template>
     </Table>
+    <div v-if="selected">已选目录：{{ selected }}</div>
   </Modal>
 </template>
 

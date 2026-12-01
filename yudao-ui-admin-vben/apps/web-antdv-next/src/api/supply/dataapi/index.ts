@@ -190,7 +190,7 @@ export function getDataApiDocument(id: SupplyDataApiApi.Id) {
 
 /** 新增 API 服务 */
 export function createDataApi(data: SupplyDataApiApi.DataApi) {
-  return requestClient.post<number>('/supply/data-api/create', data);
+  return requestClient.post<SupplyDataApiApi.Id>('/supply/data-api/create', data);
 }
 
 /** 修改 API 服务 */

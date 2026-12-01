@@ -1,17 +1,19 @@
 package cn.iocoder.yudao.module.governance.dal.mysql.metadata;
 
-import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaSearchHitVO;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaSearchReqVO;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaTablePageReqVO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaDbDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaTableDO;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
-import java.util.Collection;
 import java.util.List;
 
 /**
@@ -132,38 +134,59 @@ public interface MetaTableMapper extends BaseMapperX<MetaTableDO> {
                 .eqIfPresent(MetaTableDO::getObjectStatus, objectStatus));
     }
 
-    /**
-     * 检索分页：关键字命中表自身，或落入 extraTableIds（字段命中回表）
-     */
-    default PageResult<MetaTableDO> selectSearchPage(MetaSearchReqVO reqVO, Collection<Long> extraTableIds) {
-        LambdaQueryWrapperX<MetaTableDO> wrapper = new LambdaQueryWrapperX<MetaTableDO>()
-                .eqIfPresent(MetaTableDO::getDbId, reqVO.getDbId())
-                .eqIfPresent(MetaTableDO::getDatasourceId, reqVO.getDatasourceId())
-                .eqIfPresent(MetaTableDO::getLayer, reqVO.getLayer())
-                .eqIfPresent(MetaTableDO::getPublishStatus, reqVO.getPublishStatus())
-                .eqIfPresent(MetaTableDO::getObjectStatus, reqVO.getObjectStatus())
-                .eqIfPresent(MetaTableDO::getSubjectDomainId, reqVO.getSubjectDomainId());
-        if (reqVO.getObjectStatus() == null) {
-            wrapper.ne(MetaTableDO::getObjectStatus, MetaDbDO.OBJECT_STATUS_DELETED);
-        }
-        if (Boolean.TRUE.equals(reqVO.getOwnerMissing())) {
-            wrapper.and(inner -> inner.isNull(MetaTableDO::getBusinessLeaderUserId)
-                    .or().eq(MetaTableDO::getBusinessLeaderUserId, 0L));
-        }
-        if (StrUtil.isNotBlank(reqVO.getKeyword())) {
-            String keyword = reqVO.getKeyword();
-            wrapper.and(inner -> {
-                inner.like(MetaTableDO::getTableName, keyword)
-                        .or().like(MetaTableDO::getBusinessName, keyword)
-                        .or().like(MetaTableDO::getSourceComment, keyword)
-                        .or().like(MetaTableDO::getCustomComment, keyword);
-                if (CollUtil.isNotEmpty(extraTableIds)) {
-                    inner.or().in(MetaTableDO::getId, extraTableIds);
-                }
-            });
-        }
-        wrapper.orderByDesc(MetaTableDO::getId);
-        return selectPage(reqVO, wrapper);
-    }
+    /** 按命中对象分页，同一张表的表命中和字段命中均计入总数。 */
+    @Select("""
+            <script>
+            WITH scoped_tables AS (
+                SELECT id, db_id, table_name, business_name, source_comment, custom_comment, struct_version, publish_status
+                FROM dh_governance_meta_table
+                WHERE deleted = 0
+                <choose>
+                    <when test="req.objectStatus != null">AND object_status = #{req.objectStatus}</when>
+                    <otherwise>AND object_status != 3</otherwise>
+                </choose>
+                <if test="req.dbId != null">AND db_id = #{req.dbId}</if>
+                <if test="req.datasourceId != null">AND datasource_id = #{req.datasourceId}</if>
+                <if test='req.layer != null and req.layer != ""'>AND layer = #{req.layer}</if>
+                <if test="req.subjectDomainId != null">AND subject_domain_id = #{req.subjectDomainId}</if>
+                <if test="req.publishStatus != null">AND publish_status = #{req.publishStatus}</if>
+                <if test="req.ownerMissing == true">AND (business_leader_user_id IS NULL OR business_leader_user_id = 0)</if>
+            ), objects AS (
+                SELECT t.id AS table_id, 2 AS object_type, t.id AS object_id, t.table_name AS object_name,
+                       t.business_name, t.source_comment, t.custom_comment
+                FROM scoped_tables t
+                <if test="keyword != null">
+                    UNION ALL
+                    SELECT c.table_id, 3, c.id, c.column_name, c.business_name, c.source_comment, c.custom_comment
+                    FROM dh_governance_meta_column c JOIN scoped_tables t ON t.id = c.table_id
+                    WHERE c.deleted = 0 AND c.object_status != 3
+                </if>
+            ), hits AS (
+                SELECT o.*,
+                <choose>
+                    <when test="keyword != null">
+                        CASE
+                            WHEN strpos(lower(o.object_name), lower(#{keyword})) > 0 THEN '名称'
+                            WHEN strpos(lower(o.business_name), lower(#{keyword})) > 0 THEN '业务名称'
+                            WHEN strpos(lower(o.custom_comment), lower(#{keyword})) > 0 THEN '平台注释'
+                            WHEN strpos(lower(o.source_comment), lower(#{keyword})) > 0 THEN '源注释'
+                        END
+                    </when>
+                    <otherwise>'表'</otherwise>
+                </choose> AS hit_field
+                FROM objects o
+            )
+            SELECT h.object_type, h.object_id, h.table_id, d.db_name, t.table_name,
+                   CASE WHEN h.object_type = 3 THEN h.object_name END AS column_name,
+                   h.business_name, COALESCE(NULLIF(TRIM(h.custom_comment), ''), h.source_comment) AS comment,
+                   h.hit_field, t.struct_version, t.publish_status, d.source_system_name
+            FROM hits h JOIN scoped_tables t ON t.id = h.table_id
+            LEFT JOIN dh_governance_meta_db d ON d.id = t.db_id AND d.deleted = 0
+            WHERE h.hit_field IS NOT NULL
+            ORDER BY h.table_id DESC, h.object_type, h.object_id DESC
+            </script>
+            """)
+    IPage<MetaSearchHitVO> selectSearchHits(IPage<MetaSearchHitVO> page, @Param("req") MetaSearchReqVO req,
+                                            @Param("keyword") String keyword);
 
 }

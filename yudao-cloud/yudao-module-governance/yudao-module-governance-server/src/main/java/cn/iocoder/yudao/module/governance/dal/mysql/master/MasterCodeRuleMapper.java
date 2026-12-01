@@ -22,6 +22,12 @@ public interface MasterCodeRuleMapper extends BaseMapperX<MasterCodeRuleDO> {
                 .orderByDesc(MasterCodeRuleDO::getId));
     }
 
+    /** 在模型锁内读取最新规则，确保校验、启停使用同一条有效记录。 */
+    default MasterCodeRuleDO selectForUpdate(Long id) {
+        return selectOne(new LambdaQueryWrapperX<MasterCodeRuleDO>()
+                .eq(MasterCodeRuleDO::getId, id).last("FOR UPDATE"));
+    }
+
     /**
      * 查询主数据编码规则的启用。
      */

@@ -168,7 +168,7 @@ describe('元数据检索详情入口', () => {
 
   it('继续使用原检索条件、分页参数和稳定命中记录编号', async () => {
     const options = harness.options!;
-    expect(options.gridOptions.rowConfig.keyField).toBe('objectId');
+    const rowKey = options.gridOptions.rowConfig.keyField;
     expect(options.formOptions.schema.map((field) => field.fieldName)).toEqual([
       'keyword',
       'layer',
@@ -192,7 +192,14 @@ describe('元数据检索详情入口', () => {
       publishStatus: 1,
       ownerMissing: true,
     };
-    const result = { list: harness.rows, total: 23 };
+    const sameId = '9007199254740997';
+    const result = {
+      list: [
+        { objectType: 1, objectId: sameId, tableId, tableName: 'orders' },
+        { objectType: 2, objectId: sameId, tableId, columnName: 'orders_id' },
+      ],
+      total: 23,
+    };
     vi.mocked(searchMetaObject).mockResolvedValueOnce(result);
     const received = await options.gridOptions.proxyConfig.ajax.query(
       { page: { currentPage: 3, pageSize: 20 } },
@@ -203,7 +210,10 @@ describe('元数据检索详情入口', () => {
       pageSize: 20,
       ...filters,
     });
-    expect(received).toBe(result);
+    expect(received).toMatchObject(result);
+    const rows = (received as { list: Record<string, unknown>[] }).list;
+    expect(rows[0]![rowKey]).toBe(`1:${sameId}`);
+    expect(rows[1]![rowKey]).toBe(`2:${sameId}`);
     expect(filters).toEqual({
       keyword: '订单金额',
       layer: 'DWD',

@@ -1,14 +1,9 @@
 package cn.iocoder.yudao.module.dataforge.job.fill;
 
-import cn.iocoder.yudao.module.bpm.api.event.BpmProcessInstanceStatusEvent;
-import cn.iocoder.yudao.module.bpm.enums.task.BpmProcessInstanceStatusEnum;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillSubmissionDO;
-import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillTaskDO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillWorkItemDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillSubmissionMapper;
-import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillTaskMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillWorkItemMapper;
-import cn.iocoder.yudao.module.dataforge.service.fill.FillBpmAdapter;
 import cn.iocoder.yudao.module.dataforge.service.fill.FillBpmEventService;
 import com.xxl.job.core.context.XxlJobHelper;
 import com.xxl.job.core.handler.annotation.XxlJob;
@@ -18,7 +13,6 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * 在线填报-BPM 状态对账 Job
@@ -46,12 +40,6 @@ public class FillBpmReconcileJob {
     private FillWorkItemMapper workItemMapper;
 
     @Resource
-    private FillTaskMapper taskMapper;
-
-    @Resource
-    private FillBpmAdapter bpmAdapter;
-
-    @Resource
     private FillBpmEventService bpmEventService;
 
     /**
@@ -69,7 +57,7 @@ public class FillBpmReconcileJob {
                 if (item == null) {
                     continue;
                 }
-                if (Boolean.TRUE.equals(reconcile(submission))) {
+                if (bpmEventService.syncStatus(submission.getId(), submission.getProcessInstanceId())) {
                     compensated++;
                 }
             } catch (Exception ex) {
@@ -77,31 +65,6 @@ public class FillBpmReconcileJob {
             }
         }
         XxlJobHelper.handleSuccess(String.format("扫描到 %s 个审批中提交，补偿 %s 个", submissions.size(), compensated));
-    }
-
-    /** @return true = 发现状态不一致并已补偿 */
-    private boolean reconcile(FillSubmissionDO submission) {
-        Integer bpmStatus = bpmAdapter.getProcessInstanceStatus(submission.getProcessInstanceId());
-        if (bpmStatus == null) {
-            log.warn("[reconcile][提交({}) 的流程实例({}) 在 BPM 不存在，需人工核查]",
-                    submission.getId(), submission.getProcessInstanceId());
-            return false;
-        }
-        if (Objects.equals(bpmStatus, BpmProcessInstanceStatusEnum.RUNNING.getStatus())) {
-            return false;
-        }
-        // 流程已结束而本地仍审批中 → 走原有事件链路补偿（Inbox 幂等去重）
-        FillTaskDO task = taskMapper.selectById(submission.getTaskId());
-        BpmProcessInstanceStatusEvent event = new BpmProcessInstanceStatusEvent();
-        event.setId(submission.getProcessInstanceId());
-        event.setProcessDefinitionKey(task != null ? task.getProcessDefinitionKey() : "");
-        event.setStatus(bpmStatus);
-        event.setBusinessKey(String.valueOf(submission.getId()));
-        event.setReason("状态对账补偿（回调丢失）");
-        bpmEventService.handleStatusEvent(event);
-        log.info("[reconcile][提交({}) 流程({}) 实际状态({})，已补偿处理]",
-                submission.getId(), submission.getProcessInstanceId(), bpmStatus);
-        return true;
     }
 
 }

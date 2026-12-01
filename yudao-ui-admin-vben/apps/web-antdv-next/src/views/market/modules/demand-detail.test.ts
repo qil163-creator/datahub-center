@@ -30,6 +30,12 @@ vi.mock('@vben/stores', () => ({
   useAccessStore: () => harness.access,
   useUserStore: () => harness.user,
 }));
+vi.mock('@vben/access', () => ({
+  useAccess: () => ({
+    hasAccessByCodes: (codes: string[]) =>
+      codes.some((code) => harness.access.accessCodes.includes(code)),
+  }),
+}));
 vi.mock('@vben/common-ui', () => ({
   useVbenDrawer: (options: { onOpenChange: typeof harness.onOpenChange }) => {
     harness.onOpenChange = options.onOpenChange;
@@ -128,7 +134,7 @@ beforeEach(() => {
   harness.access = reactive({
     accessToken: '1',
     refreshToken: '',
-    accessCodes: ['asset:market:query'],
+    accessCodes: ['asset:market:query', 'asset:demand:submit'],
     loginExpired: false,
   });
   harness.user = reactive({ userInfo: { userId: '1' }, userRoles: [] });
@@ -151,6 +157,17 @@ afterEach(() => {
 });
 
 describe('demand detail mutation refresh', () => {
+  it('只读用户能查看需求但没有匹配确认和验收操作', async () => {
+    harness.access.accessCodes = ['asset:demand:query'];
+    harness.getDemand.mockResolvedValue({
+      id: '1', title: '待确认需求', status: 3, matches: [{ id: '2', status: 0 }],
+    });
+    await mount();
+    expect(host.textContent).toContain('待确认需求');
+    expect(host.textContent).not.toContain('接受并申请');
+    expect(host.textContent).not.toContain('确认验收');
+  });
+
   it('refreshes the parent after a successful acceptance and reloads the same lossless ID', async () => {
     await mount();
     clickAccept();

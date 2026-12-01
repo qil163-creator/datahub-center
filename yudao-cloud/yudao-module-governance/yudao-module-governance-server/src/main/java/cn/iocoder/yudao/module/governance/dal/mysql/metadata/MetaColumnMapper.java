@@ -62,18 +62,4 @@ public interface MetaColumnMapper extends BaseMapperX<MetaColumnDO> {
             "WHERE table_id = #{tableId} AND resource_urn LIKE 'pending:%'")
     int updatePendingUrnByTableId(@Param("env") String env, @Param("tableId") Long tableId);
 
-    /**
-     * 按关键字检索字段（限制条数，避免大库全扫后回表膨胀）
-     */
-    default List<MetaColumnDO> selectListByKeyword(String keyword, int limit) {
-        return selectList(new LambdaQueryWrapperX<MetaColumnDO>()
-                .and(inner -> inner.like(MetaColumnDO::getColumnName, keyword)
-                        .or().like(MetaColumnDO::getBusinessName, keyword)
-                        .or().like(MetaColumnDO::getSourceComment, keyword)
-                        .or().like(MetaColumnDO::getCustomComment, keyword))
-                .ne(MetaColumnDO::getObjectStatus, MetaDbDO.OBJECT_STATUS_DELETED)
-                .orderByDesc(MetaColumnDO::getId)
-                .last("LIMIT " + Math.max(1, Math.min(limit, 500))));
-    }
-
 }

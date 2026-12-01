@@ -5,6 +5,7 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillWorkItemDO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.Collection;
@@ -19,6 +20,10 @@ import java.util.List;
  */
 @Mapper
 public interface FillWorkItemMapper extends BaseMapperX<FillWorkItemDO> {
+
+    /** 获取去重操作应答时的服务端版本。 */
+    @Select("SELECT server_version FROM dh_dataforge_fill_work_item WHERE id = #{id} AND deleted = 0")
+    long selectServerVersion(@Param("id") Long id);
 
     /**
      * 按任务编号查询填报工作项列表。

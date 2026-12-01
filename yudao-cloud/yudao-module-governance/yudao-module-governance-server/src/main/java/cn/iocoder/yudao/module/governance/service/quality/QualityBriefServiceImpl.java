@@ -29,7 +29,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
-import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertList;
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.invalidParamException;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_BRIEF_NOT_EXISTS;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_BRIEF_TEMPLATE_NOT_EXISTS;
 
@@ -83,6 +83,12 @@ public class QualityBriefServiceImpl implements QualityBriefService {
         QualityBriefTemplateDO template = templateMapper.selectById(reqVO.getTemplateId());
         if (template == null) {
             throw exception(QUALITY_BRIEF_TEMPLATE_NOT_EXISTS);
+        }
+        if (!QualityBriefTemplateDO.STATUS_ENABLE.equals(template.getStatus())) {
+            throw invalidParamException("简报模板已停用，请选择启用的模板");
+        }
+        if (reqVO.getAssessStart().compareTo(reqVO.getAssessEnd()) > 0) {
+            throw invalidParamException("开始周期不能晚于结束周期");
         }
         QualityReportLogDO reportLog = QualityReportLogDO.builder()
                 .reportPeriodStart(reqVO.getAssessStart())
@@ -326,10 +332,7 @@ public class QualityBriefServiceImpl implements QualityBriefService {
             return "";
         }
         // 排除合计行（orgCode=ALL），统计真实机构
-        List<QualityOrgScoreDO> orgScores = scores.stream()
-                .filter(score -> !"ALL".equals(score.getOrgCode()))
-                .toList();
-        List<QualityOrgScoreDO> statScores = orgScores.isEmpty() ? scores : orgScores;
+        List<QualityOrgScoreDO> statScores = comparableScores(scores);
         long totalOrg = statScores.size();
         BigDecimal passRate = statScores.isEmpty() ? BigDecimal.ZERO
                 : statScores.stream().map(QualityOrgScoreDO::getScoreRate)
@@ -382,19 +385,19 @@ public class QualityBriefServiceImpl implements QualityBriefService {
     private String buildTrend(List<QualityOrgScoreDO> currentScores, BigDecimal currentRate,
             QualityBriefGenerateReqVO reqVO) {
         String prevPeriod = prevMonth(reqVO.getAssessStart());
-        if (prevPeriod == null) {
-            return "与上期持平";
+        if (currentScores.isEmpty() || prevPeriod == null) {
+            return "暂无可比评分";
         }
         List<Long> ruleSetIds = currentScores.stream()
                 .map(QualityOrgScoreDO::getRuleSetId).filter(Objects::nonNull).distinct().toList();
         LambdaQueryWrapperX<QualityOrgScoreDO> wrapper = new LambdaQueryWrapperX<>();
-        wrapper.eq(QualityOrgScoreDO::getPeriodStart, prevPeriod);
+        wrapper.eq(QualityOrgScoreDO::getPeriodStart, prevPeriod).eq(QualityOrgScoreDO::getPeriodEnd, prevPeriod);
         if (!ruleSetIds.isEmpty()) {
             wrapper.in(QualityOrgScoreDO::getRuleSetId, ruleSetIds);
         }
-        List<QualityOrgScoreDO> prevScores = orgScoreMapper.selectList(wrapper);
+        List<QualityOrgScoreDO> prevScores = comparableScores(orgScoreMapper.selectList(wrapper));
         if (prevScores.isEmpty()) {
-            return "与上期持平";
+            return "暂无可比评分";
         }
         BigDecimal prevRate = prevScores.stream().map(QualityOrgScoreDO::getScoreRate)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
@@ -408,6 +411,12 @@ public class QualityBriefServiceImpl implements QualityBriefService {
             return "较上期下降 " + diff + " 个百分点";
         }
         return "与上期持平";
+    }
+
+    private List<QualityOrgScoreDO> comparableScores(List<QualityOrgScoreDO> scores) {
+        List<QualityOrgScoreDO> institutions = scores.stream()
+                .filter(score -> !"ALL".equals(score.getOrgCode())).toList();
+        return institutions.isEmpty() ? scores : institutions;
     }
 
     /**

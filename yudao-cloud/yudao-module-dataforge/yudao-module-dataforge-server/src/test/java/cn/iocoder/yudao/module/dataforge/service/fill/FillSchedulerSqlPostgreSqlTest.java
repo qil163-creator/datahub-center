@@ -1,6 +1,10 @@
 package cn.iocoder.yudao.module.dataforge.service.fill;
 
 import cn.iocoder.yudao.framework.mybatis.core.handler.DefaultDBFieldHandler;
+import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillTaskGenerateReqVO;
+import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillPlanOrgDO;
+import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanOrgMapper;
+import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillPlanOrgAssigneeMapper;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillEventOutboxDO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillMergeBatchDO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillNotifyRecordDO;
@@ -26,7 +30,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -37,6 +46,9 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 在线填报定时任务用到的扫描与抢占 SQL（真实 PostgreSQL，表结构取自全量基线）
@@ -172,6 +184,38 @@ class FillSchedulerSqlPostgreSqlTest {
     }
 
     @Test
+    void manualGenerationRollsBackTheTaskAndRetriesWithItsWorkItems() {
+        jdbc.update("INSERT INTO dh_dataforge_fill_plan(id,name,table_id,table_version_id,period_type,"
+                + " process_definition_key,status) VALUES (1,'测试计划',1,1,1,'approval',1)");
+        var orgs = mock(FillPlanOrgMapper.class);
+        when(orgs.selectListByPlanId(1L)).thenThrow(new IllegalStateException("模拟组织读取失败"))
+                .thenReturn(List.of(FillPlanOrgDO.builder().id(1L).reportingOrgId(17L).orgName("测试组织").build()));
+        var target = new FillTaskServiceImpl();
+        ReflectionTestUtils.setField(target, "planMapper", plans);
+        ReflectionTestUtils.setField(target, "taskMapper", tasks);
+        ReflectionTestUtils.setField(target, "workItemMapper", workItems);
+        ReflectionTestUtils.setField(target, "planOrgMapper", orgs);
+        ReflectionTestUtils.setField(target, "planOrgAssigneeMapper", mock(FillPlanOrgAssigneeMapper.class));
+        ReflectionTestUtils.setField(target, "notifyService", mock(FillNotifyService.class));
+        ReflectionTestUtils.setField(target, "hierarchyService", mock(FillHierarchyService.class));
+        ReflectionTestUtils.setField(target, "bpmAdapter", mock(FillBpmAdapter.class));
+        var proxy = new ProxyFactory(target);
+        proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(jdbc.getDataSource()),
+                new AnnotationTransactionAttributeSource()));
+        var service = (FillTaskService) proxy.getProxy();
+        var req = new FillTaskGenerateReqVO();
+        req.setPlanId(1L);
+        req.setGenerateTime(LocalDateTime.of(2026, 12, 1, 9, 0));
+
+        assertThrows(IllegalStateException.class, () -> service.manualGenerate(req));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM dh_dataforge_fill_task", Integer.class));
+        Long created = service.manualGenerate(req);
+        assertEquals(created, service.manualGenerate(req));
+        assertEquals(1, tasks.selectById(created).getTotalOrgCount());
+        assertEquals(1, workItems.selectListByTaskId(created).size());
+    }
+
+    @Test
     void pendingTasksOpenOnceWhenTheirOpenTimeArrives() {
         String insert = "INSERT INTO dh_dataforge_fill_task(id, plan_id, name, table_id, table_version_id,"
                 + " process_definition_key, period_key, status, open_time) VALUES (?, 1, ?, 1, 1, 'approval', ?, ?,"
@@ -259,6 +303,14 @@ class FillSchedulerSqlPostgreSqlTest {
         assertEquals(0, outbox.takeOverStaleSending(4L, staleBefore));
         assertEquals(1, outbox.takeOverStaleSending(3L, staleBefore));
         assertEquals(0, outbox.takeOverStaleSending(3L, staleBefore));
+
+        // 撤回和领取竞争同一事件。已领取的一方阻止另一方继续；失败事件还要匹配重试次数。
+        assertEquals(1, outbox.cancelUnclaimedStart(1L, 0, 0));
+        assertEquals(0, outbox.compareAndSetSending(1L, 0));
+        assertEquals(0, outbox.cancelUnclaimedStart(4L, 0, 0));
+        assertEquals(0, outbox.cancelUnclaimedStart(2L, 3, 1));
+        assertEquals(1, outbox.compareAndSetSending(2L, 3));
+        assertEquals(0, outbox.cancelUnclaimedStart(2L, 3, 0));
 
         String inboxInsert = "INSERT INTO dh_dataforge_fill_event_inbox(id, event_id, event_type, status, update_time)"
                 + " VALUES (?, ?, 'FILL_BPM_APPROVED', ?, ?::timestamp)";

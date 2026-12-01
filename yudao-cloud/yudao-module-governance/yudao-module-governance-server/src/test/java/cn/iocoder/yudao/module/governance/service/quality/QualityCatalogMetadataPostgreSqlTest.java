@@ -139,8 +139,7 @@ class QualityCatalogMetadataPostgreSqlTest {
             input.setConfig(Map.of("method", "IQR"));
             var context = QualityTaskEvaluationServiceTest.service().context(ProductTypeEnum.POSTGRESQL, table, input);
             var generator = new AuditSqlRegistry().getGenerator(input.getStrategyKey());
-            String sql = ReflectionTestUtils.invokeMethod(QualityRuntimeFixture.executor(), "orgIssueLocationSql",
-                    generator, context, "org", "B", null);
+            String sql = QualityTaskExecutor.orgIssueLocationSql(generator, context, "org", "B", null, 1000);
             try (var statement = connection.createStatement(); var result = statement.executeQuery(sql)) {
                 assertTrue(result.next()); assertEquals(9, result.getLong("id")); assertFalse(result.next());
             }

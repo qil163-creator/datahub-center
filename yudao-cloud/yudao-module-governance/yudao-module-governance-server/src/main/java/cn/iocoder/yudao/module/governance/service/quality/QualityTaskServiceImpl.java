@@ -59,6 +59,9 @@ public class QualityTaskServiceImpl implements QualityTaskService {
     private QualityRuleSetMapper ruleSetMapper;
 
     @Resource
+    private QualityRuleSetItemMapper ruleSetItemMapper;
+
+    @Resource
     private QualityTaskExecutor taskExecutor;
 
     @Resource
@@ -162,6 +165,19 @@ public class QualityTaskServiceImpl implements QualityTaskService {
         fillRuleSetName(List.of(respVO));
         fillLastRun(List.of(respVO));
         evaluationService.fill(respVO);
+        if (CollUtil.isEmpty(respVO.getEvaluations())) {
+            List<Long> ids = respVO.getRuleIds();
+            if (ids.isEmpty() && task.getRuleSetId() != null) {
+                ids = convertList(ruleSetItemMapper.selectListByRuleSetId(task.getRuleSetId()),
+                        QualityRuleSetItemDO::getRuleId);
+            }
+            if (!ids.isEmpty()) {
+                respVO.setLinkedRules(ruleMapper.selectBatchIds(ids).stream().map(rule ->
+                        new QualityTaskRespVO.LinkedRule(rule.getId(), rule.getRuleName(), rule.getQualityDim(),
+                                rule.getStatus())).toList());
+                respVO.setRuleCount(respVO.getLinkedRules().size());
+            }
+        }
         return respVO;
     }
 
@@ -178,9 +194,14 @@ public class QualityTaskServiceImpl implements QualityTaskService {
                 .collect(Collectors.groupingBy(QualityTaskObjectDO::getTaskId, Collectors.counting()));
         Map<Long, Long> ruleCountMap = taskRuleMapper.selectListByTaskIds(taskIds).stream()
                 .collect(Collectors.groupingBy(QualityTaskRuleDO::getTaskId, Collectors.counting()));
+        var setIds = result.getList().stream().filter(task -> !ruleCountMap.containsKey(task.getId()))
+                .map(QualityTaskRespVO::getRuleSetId).filter(Objects::nonNull).distinct().toList();
+        var setRuleCounts = setIds.isEmpty() ? Map.<Long, Long>of() : ruleSetItemMapper.selectListByRuleSetIds(setIds)
+                .stream().collect(Collectors.groupingBy(QualityRuleSetItemDO::getRuleSetId, Collectors.counting()));
         for (QualityTaskRespVO vo : result.getList()) {
             vo.setObjectCount(objectCountMap.getOrDefault(vo.getId(), 0L).intValue());
-            vo.setRuleCount(ruleCountMap.getOrDefault(vo.getId(), 0L).intValue());
+            long inheritedCount = vo.getRuleSetId() == null ? 0L : setRuleCounts.getOrDefault(vo.getRuleSetId(), 0L);
+            vo.setRuleCount(Math.toIntExact(ruleCountMap.getOrDefault(vo.getId(), inheritedCount)));
             long evaluations = evaluationService.count(vo.getId());
             if (evaluations > 0) {
                 vo.setRuleCount(Math.toIntExact(evaluations));

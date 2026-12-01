@@ -161,6 +161,7 @@ async function handleDelete(row: MarketApi.Demand) {
             {
               label: '撤销',
               type: 'link',
+              auth: ['asset:demand:close', 'asset:demand:match'],
               danger: true,
               icon: 'lucide:undo-2',
               ifShow: [0, 1].includes(row.status ?? -1),
@@ -172,6 +173,7 @@ async function handleDelete(row: MarketApi.Demand) {
             {
               label: '删除',
               type: 'link',
+              auth: ['asset:demand:create'],
               danger: true,
               icon: ACTION_ICON.DELETE,
               ifShow: [0, 5].includes(row.status ?? -1),

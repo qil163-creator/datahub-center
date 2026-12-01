@@ -62,7 +62,8 @@ public class DataQueryServiceImpl implements DataQueryService {
     @Override
     public List<DataQueryDatasourceRespVO> getDatasourceList() {
         return convertList(databaseApi.getDatabaseList(null).getCheckedData(),
-                item -> BeanUtils.toBean(item, DataQueryDatasourceRespVO.class));
+                item -> BeanUtils.toBean(item, DataQueryDatasourceRespVO.class),
+                item -> StrUtil.isNotBlank(item.getProductType()));
     }
 
     /**

@@ -158,6 +158,7 @@ public class SafetyScanExecutor {
             List<SafetyIdentifyRuleDO> rules) {
         int tableCount = 0;
         int failedReads = 0;
+        int failedSamples = 0;
         int columnCount = 0;
         int hitCount = 0;
         try {
@@ -166,13 +167,10 @@ public class SafetyScanExecutor {
                     : databaseApi.getTableNameList(databaseId).getCheckedData();
             // 2. 预编译规则与采样参数
             Map<Long, Pattern> patternCache = compilePatterns(rules);
-            boolean needSample = rules.stream()
-                    .anyMatch(rule -> SafetyIdentifyRuleDO.MATCH_TYPE_DATA_REGEX.equals(rule.getMatchType()));
             int sampleLimit = rules.stream()
                     .filter(rule -> SafetyIdentifyRuleDO.MATCH_TYPE_DATA_REGEX.equals(rule.getMatchType()))
-                    .mapToInt(rule -> rule.getSampleRows() == null ? 50 : rule.getSampleRows())
-                    .max().orElse(50);
-            sampleLimit = Math.min(Math.max(sampleLimit, 1), MAX_SAMPLE_ROWS);
+                    .mapToInt(SafetyScanExecutor::sampleLimit)
+                    .max().orElse(0);
             // 3. 逐表扫描
             for (String tableName : CollUtil.emptyIfNull(tables)) {
                 tableCount++;
@@ -189,8 +187,13 @@ public class SafetyScanExecutor {
                     continue;
                 }
                 Map<String, String> commentMap = loadColumnComments(databaseId, tableName);
-                List<Map<String, Object>> sampleRows = needSample
-                        ? previewRows(databaseId, tableName, sampleLimit) : null;
+                List<Map<String, Object>> sampleRows = null;
+                if (sampleLimit > 0) {
+                    sampleRows = previewRows(databaseId, tableName, sampleLimit);
+                    if (sampleRows == null) {
+                        failedSamples++;
+                    }
+                }
                 for (DatabaseColumnRespDTO column : columns) {
                     columnCount++;
                     String columnName = column.getColumnName();
@@ -222,10 +225,11 @@ public class SafetyScanExecutor {
                 }
             }
             // 部分表读取失败也保留已取得的结果，扫描记录明确标记为不完整。
-            boolean complete = failedReads == 0;
+            boolean complete = failedReads == 0 && failedSamples == 0;
             runMapper.updateById(SafetyScanRunDO.builder()
                     .id(runId).runStatus(complete ? SafetyScanRunDO.RUN_STATUS_SUCCESS : SafetyScanRunDO.RUN_STATUS_FAILED)
-                    .errorInfo(complete ? null : StrUtil.format("共 {} 张表，{} 张表字段读取失败", tableCount, failedReads))
+                    .errorInfo(complete ? null : StrUtil.format("共 {} 张表，{} 张表字段读取失败，{} 张表数据采样失败",
+                            tableCount, failedReads, failedSamples))
                     .tableCount(tableCount).columnCount(columnCount).hitCount(hitCount)
                     .endTime(LocalDateTime.now())
                     .build());
@@ -269,7 +273,8 @@ public class SafetyScanExecutor {
                 }
                 int total = 0;
                 int hits = 0;
-                for (Map<String, Object> row : sampleRows) {
+                int limit = Math.min(sampleRows.size(), sampleLimit(rule));
+                for (Map<String, Object> row : sampleRows.subList(0, limit)) {
                     Object value = row.get(columnName);
                     if (value == null || StrUtil.isBlank(String.valueOf(value))) {
                         continue;
@@ -296,6 +301,10 @@ public class SafetyScanExecutor {
             }
         }
         return null;
+    }
+
+    private static int sampleLimit(SafetyIdentifyRuleDO rule) {
+        return Math.clamp(rule.getSampleRows() == null ? 50 : rule.getSampleRows(), 1, MAX_SAMPLE_ROWS);
     }
 
     /**
@@ -382,7 +391,7 @@ public class SafetyScanExecutor {
             }
             return resp == null ? null : resp.getRows();
         } catch (Exception ex) {
-            log.warn("[previewRows][表({}) 采样失败：{}]", tableName, ex.getMessage());
+            log.warn("[previewRows][表({}) 采样失败]", tableName, LogSanitizer.sanitizedException(ex));
             return null;
         }
     }

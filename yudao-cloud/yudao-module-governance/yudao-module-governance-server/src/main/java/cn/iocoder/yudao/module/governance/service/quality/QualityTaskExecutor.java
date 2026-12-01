@@ -45,6 +45,7 @@ import java.util.function.BooleanSupplier;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_CHECK_OBJECT_NOT_EXISTS;
+import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_ISSUE_ACCESS_FORBIDDEN;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_RUN_FORBIDDEN;
 
 import cn.iocoder.yudao.module.governance.service.master.MasterDatabaseResolver;
@@ -1150,7 +1151,7 @@ public class QualityTaskExecutor {
                         .regionCode(groupKey)
                         .issueCount(groupFail)
                         .locationSql(orgIssueLocationSql(generator, context, orgField, groupKey,
-                                read.evidence().getGroupEncoding()))
+                                read.evidence().getGroupEncoding(), ISSUE_DETAIL_LIMIT))
                         .issueStatus(QualityIssueDataDO.STATUS_UNPROCESSED)
                         .checkTime(checkTime)
                         .build());
@@ -1176,25 +1177,74 @@ public class QualityTaskExecutor {
         }
     }
 
+    /** 规则集回源仅允许按同一数据源版本与冻结生成器重新构造的只读问题查询。 */
+    String ruleSetIssueSql(GateDefinition definition, QualityAuditLogDO audit,
+            QualityCheckObjectDO object, QualityIssueDataDO issue) {
+        if (audit.getRuleId() == null || !Objects.equals(audit.getRuleId(), issue.getRuleId())
+                || definition.getRules() == null || definition.getEtlBatchScope() != null) {
+            throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
+        }
+        var rules = definition.getRules().stream()
+                .filter(rule -> Objects.equals(rule.getId(), audit.getRuleId())).toList();
+        var evidence = JsonUtils.parseObject(audit.getReadEvidence(), QualityReadEvidence.class);
+        if (rules.size() != 1 || evidence == null || !"FULL_PREDICATE".equals(evidence.getCoverage())
+                || !Objects.equals(object.getDatasourceConnId(), evidence.getDatabaseId())) {
+            throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
+        }
+        var rule = rules.getFirst();
+        var generator = auditSqlRegistry.getGenerator(rule.getStrategyKey());
+        if (generator == null || generator.getExecutionMode() != AuditSqlGenerator.ExecutionMode.ROW) {
+            throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
+        }
+        var conn = databaseResolver.resolve(object.getDatasourceConnId(), QUALITY_CHECK_OBJECT_NOT_EXISTS);
+        if (StrUtil.isBlank(evidence.getConfigurationRevision())
+                || !Objects.equals(evidence.getConfigurationRevision(), conn.getConfigurationRevision())
+                || !Objects.equals(evidence.getProductType(), conn.getProductType().name())
+                || !Objects.equals(evidence.getDatabaseSchema(), conn.getSchema())) {
+            throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
+        }
+        var context = buildContext(conn, object, rule);
+        context.setWhereClause(AuditWhereVariables.render(context.getWhereClause(), audit.getBizDate()));
+        String sql;
+        if (QualityIssueDataDO.SCOPE_ORG.equals(issue.getStatScope())) {
+            var scope = evidence.getOrgScope();
+            if (scope == null || definition.getTask() == null || StrUtil.isBlank(definition.getTask().getOrgField())
+                    || !Objects.equals(scope.getField(), definition.getTask().getOrgField().trim())
+                    || StrUtil.isBlank(issue.getRegionCode())) {
+                throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
+            }
+            sql = orgIssueLocationSql(generator, context, scope.getField(), issue.getRegionCode(),
+                    scope.getGroupEncoding(), ISSUE_DETAIL_LIMIT);
+        } else if (QualityIssueDataDO.SCOPE_ALL.equals(issue.getStatScope())) {
+            sql = generator.buildErrorDataSql(context, ISSUE_DETAIL_LIMIT);
+        } else {
+            throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
+        }
+        if (!Objects.equals(sql, issue.getLocationSql())) {
+            throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
+        }
+        return sql;
+    }
+
     /** 集合边界先在原受检范围判定，再从问题集合筛选机构，避免重新估计机构内的四分位距。 */
-    private String orgIssueLocationSql(AuditSqlGenerator generator, AuditRuleContext context,
-            String field, String value, String encoding) {
+    static String orgIssueLocationSql(AuditSqlGenerator generator, AuditRuleContext context,
+            String field, String value, String encoding, int limit) {
         if ("NUMERIC_OUTLIER_VALIDATION".equals(generator.getStrategyKey())
                 && "IQR".equals(context.getConfig().get("method"))) {
             String predicate = orgFilter(context, field, value, encoding);
             String errors = generator.buildErrorDataSql(context, Integer.MAX_VALUE);
             return context.database().limitGeneratedSelect("SELECT * FROM (" + errors
-                    + ") qdata_org_errors WHERE " + predicate, ISSUE_DETAIL_LIMIT);
+                    + ") qdata_org_errors WHERE " + predicate, limit);
         }
-        return generator.buildErrorDataSql(cloneWithOrgFilter(context, field, value, encoding), ISSUE_DETAIL_LIMIT);
+        return generator.buildErrorDataSql(cloneWithOrgFilter(context, field, value, encoding), limit);
     }
 
     /**
      * 构造质量检查使用的组织范围筛选条件。
      */
-    private String orgFilter(AuditRuleContext context, String field, String value, String encoding) {
+    private static String orgFilter(AuditRuleContext context, String field, String value, String encoding) {
         return AuditKeySnapshot.supportsTextGroupEncoding(context.getProductType().name(), encoding)
-                ? dbSwitchRuntime.products().metadata(context.getProductType())
+                ? context.products().metadata(context.getProductType())
                 .textKeyProjection(null, field, AuditKeySnapshot.MAX_KEY_BYTES).equalitySql(value)
                 : cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectGuard.quotePhysicalIdentifier(
                 context.getProductType(), field)
@@ -1202,7 +1252,7 @@ public class QualityTaskExecutor {
     }
 
     /** 复制上下文；已验证产品的文本机构使用与凭证一致的精确 UTF-8 过滤。 */
-    private AuditRuleContext cloneWithOrgFilter(AuditRuleContext source, String orgField, String orgValue,
+    private static AuditRuleContext cloneWithOrgFilter(AuditRuleContext source, String orgField, String orgValue,
             String groupEncoding) {
         AuditRuleContext copy = new AuditRuleContext(source.products());
         copy.setProductType(source.getProductType());

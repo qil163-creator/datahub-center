@@ -1,6 +1,9 @@
 package cn.iocoder.yudao.module.dataforge.job.fill;
 
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillEventOutboxDO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillSubmissionDO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillTaskDO;
@@ -13,8 +16,6 @@ import cn.iocoder.yudao.module.dataforge.enums.fill.FillApprovalStatusEnum;
 import cn.iocoder.yudao.module.dataforge.enums.fill.FillEventTypeEnum;
 import cn.iocoder.yudao.module.dataforge.enums.fill.FillOutboxStatusEnum;
 import cn.iocoder.yudao.module.dataforge.enums.fill.FillWorkItemStatusEnum;
-import cn.iocoder.yudao.framework.common.exception.ServiceException;
-import cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants;
 import cn.iocoder.yudao.module.dataforge.service.fill.FillBpmAdapter;
 import cn.iocoder.yudao.module.dataforge.service.fill.FillTaskService;
 import com.xxl.job.core.context.XxlJobHelper;
@@ -22,9 +23,11 @@ import com.xxl.job.core.handler.annotation.XxlJob;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 在线填报-可靠事件投递 Job
@@ -114,7 +117,7 @@ public class FillOutboxRelayJob {
      */
     private void dispatch(FillEventOutboxDO event) {
         if (FillEventTypeEnum.FILL_BPM_START_REQUESTED.getType().equals(event.getEventType())) {
-            startBpmProcess(event.getBizId());
+            startBpmProcess(event);
             return;
         }
         // 其他事件类型（通知等）当前无需外部投递，直接视为成功
@@ -125,7 +128,8 @@ public class FillOutboxRelayJob {
      * 启动 BPM 审批：submission.processInstanceId 已存在则视为重放，只做状态对齐；
      * 为空时先按 businessKey 查询既有实例（"已创建但响应丢失"时复用，不创建第二个流程）
      */
-    private void startBpmProcess(Long submissionId) {
+    private void startBpmProcess(FillEventOutboxDO event) {
+        Long submissionId = event.getBizId();
         FillSubmissionDO submission = submissionMapper.selectById(submissionId);
         if (submission == null) {
             log.warn("[startBpmProcess][提交({}) 不存在，跳过]", submissionId);
@@ -137,7 +141,10 @@ public class FillOutboxRelayJob {
             String processInstanceId = bpmAdapter.findProcessInstanceIdByBusinessKey(
                     task.getProcessDefinitionKey(), submission.getId());
             if (StrUtil.isBlank(processInstanceId)) {
-                processInstanceId = startWithFrozenDefinition(submission, workItem, task);
+                var payload = JsonUtils.parseMap(event.getPayload());
+                Map<String, List<Long>> selected = payload == null ? null : JsonUtils.convertObject(
+                        payload.get("startUserSelectAssignees"), new TypeReference<Map<String, List<Long>>>() {});
+                processInstanceId = startWithFrozenDefinition(submission, workItem, task, selected);
             } else {
                 log.info("[startBpmProcess][提交({}) 已存在流程实例({})，复用不重建]", submissionId, processInstanceId);
             }
@@ -160,18 +167,23 @@ public class FillOutboxRelayJob {
      * 按任务冻结的流程版本启动审批：尚未冻结时先冻结当前生效版本；冻结版本已被新部署挂起时
      * 不回退到当前版本，保留失败事件并提示管理员在任务上切换版本（切换后事件立即重新投递）。
      */
-    private String startWithFrozenDefinition(FillSubmissionDO submission, FillWorkItemDO workItem, FillTaskDO task) {
+    private String startWithFrozenDefinition(FillSubmissionDO submission, FillWorkItemDO workItem, FillTaskDO task,
+            Map<String, List<Long>> selected) {
         if (StrUtil.isNotBlank(task.getProcessDefinitionKey()) && StrUtil.isBlank(task.getProcessDefinitionId())) {
             task.setProcessDefinitionId(fillTaskService.freezeProcessDefinition(
                     task.getId(), task.getProcessDefinitionKey()));
         }
         try {
-            return bpmAdapter.startProcess(submission, workItem, task);
+            return bpmAdapter.startProcess(submission, workItem, task, selected);
         } catch (ServiceException ex) {
             if (ErrorCodeConstants.PROCESS_DEFINITION_IS_SUSPENDED.getCode().equals(ex.getCode())
                     || ErrorCodeConstants.PROCESS_DEFINITION_NOT_EXISTS.getCode().equals(ex.getCode())) {
-                throw new IllegalStateException("任务冻结的审批流程版本(" + task.getProcessDefinitionId()
+                throw new IllegalStateException(FillBpmAdapter.START_REJECTED_PREFIX + "任务冻结的审批流程版本(" + task.getProcessDefinitionId()
                         + ")已停用或不存在，请管理员在采集任务上执行“切换到当前流程版本”", ex);
+            }
+            if (ErrorCodeConstants.PROCESS_INSTANCE_START_USER_SELECT_ASSIGNEES_NOT_CONFIG.getCode().equals(ex.getCode())
+                    || ErrorCodeConstants.PROCESS_INSTANCE_START_USER_SELECT_ASSIGNEES_NOT_EXISTS.getCode().equals(ex.getCode())) {
+                throw new IllegalStateException(FillBpmAdapter.START_REJECTED_PREFIX + ex.getMessage(), ex);
             }
             throw ex;
         }

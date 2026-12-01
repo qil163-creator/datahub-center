@@ -1,9 +1,11 @@
 package cn.iocoder.yudao.module.dataforge.service.fill;
 
 import cn.iocoder.yudao.module.bpm.api.event.BpmProcessInstanceStatusEvent;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceResultRespDTO;
 import cn.iocoder.yudao.module.bpm.enums.task.BpmProcessInstanceStatusEnum;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillEventInboxDO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillSubmissionDO;
+import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.FillTaskDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillAssigneeMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillEventInboxMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.FillSubmissionMapper;
@@ -23,6 +25,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -32,6 +36,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -49,12 +54,14 @@ class FillBpmEventRetryTest {
     private final FillCollabService collabService = mock(FillCollabService.class);
     private final FillCorrectionService correctionService = mock(FillCorrectionService.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+    private final FillBpmAdapter bpmAdapter = mock(FillBpmAdapter.class);
 
     private FillBpmEventServiceImpl service;
 
     @BeforeEach
     void setUp() {
         service = new FillBpmEventServiceImpl();
+        ReflectionTestUtils.setField(service, "bpmAdapter", bpmAdapter);
         ReflectionTestUtils.setField(service, "inboxMapper", inboxMapper);
         ReflectionTestUtils.setField(service, "submissionMapper", submissionMapper);
         ReflectionTestUtils.setField(service, "workItemMapper", workItemMapper);
@@ -87,7 +94,8 @@ class FillBpmEventRetryTest {
     private void existingInbox(boolean retryable) {
         doThrow(new DuplicateKeyException("uk_event_id")).when(inboxMapper).insert(any(FillEventInboxDO.class));
         when(inboxMapper.selectByEventId("pi-1:" + BpmProcessInstanceStatusEnum.APPROVE.getStatus()))
-                .thenReturn(FillEventInboxDO.builder().id(5L).build());
+                .thenReturn(FillEventInboxDO.builder().id(5L).status(retryable
+                        ? FillInboxStatusEnum.FAILED.getStatus() : FillInboxStatusEnum.PROCESSED.getStatus()).build());
         when(inboxMapper.reacquireForRetry(eq(5L), any())).thenReturn(retryable ? 1 : 0);
     }
 
@@ -107,7 +115,7 @@ class FillBpmEventRetryTest {
     void alreadyHandledEventIsIgnored() {
         existingInbox(false);
 
-        service.handleStatusEvent(event(BpmProcessInstanceStatusEnum.APPROVE));
+        assertTrue(service.handleStatusEvent(event(BpmProcessInstanceStatusEnum.APPROVE)));
 
         verify(submissionMapper, never()).selectByProcessInstanceId(any());
         verify(inboxMapper, never()).updateById(any(FillEventInboxDO.class));
@@ -118,7 +126,7 @@ class FillBpmEventRetryTest {
         existingInbox(true);
         submission(FillApprovalStatusEnum.APPROVING);
 
-        service.handleStatusEvent(event(BpmProcessInstanceStatusEnum.APPROVE));
+        assertTrue(service.handleStatusEvent(event(BpmProcessInstanceStatusEnum.APPROVE)));
 
         verify(mergeService).createBatchForSubmission(101L);
         verify(workItemMapper).compareAndSetStatus(11L, FillWorkItemStatusEnum.APPROVING.getStatus(),
@@ -133,7 +141,7 @@ class FillBpmEventRetryTest {
         submission(FillApprovalStatusEnum.APPROVING);
         when(mergeService.createBatchForSubmission(101L)).thenThrow(new IllegalStateException("目标配置缺失"));
 
-        service.handleStatusEvent(event(BpmProcessInstanceStatusEnum.APPROVE));
+        assertFalse(service.handleStatusEvent(event(BpmProcessInstanceStatusEnum.APPROVE)));
 
         // 业务处理所在事务回滚，已做的“提交标记通过”不会单独留下
         verify(transactionManager).rollback(any());
@@ -165,6 +173,54 @@ class FillBpmEventRetryTest {
         verify(correctionService).reopenBySubmissionId(101L);
         verify(workItemMapper, atLeastOnce()).compareAndSetStatus(11L,
                 FillWorkItemStatusEnum.APPROVING.getStatus(), FillWorkItemStatusEnum.REWORKING.getStatus());
+    }
+
+    @Test
+    void callbackRequiresAnApprovingSubmissionBoundToTheNotifiedInstance() {
+        var submission = FillSubmissionDO.builder().id(101L).taskId(9L).processInstanceId("pi-1")
+                .approvalStatus(FillApprovalStatusEnum.APPROVING.getStatus()).build();
+        when(submissionMapper.selectById(101L)).thenReturn(submission);
+        assertFalse(service.syncStatus(101L, "pi-2"));
+        submission.setApprovalStatus(FillApprovalStatusEnum.APPROVED.getStatus());
+        assertFalse(service.syncStatus(101L, "pi-1"));
+        verifyNoInteractions(bpmAdapter, inboxMapper, mergeService);
+    }
+
+    @Test
+    void onlyTheMatchingCompletedReceiptDrivesInboxAndUsesTheAuthoritativeReason() {
+        var submission = FillSubmissionDO.builder().id(101L).taskId(9L).workItemId(11L).processInstanceId("pi-1")
+                .approvalStatus(FillApprovalStatusEnum.APPROVING.getStatus()).build();
+        when(submissionMapper.selectById(101L)).thenReturn(submission);
+        when(submissionMapper.selectByProcessInstanceId("pi-1")).thenReturn(submission);
+        when(taskMapper.selectById(9L)).thenReturn(FillTaskDO.builder().id(9L).processDefinitionKey("fill").build());
+        assertFalse(service.syncStatus(101L, "pi-1"));
+        var receipt = new BpmProcessInstanceResultRespDTO();
+        receipt.setStatus(BpmProcessInstanceStatusEnum.APPROVE.getStatus());
+        receipt.setProcessDefinitionKey("fill");
+        receipt.setBusinessKey("101");
+        receipt.setId("unrelated");
+        when(bpmAdapter.getCompletedResult("fill", "pi-1")).thenReturn(receipt);
+        assertFalse(service.syncStatus(101L, "pi-1"));
+        receipt.setId("pi-1");
+        receipt.setBusinessKey("102");
+        assertFalse(service.syncStatus(101L, "pi-1"));
+        receipt.setBusinessKey("101");
+        receipt.setProcessDefinitionKey("another-definition");
+        assertFalse(service.syncStatus(101L, "pi-1"));
+        receipt.setProcessDefinitionKey("fill");
+        receipt.setStatus(BpmProcessInstanceStatusEnum.RUNNING.getStatus());
+        assertFalse(service.syncStatus(101L, "pi-1"));
+        verifyNoInteractions(inboxMapper, mergeService);
+
+        newInbox();
+        receipt.setStatus(BpmProcessInstanceStatusEnum.APPROVE.getStatus());
+        receipt.setReason("审批人已复核");
+        assertTrue(service.syncStatus(101L, "pi-1"));
+        var updated = ArgumentCaptor.forClass(FillSubmissionDO.class);
+        verify(submissionMapper).updateById(updated.capture());
+        assertEquals("审批人已复核", updated.getValue().getApprovalReason());
+        assertEquals(FillInboxStatusEnum.PROCESSED.getStatus(), inboxResultStatus());
+        verify(mergeService).createBatchForSubmission(101L);
     }
 
 }

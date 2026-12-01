@@ -181,14 +181,16 @@ public class SafetyPermissionServiceImpl implements SafetyPermissionService {
         if (list == null) {
             throw rejected("数据源清单不可用");
         }
-        return list.stream().map(item -> {
-            SafetyPermissionDatabaseRespVO vo = new SafetyPermissionDatabaseRespVO();
-            vo.setId(item.getId());
-            vo.setName(item.getName());
-            vo.setUsageType(item.getUsageType());
-            vo.setProductType(item.getProductType());
-            return vo;
-        }).toList();
+        return list.stream()
+                .filter(item -> SafetyPermissionBindingResolver.exactProduct(item.getProductType()) != null)
+                .map(item -> {
+                    SafetyPermissionDatabaseRespVO vo = new SafetyPermissionDatabaseRespVO();
+                    vo.setId(item.getId());
+                    vo.setName(item.getName());
+                    vo.setUsageType(item.getUsageType());
+                    vo.setProductType(item.getProductType());
+                    return vo;
+                }).toList();
     }
 
     /**

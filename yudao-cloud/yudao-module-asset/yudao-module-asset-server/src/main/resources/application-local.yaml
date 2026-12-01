@@ -3,6 +3,7 @@
 spring:
   config:
     import:
+      - optional:file:${user.home}/.local/share/datahub/sensitive-policy-tls/asset-sensitive-policy.properties
       - optional:file:${user.home}/.local/share/datahub/asset-term-tls/asset.properties
       - optional:file:${user.home}/.local/share/datahub/asset-file-delivery-tls/asset-delivery.properties
   cloud:

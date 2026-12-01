@@ -22,6 +22,13 @@ import java.util.List;
 @Mapper
 public interface FillPlanMapper extends BaseMapperX<FillPlanDO> {
 
+    /** 锁定计划，串行生成期次任务及其工作项。 */
+    default FillPlanDO selectByIdForUpdate(Long id) {
+        return selectOne(new LambdaQueryWrapperX<FillPlanDO>()
+                .eq(FillPlanDO::getId, id)
+                .last("FOR UPDATE"));
+    }
+
     /**
      * 按查询条件分页读取填报计划。
      *

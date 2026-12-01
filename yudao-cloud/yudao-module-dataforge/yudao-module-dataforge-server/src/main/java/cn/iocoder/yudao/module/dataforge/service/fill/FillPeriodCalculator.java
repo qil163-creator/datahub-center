@@ -12,6 +12,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.IsoFields;
 import java.time.temporal.TemporalAdjusters;
 
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FILL_PLAN_ONCE_WINDOW_INVALID;
+
 /**
  * 在线填报-周期计算器
  *
@@ -135,8 +138,11 @@ public final class FillPeriodCalculator {
                 LocalDateTime openTime = StrUtil.isBlank(config.getOnceOpenTime())
                         ? generateTime : LocalDateTime.parse(config.getOnceOpenTime());
                 LocalDateTime onceDeadline = StrUtil.isBlank(config.getOnceDeadlineTime())
-                        ? generateTime.toLocalDate().plusDays(7).atTime(DEFAULT_DEADLINE_TIME)
+                        ? openTime.toLocalDate().plusDays(7).atTime(DEFAULT_DEADLINE_TIME)
                         : LocalDateTime.parse(config.getOnceDeadlineTime());
+                if (!onceDeadline.isAfter(openTime)) {
+                    throw exception(FILL_PLAN_ONCE_WINDOW_INVALID);
+                }
                 yield new PeriodInfo("ONCE-" + planId, openTime, onceDeadline, openTime, onceDeadline);
             }
             case DAILY -> {

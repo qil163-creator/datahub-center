@@ -378,17 +378,19 @@ public class QualityRepairOrderServiceImpl implements QualityRepairOrderService 
      */
     @Override
     public void verifyRepairOrder(Long id, String verifyStatus) {
-        QualityRepairOrderDO exist = validateExists(id);
+        validateExists(id);
         if (!QualityRepairOrderDO.VERIFY_PASSED.equals(verifyStatus)
                 && !QualityRepairOrderDO.VERIFY_FAILED.equals(verifyStatus)) {
             throw exception(QUALITY_REPAIR_SQL_INVALID, "验证结果只允许 PASSED 或 FAILED");
         }
-        if (QualityRepairOrderDO.VERIFY_PASSED.equals(verifyStatus)
-                && !QualityRepairOrderDO.EXEC_SUCCESS.equals(exist.getExecStatus())) {
+        int changed = repairOrderMapper.update(null,
+                com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate(QualityRepairOrderDO.class)
+                        .eq(QualityRepairOrderDO::getId, id)
+                        .eq(QualityRepairOrderDO::getExecStatus, QualityRepairOrderDO.EXEC_SUCCESS)
+                        .set(QualityRepairOrderDO::getVerifyStatus, verifyStatus));
+        if (changed != 1) {
             throw exception(QUALITY_REPAIR_STATUS_INVALID);
         }
-        repairOrderMapper.updateById(QualityRepairOrderDO.builder()
-                .id(id).verifyStatus(verifyStatus).build());
     }
 
     // ==================== 修复 SQL 生成 ====================

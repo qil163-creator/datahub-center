@@ -35,6 +35,12 @@ public class QualityIssueRowService {
     private QualityTaskInstanceMapper instances;
 
     @Resource
+    private QualityIssueDataService issueDetails;
+
+    @Resource
+    private QualityTaskExecutor executor;
+
+    @Resource
     private QualityIssueRowStateMapper states;
 
     @Resource
@@ -47,7 +53,7 @@ public class QualityIssueRowService {
      * 按筛选条件分页查询质量问题数据行。
      */
     public QualityIssueRowPageRespVO page(QualityIssueRowQueryReqVO request) {
-        var observation = observe(request.getAuditLogId());
+        var observation = observe(request.getAuditLogId(), request.getIssueId());
         var response = new QualityIssueRowPageRespVO();
         response.setIssueId(observation.issueId());
         response.setColumns(observation.columns());
@@ -79,7 +85,7 @@ public class QualityIssueRowService {
             throw exception(QUALITY_ISSUE_ACTION_INVALID);
         }
         // 先回源核验授权及可见行；持有平台事务时不调用 Feign。
-        var observation = observe(request.getAuditLogId());
+        var observation = observe(request.getAuditLogId(), request.getIssueId());
         var visible = observation.rows().stream().filter(row -> Boolean.TRUE.equals(row.getProcessable()))
                 .collect(Collectors.toMap(QualityIssueRowPageRespVO.Row::getRowKey, Function.identity()));
         Set<String> distinct = new HashSet<>();
@@ -110,7 +116,7 @@ public class QualityIssueRowService {
     /**
      * 采集质量问题数据行当前数据或提交范围的观察证据。
      */
-    private Observation observe(Long auditLogId) {
+    private Observation observe(Long auditLogId, Long issueId) {
         Long actor = SecurityFrameworkUtils.getLoginUserId();
         if (actor == null || actor <= 0) {
             throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
@@ -123,8 +129,12 @@ public class QualityIssueRowService {
                 : Arrays.stream(audit.getCheckField().split(",")).map(String::trim).filter(s -> !s.isBlank()).toList();
         var matches = issues.selectList(new LambdaQueryWrapperX<QualityIssueDataDO>()
                 .eq(QualityIssueDataDO::getAuditLogId, auditLogId)
-                .eq(QualityIssueDataDO::getStatScope, QualityIssueDataDO.SCOPE_ALL));
+                .eqIfPresent(QualityIssueDataDO::getId, issueId)
+                .eq(issueId == null, QualityIssueDataDO::getStatScope, QualityIssueDataDO.SCOPE_ALL));
         if (matches.isEmpty()) {
+            if (issueId != null) {
+                throw exception(QUALITY_ISSUE_NOT_EXISTS);
+            }
             return new Observation(actor, null, fields, List.of(), false);
         }
         if (matches.size() != 1) {
@@ -153,8 +163,13 @@ public class QualityIssueRowService {
         if (objects.size() != 1 || objects.getFirst().getDatasourceConnId() == null) {
             throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
         }
+        if (audit.getEvaluationId() == null) {
+            return readRuleSetIssue(definition, audit, objects.getFirst(), issue, actor);
+        }
         // 从冻结规则重新生成 SQL，不执行历史定位 SQL；问题处置仍按当前用户与冻结定义隔离。
-        var result = evaluationService.readFrozenRows(definition, audit, actor, READ_LIMIT);
+        var result = QualityIssueDataDO.SCOPE_ORG.equals(issue.getStatScope())
+                ? evaluationService.readFrozenRows(definition, audit, actor, READ_LIMIT, issue)
+                : evaluationService.readFrozenRows(definition, audit, actor, READ_LIMIT);
         if (result == null || result.rows() == null) {
             throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
         }
@@ -197,6 +212,28 @@ public class QualityIssueRowService {
         }
         // 只展示当前用户真实拿到的列，防止通过历史字段泄漏被禁止的列名。
         return new Observation(actor, issue.getId(), List.copyOf(columns), rows, truncated);
+    }
+
+    /** 规则集缺少可核验的行处置身份，只展示当前用户通过受管接口取得的列和值。 */
+    private Observation readRuleSetIssue(QualityTaskExecutor.GateDefinition definition, QualityAuditLogDO audit,
+            QualityCheckObjectDO object, QualityIssueDataDO issue, Long actor) {
+        String query = executor.ruleSetIssueSql(definition, audit, object, issue);
+        var sourceRows = issueDetails.readIssueDetail(query, object.getDatasourceConnId(), READ_LIMIT);
+        List<QualityIssueRowPageRespVO.Row> display = new ArrayList<>();
+        Set<String> columns = new LinkedHashSet<>();
+        for (var source : sourceRows) {
+            var row = new QualityIssueRowPageRespVO.Row();
+            Map<String, String> values = new LinkedHashMap<>();
+            source.forEach((name, value) -> values.put(name, Objects.toString(value, null)));
+            columns.addAll(values.keySet());
+            row.setValues(values);
+            row.setRowKey(Integer.toString(display.size()));
+            row.setState("UNPROCESSED");
+            row.setRevision(0);
+            row.setProcessable(false);
+            display.add(row);
+        }
+        return new Observation(actor, issue.getId(), List.copyOf(columns), display, display.size() == READ_LIMIT);
     }
 
     private record Observation(Long actor, Long issueId, List<String> columns,

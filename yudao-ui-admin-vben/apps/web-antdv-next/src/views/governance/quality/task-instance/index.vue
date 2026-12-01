@@ -80,6 +80,10 @@ const canQueryAuditLog = computed(() =>
 const ruleResults = ref<QualityAuditLogApi.AuditLog[]>([]);
 const trendFor = ref<QualityAuditLogApi.AuditLog>();
 const trendPoints = ref<QualityAuditLogApi.MetricTrendPoint[]>([]);
+const rulePageSize = 100;
+const rulePage = ref(1);
+const ruleTotal = ref(0);
+const rulesLoading = ref(false);
 let trendSeq = 0;
 
 /** 表行数波动检测的历史行数与预期区间 */
@@ -110,6 +114,9 @@ function closeDetail() {
   detailVisible.value = false;
   detail.value = undefined;
   ruleResults.value = [];
+  rulePage.value = 1;
+  ruleTotal.value = 0;
+  rulesLoading.value = false;
   trendFor.value = undefined;
   trendPoints.value = [];
   ++trendSeq;
@@ -119,6 +126,7 @@ function closeDetail() {
 async function loadRuleResults(
   instanceId: QualityTaskInstanceApi.Instance['id'],
   seq: number,
+  pageNo = 1,
 ) {
   if (
     !canQueryAuditLog.value ||
@@ -126,21 +134,31 @@ async function loadRuleResults(
     instanceId === null
   )
     return;
+  rulesLoading.value = true;
   try {
     const page = await getAuditLogPage({
       instanceId,
-      pageNo: 1,
-      pageSize: 100,
+      pageNo,
+      pageSize: rulePageSize,
     });
-    if (seq === detailSeq) ruleResults.value = page.list ?? [];
+    if (seq !== detailSeq) return;
+    ruleResults.value = page.list ?? [];
+    rulePage.value = pageNo;
+    ruleTotal.value = page.total;
+    trendFor.value = undefined;
+    trendPoints.value = [];
+    ++trendSeq;
   } catch {
-    // 请求层已统一提示错误，规则结果区块保持为空
+    // 请求层已统一提示错误，保留上次成功加载的结果。
+  } finally {
+    if (seq === detailSeq) rulesLoading.value = false;
   }
 }
 
 async function openDetail(row: Pick<QualityTaskInstanceApi.Instance, 'id'>) {
   if (row.id === undefined || row.id === null) return;
-  const seq = ++detailSeq;
+  closeDetail();
+  const seq = detailSeq;
   try {
     const result = await getTaskInstance(row.id);
     if (seq !== detailSeq) return;
@@ -502,6 +520,26 @@ watch(
             </tr>
           </tbody>
         </table>
+        <div
+          v-if="ruleTotal > rulePageSize"
+          class="my-2 flex items-center justify-end gap-2"
+        >
+          <Button
+            size="small"
+            :disabled="rulesLoading || rulePage <= 1"
+            @click="loadRuleResults(detail?.id, detailSeq, rulePage - 1)"
+          >
+            上一页
+          </Button>
+          <span>第 {{ rulePage }} / {{ Math.ceil(ruleTotal / rulePageSize) }} 页</span>
+          <Button
+            size="small"
+            :disabled="rulesLoading || rulePage * rulePageSize >= ruleTotal"
+            @click="loadRuleResults(detail?.id, detailSeq, rulePage + 1)"
+          >
+            下一页
+          </Button>
+        </div>
         <template v-if="trendFor">
           <h4 class="mb-2 mt-4 font-medium">
             {{ displayOrDash(trendFor.ruleName) }} · 行数趋势

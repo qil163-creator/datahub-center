@@ -1,37 +1,31 @@
 package cn.iocoder.yudao.module.bpm.api.event;
 
-import cn.iocoder.yudao.module.bpm.framework.flowable.core.util.BpmHttpRequestUtils;
+import cn.iocoder.yudao.module.dataforge.api.fill.FillBpmStatusApi;
 import jakarta.annotation.Resource;
-import org.springframework.web.client.RestTemplate;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.event.TransactionalEventListener;
 
-/**
- * 数据研发-在线填报审批结果的监听器实现类
- *
- * 微服务场景下跨进程投递：HTTP 推送状态事件到 dataforge-server 的回调接口，
- * dataforge 侧以 {processInstanceId}:{status} 为去重键做 Inbox 幂等消费。
- *
- * 约定：在线填报的审批流程定义 Key 固定为 {@link #PROCESS_KEY}；
- * 流程建模时审批节点必须使用默认拒绝策略（流程终止），禁止配置"拒绝退回"节点
- *
- * @author Li
- */
-public class DataforgeFillStatusListener extends BpmProcessInstanceStatusEventListener {
+/** 流程提交后通知填报服务从 BPM 历史记录核对最终结果。 */
+@Slf4j
+public class DataforgeFillStatusListener {
 
     public static final String PROCESS_KEY = "dataforge_fill_approval";
 
     @Resource
-    private RestTemplate loadBalancedRestTemplate;
+    private FillBpmStatusApi statusApi;
 
-    @Override
-    public String getProcessDefinitionKey() {
-        return PROCESS_KEY;
-    }
-
-    @Override
+    @TransactionalEventListener(fallbackExecution = true)
     public void onEvent(BpmProcessInstanceStatusEvent event) {
-        BpmHttpRequestUtils.executeBpmHttpRequest(event,
-                "http://dataforge-server/rpc-api/dataforge/fill/bpm-status",
-                loadBalancedRestTemplate);
+        if (!PROCESS_KEY.equals(event.getProcessDefinitionKey())) {
+            return;
+        }
+        try {
+            Boolean synced = statusApi.syncStatus(Long.valueOf(event.getBusinessKey()), event.getId()).getCheckedData();
+            if (!Boolean.TRUE.equals(synced)) {
+                log.warn("填报审批终态尚未同步，等待对账，instanceId={}", event.getId());
+            }
+        } catch (RuntimeException failure) {
+            log.warn("填报审批结果通知失败，等待对账，instanceId={}, reason={}", event.getId(), failure.getMessage());
+        }
     }
-
 }

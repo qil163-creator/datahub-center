@@ -94,6 +94,11 @@ public class QualityTaskRespVO {
     @Schema(description = "规则编号列表")
     private List<Long> ruleIds;
 
+    @Schema(description = "详情中由显式引用或规则集提供的共享规则")
+    private List<LinkedRule> linkedRules;
+
+    public record LinkedRule(Long id, String ruleName, String qualityDim, Integer status) {}
+
     private List<QualityTaskObjectSaveReqVO> objects;
 
     private List<QualityTaskEvaluationSaveReqVO> evaluations;

@@ -69,7 +69,7 @@ export namespace DataforgeFillApi {
     serverVersion: number;
     clientOpId: string;
     clientSessionId?: string;
-    opType: 'ADD_ROW' | 'REMOVE_ROW' | 'SET_CELL' | string;
+    opType: string;
     rowId?: string;
     fieldCode?: string;
     newValue?: unknown;
@@ -115,6 +115,7 @@ export namespace DataforgeFillApi {
 
   /** 提交响应 */
   export interface SubmitResp {
+    serverVersion: number;
     success: boolean;
     submissionId?: number;
     attemptNo?: number;
@@ -139,6 +140,9 @@ export namespace DataforgeFillApi {
     approvalStatus: number;
     approvalEndTime?: string;
     approvalReason?: string;
+    startDeliveryStatus?: number;
+    startFailureReason?: string;
+    startNextRetryTime?: string;
     /** 零上报说明（submissionType=2 时填写） */
     emptyReason?: string;
   }
@@ -517,6 +521,8 @@ export function transferWorkItem(data: {
 export function submitWorkItem(
   workItemId: number | string,
   data: {
+    startUserSelectAssignees?: Record<string, (number | string)[]>;
+    clearDraftRows?: boolean;
     emptyReason?: string;
     expectedVersion: number;
     submissionType?: number;
@@ -543,6 +549,10 @@ export function getSubmissionPreview(id: number | string) {
 }
 
 /** 撤回审批中的提交（仅实际提交人） */
+export function retryApprovalStart(id: number | string) {
+  return requestClient.put('/dataforge/fill-submission/retry-start', undefined, { params: { id } });
+}
+
 export function withdrawSubmission(id: number, reason?: string) {
   return requestClient.put(
     `/dataforge/fill-submission/withdraw?id=${id}${reason ? `&reason=${encodeURIComponent(reason)}` : ''}`,

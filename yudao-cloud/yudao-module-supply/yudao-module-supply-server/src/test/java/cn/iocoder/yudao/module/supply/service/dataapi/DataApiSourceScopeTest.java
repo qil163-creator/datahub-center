@@ -1,13 +1,19 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
-import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.module.dataforge.api.database.PublishedQueryApi;
 import cn.iocoder.yudao.module.supply.api.app.dto.SupplyGrantSourceCommandDTO.Binding;
+import cn.iocoder.yudao.module.supply.api.app.dto.SupplyQuotaDTO;
 import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiExecuteRespVO;
+import cn.iocoder.yudao.module.supply.dal.dataobject.apilog.ApiLogDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.appapi.AppApiDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
+import cn.iocoder.yudao.module.supply.dal.mysql.apilog.ApiLogMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.appapi.AppApiMapper;
 import cn.iocoder.yudao.module.supply.framework.config.SupplyDataApiProperties;
+import cn.iocoder.yudao.module.supply.service.app.SupplyQuotaService;
 import cn.iocoder.yudao.module.supply.service.app.grant.EffectiveGrantSnapshot;
 import cn.iocoder.yudao.module.supply.service.app.grant.GrantSourceState;
 import cn.iocoder.yudao.module.supply.service.app.grant.SupplyGrantReadService;
@@ -15,11 +21,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -45,24 +51,8 @@ class DataApiSourceScopeTest {
     private SupplyGrantReadService grantReadService;
     private SupplyApiRedisStore redisStore;
     private AppApiMapper appApiMapper;
-    private SupplyDatabaseResolver databaseResolver;
-    private final List<String> executedSql = new ArrayList<>();
-    private Integer executedQuotaLimit;
-
-    /** 只替换真实取数这一步，其余执行链路保持生产实现。 */
-    private class RecordingExecutor extends DataApiExecutor {
-        @Override
-        DataApiExecuteRespVO queryDatabase(DataApiDO api, String sql, List<Object> binds,
-                                           Integer pageNo, Integer pageSize, ExecuteContext permissionCtx) {
-            executedSql.add(sql);
-            executedQuotaLimit = permissionCtx.quotaLimit();
-            DataApiExecuteRespVO result = new DataApiExecuteRespVO();
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", 1L);
-            result.setRows(List.of(row));
-            return result;
-        }
-    }
+    private final PublishedQueryApi publishedQueries = mock(PublishedQueryApi.class);
+    private final List<PublishedQueryApi.Query> queries = new ArrayList<>();
 
     private static EffectiveGrantSnapshot snapshot(List<String> approvedColumns, boolean fieldScoped) {
         return new EffectiveGrantSnapshot( APP_ID, API_ID, 7L, 9L,
@@ -85,10 +75,10 @@ class DataApiSourceScopeTest {
         ReflectionTestUtils.setField(executor,"quotaService",quota);
         when(grantReadService.snapshot(APP_ID,API_ID)).thenReturn(quotaSnapshot());
         var reserved=new cn.iocoder.yudao.module.supply.api.app.dto.SupplyQuotaDTO.Receipt("API:2:1","consume-0001","RESERVED","token",3,null,List.of());
-        when(quota.reserve(any())).thenAnswer(call -> { assertThat(executedSql).isEmpty(); return reserved; });
+        when(quota.reserve(any())).thenAnswer(call -> { assertThat(queries).isEmpty(); return reserved; });
         when(quota.settle(any())).thenReturn(new cn.iocoder.yudao.module.supply.api.app.dto.SupplyQuotaDTO.Receipt("API:2:1","consume-0001","COMMITTED",null,3,1,List.of()));
         var result=executeThroughGateway(Map.of("_consumeKey","consume-0001"));
-        assertThat(executedQuotaLimit).isEqualTo(3); assertThat(result.getConsumptionState()).isEqualTo("COMMITTED");
+        assertThat(queries.getFirst().limit()).isEqualTo(3); assertThat(result.getConsumptionState()).isEqualTo("COMMITTED");
         assertThat(result.getConsumptionRows()).isEqualTo(1);
         var ordered=org.mockito.Mockito.inOrder(quota,grantReadService);
         ordered.verify(grantReadService).snapshot(APP_ID,API_ID);
@@ -97,6 +87,29 @@ class DataApiSourceScopeTest {
         ordered.verify(quota).settle(new cn.iocoder.yudao.module.supply.api.app.dto.SupplyQuotaDTO.Settle("API:2:1","consume-0001","token",1,false));
         verify(redisStore,never()).getResult(any());
     }
+
+    @Test
+    void settlementFailureAfterQueryIsLoggedOnlyOnce() {
+        var quota = mock(SupplyQuotaService.class);
+        var logs = mock(ApiLogMapper.class);
+        ReflectionTestUtils.setField(executor, "quotaService", quota);
+        ReflectionTestUtils.setField(executor, "apiLogMapper", logs);
+        when(grantReadService.snapshot(APP_ID, API_ID)).thenReturn(quotaSnapshot());
+        when(quota.reserve(any())).thenReturn(new SupplyQuotaDTO.Receipt(
+                "API:2:1", "consume-0001", "RESERVED", "token", 3, null, List.of()));
+        when(quota.settle(new SupplyQuotaDTO.Settle("API:2:1", "consume-0001", "token", 1, false)))
+                .thenThrow(new IllegalStateException("结算失败"));
+
+        assertThatThrownBy(() -> executor.execute(tableApi(), Map.of("_consumeKey", "consume-0001"),
+                1, 20, "127.0.0.1", false, true, APP_ID)).isInstanceOf(ServiceException.class);
+        assertThat(queries).hasSize(1);
+        var logged = ArgumentCaptor.forClass(ApiLogDO.class);
+        verify(logs).insert(logged.capture());
+        assertThat(logged.getValue().getStatus()).isEqualTo(ApiLogDO.STATUS_FAILED);
+        assertThat(logged.getValue().getRejectStage()).isEqualTo("QUOTA");
+        assertThat(logged.getValue().getDataCount()).isZero();
+    }
+
     @Test void exhaustedQuotaNeverReachesDatabaseAndStatusReadDoesNotConsumeAgain() {
         var quota=mock(cn.iocoder.yudao.module.supply.service.app.SupplyQuotaService.class);
         ReflectionTestUtils.setField(executor,"quotaService",quota);
@@ -107,7 +120,7 @@ class DataApiSourceScopeTest {
                 new cn.iocoder.yudao.module.supply.api.app.dto.SupplyQuotaDTO.Receipt("API:2:1","consume-0001","COMMITTED",null,3,1,List.of()));
         var result=executeThroughGateway(Map.of("_consumeKey","consume-0001","_consumeMode","STATUS"));
         assertThat(result.getRows()).isEmpty(); assertThat(result.getConsumptionState()).isEqualTo("COMMITTED");
-        assertThat(executedSql).isEmpty(); verify(quota,never()).settle(any());
+        assertThat(queries).isEmpty(); verify(quota,never()).settle(any());
     }
     @Test void grantRevocationAfterReadCancelsReservationAndDiscardsRows() {
         var quota=mock(cn.iocoder.yudao.module.supply.service.app.SupplyQuotaService.class);
@@ -134,15 +147,14 @@ class DataApiSourceScopeTest {
 
     @BeforeEach
     void setUp() {
-        executor = new RecordingExecutor();
+        executor = new DataApiExecutor();
         grantReadService = mock(SupplyGrantReadService.class);
         redisStore = mock(SupplyApiRedisStore.class);
         appApiMapper = mock(AppApiMapper.class);
-        databaseResolver = mock(SupplyDatabaseResolver.class);
-        SupplyDatabaseResolver.ConnectionInfo connection = new SupplyDatabaseResolver.ConnectionInfo();
-        connection.setDatabaseId(3L);
-        connection.setProductType(ProductTypeEnum.POSTGRESQL);
-        when(databaseResolver.resolve(anyLong())).thenReturn(connection);
+        when(publishedQueries.query(any())).thenAnswer(call -> {
+            queries.add(call.getArgument(0));
+            return CommonResult.success(new PageResult<>(List.of(Map.of("id", 1L)), 1L));
+        });
         when(appApiMapper.selectByAppIdAndApiId(APP_ID, API_ID)).thenReturn(AppApiDO.builder()
                 .id(4L).appId(APP_ID).apiId(API_ID).protocolVersion(2).build());
         SupplyDataApiProperties properties = new SupplyDataApiProperties();
@@ -150,7 +162,7 @@ class DataApiSourceScopeTest {
         ReflectionTestUtils.setField(executor, "grantReadService", grantReadService);
         ReflectionTestUtils.setField(executor, "redisStore", redisStore);
         ReflectionTestUtils.setField(executor, "appApiMapper", appApiMapper);
-        ReflectionTestUtils.setField(executor, "databaseResolver", databaseResolver);
+        ReflectionTestUtils.setField(executor, "publishedQueryApi", publishedQueries);
         ReflectionTestUtils.setField(executor, "supplyAppMapper", mock(cn.iocoder.yudao.module.supply.dal.mysql.app.SupplyAppMapper.class));
         ReflectionTestUtils.setField(executor, "dataApiProperties", properties);
     }
@@ -160,23 +172,30 @@ class DataApiSourceScopeTest {
     }
 
     @Test
-    void approvedColumnsAreProjectedBeforeTheDatabaseIsQueried() {
+    void publishedQueryCarriesApprovedProjection() {
         when(grantReadService.snapshot( APP_ID, API_ID))
                 .thenReturn(snapshot(List.of("id", "phone"), true));
         assertThat(executeThroughGateway(Map.of()).getRows()).hasSize(1);
-        assertThat(executedSql).hasSize(1);
-        assertThat(executedSql.getFirst()).doesNotContain("*").contains("\"id\"").contains("\"phone\"");
-        assertThat(executedSql.getFirst()).doesNotContain("salary");
+        assertThat(queries).hasSize(1);
+        assertThat(queries.getFirst().projection()).isEqualTo(
+                new PublishedQueryApi.Projection("public", "citizen", List.of("id", "phone")));
         verify(grantReadService).assertStillCurrent(any());
     }
 
     @Test
-    void unapprovedFilterNeverReachesTheDatabase() {
-        when(grantReadService.snapshot( APP_ID, API_ID))
-                .thenReturn(snapshot(List.of("id"), true));
+    void scopeRejectionFromDataSourceDiscardsResult() {
+        when(grantReadService.snapshot(APP_ID, API_ID)).thenReturn(snapshot(List.of("id"), true));
+        // DataForge 在执行前校验字段范围，Supply 将拒绝响应转换为应用授权错误。
+        when(publishedQueries.query(any())).thenReturn(CommonResult.error(
+                cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.DATABASE_PUBLISHED_SCOPE_INVALID));
+
         assertThatThrownBy(() -> executeThroughGateway(Map.of("salary", "10000")))
-                .isInstanceOf(ServiceException.class);
-        assertThat(executedSql).isEmpty();
+                .isInstanceOfSatisfying(ServiceException.class, ex -> assertThat(ex.getCode()).isEqualTo(
+                        cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_NOT_AUTHORIZED.getCode()));
+        var sent = ArgumentCaptor.forClass(PublishedQueryApi.Query.class);
+        verify(publishedQueries).query(sent.capture());
+        assertThat(sent.getValue().projection().approvedColumns()).containsExactly("id");
+        assertThat(sent.getValue().sql()).contains("salary = ?");
     }
 
     @Test
@@ -189,7 +208,7 @@ class DataApiSourceScopeTest {
                 .isInstanceOf(ServiceException.class)
                 .satisfies(ex -> assertThat(((ServiceException) ex).getCode()).isEqualTo(1_500_042_010));
         // 查询已经执行，但结果不允许返回。
-        assertThat(executedSql).hasSize(1);
+        assertThat(queries).hasSize(1);
         verify(redisStore, never()).putResult(any(), any(), anyLong());
     }
 
@@ -209,7 +228,7 @@ class DataApiSourceScopeTest {
         assertThatThrownBy(() -> executeThroughGateway(Map.of()))
                 .isInstanceOf(ServiceException.class)
                 .satisfies(ex -> assertThat(((ServiceException) ex).getCode()).isEqualTo(1_500_042_009));
-        assertThat(executedSql).isEmpty();
+        assertThat(queries).isEmpty();
     }
 
     @Test
@@ -218,7 +237,7 @@ class DataApiSourceScopeTest {
                 .id(4L).appId(APP_ID).apiId(API_ID).protocolVersion(0).build());
         assertThatThrownBy(() -> executeThroughGateway(Map.of())).isInstanceOf(ServiceException.class);
         verify(grantReadService, never()).snapshot( anyLong(), anyLong());
-        assertThat(executedSql).isEmpty();
+        assertThat(queries).isEmpty();
     }
 
     @ParameterizedTest
@@ -250,7 +269,7 @@ class DataApiSourceScopeTest {
         assertThatThrownBy(() -> executor.execute(stale, Map.of(), null, null, "127.0.0.1", false, false, APP_ID))
                 .isInstanceOf(ServiceException.class)
                 .satisfies(ex -> assertThat(((ServiceException) ex).getCode()).isEqualTo(1_500_042_010));
-        assertThat(executedSql).isEmpty();
+        assertThat(queries).isEmpty();
         verify(grantReadService, never()).assertStillCurrent(any());
         verify(redisStore, never()).getResult(any());
         verify(redisStore, never()).putResult(any(), any(), anyLong());
@@ -271,7 +290,7 @@ class DataApiSourceScopeTest {
         assertThatThrownBy(() -> executeThroughGateway(Map.of()))
                 .isInstanceOf(ServiceException.class)
                 .satisfies(ex -> assertThat(((ServiceException) ex).getCode()).isEqualTo(1_500_042_010));
-        assertThat(executedSql).isEmpty();
+        assertThat(queries).isEmpty();
         verify(redisStore, never()).getResult(any());
         verify(redisStore, never()).putResult(any(), any(), anyLong());
     }
@@ -284,7 +303,7 @@ class DataApiSourceScopeTest {
 
         assertThat(executor.execute(api, Map.of(), null, null, "127.0.0.1", false, false, APP_ID).getRows())
                 .hasSize(1);
-        assertThat(executedSql).hasSize(1);
+        assertThat(queries).hasSize(1);
         verify(grantReadService).assertStillCurrent(any());
     }
 }

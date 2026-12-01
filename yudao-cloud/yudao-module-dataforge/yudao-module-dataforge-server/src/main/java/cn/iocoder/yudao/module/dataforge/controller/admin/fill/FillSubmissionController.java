@@ -43,6 +43,17 @@ public class FillSubmissionController {
         return success(submissionService.getSubmissionPreview(id));
     }
 
+    @PutMapping("/retry-start")
+    @Operation(summary = "重试本人提交的审批启动事件")
+    @PreAuthorize("@ss.hasPermission('dataforge:fill-work-item:submit')")
+    @LogRecord(type = "数据开发-在线填报提交快照", subType = "重试启动审批", bizNo = "{{#id}}",
+            success = "重新安排了填报提交【{{#id}}】的审批启动", extra = "BUSINESS_OPERATION",
+            successCondition = "{{#_ret.code == 0 && #_ret.data != false}}")
+    public CommonResult<Boolean> retryApprovalStart(@RequestParam("id") Long id) {
+        submissionService.retryApprovalStart(id);
+        return success(true);
+    }
+
     /**
      * 撤回审批中的提交（仅实际提交人）。
      *

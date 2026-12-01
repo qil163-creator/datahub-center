@@ -99,7 +99,7 @@ public class DataApiServiceImpl implements DataApiService {
     }
 
     /**
-     * 更新 API 服务（上线状态不可修改）
+     * 保存 API 配置；已发布过的服务始终单独保存草稿。
      *
      * @param updateReqVO 更新参数
      */
@@ -107,7 +107,8 @@ public class DataApiServiceImpl implements DataApiService {
     @Transactional(rollbackFor = Exception.class)
     public void updateDataApi(DataApiSaveReqVO updateReqVO) {
         DataApiDO old = validateDataApiExistsForUpdate(updateReqVO.getId());
-        if (old.getStatus() != null && old.getStatus() == DataApiDO.STATUS_ONLINE) {
+        if (Integer.valueOf(DataApiDO.STATUS_ONLINE).equals(old.getStatus())
+                || old.getActiveReleaseId() != null || StrUtil.isNotBlank(old.getDraftJson())) {
             DataApiDO draft = convertToDO(updateReqVO);
             DataApiDO update = new DataApiDO();
             update.setId(old.getId());
@@ -805,7 +806,6 @@ public class DataApiServiceImpl implements DataApiService {
         runtime.setId(api.getId());
 
         runtime.setStatus(api.getStatus());
-        runtime.setCategoryId(api.getCategoryId());
         runtime.setActiveReleaseId(release.getId());
         runtime.setContractHash(release.getContractHash());
         return runtime;

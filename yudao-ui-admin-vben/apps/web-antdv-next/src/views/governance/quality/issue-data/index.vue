@@ -9,7 +9,11 @@ import { downloadFileFromBlobPart } from '@vben/utils';
 
 import { message, Tag } from 'antdv-next';
 
-import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
+import {
+  ACTION_ICON,
+  TableAction,
+  useVbenVxeGrid,
+} from '#/adapter/business-vxe-table';
 import {
   deleteIssueData,
   exportIssueData,
@@ -40,22 +44,26 @@ async function handleExport() {
 
 async function openDetail(row: QualityIssueDataApi.IssueData) {
   if (row.auditLogId === undefined || row.auditLogId === null) return;
-  await problemRef.value?.open({
-    id: row.auditLogId,
-    ruleId: row.ruleId,
-    ruleName: row.ruleName || '',
-    ruleType: '',
-    qualityDim: '',
-    checkObjectId: row.objectId,
-    tableName: row.tableName,
-    checkField: row.checkField,
-    fieldLabels: [],
-    totalCount: row.issueCount ?? 0,
-    failCount: row.issueCount ?? 0,
-    problemRatio: null,
-    resultType: 'FAIL',
-    issueIds: row.id === undefined ? [] : [row.id],
-  });
+  await problemRef.value?.open(
+    {
+      id: row.auditLogId,
+      ruleId: row.ruleId,
+      ruleName: row.ruleName || '',
+      ruleType: '',
+      qualityDim: '',
+      checkObjectId: row.objectId,
+      tableName: row.tableName,
+      checkField: row.checkField,
+      checkTime: row.checkTime,
+      fieldLabels: [],
+      totalCount: row.issueCount ?? 0,
+      failCount: row.issueCount ?? 0,
+      problemRatio: null,
+      resultType: 'FAIL',
+      issueIds: row.id === undefined ? [] : [row.id],
+    },
+    row.id,
+  );
 }
 
 function handleCreateWorkOrder(row: QualityIssueDataApi.IssueData) {
@@ -129,6 +137,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
         formatter: ({ cellValue }) =>
           cellValue === 'ORG' ? '按机构' : '全部合计',
       },
+      { field: 'regionCode', title: '机构编码', width: 110 },
       { field: 'issueCount', title: '问题行数', width: 90 },
       {
         field: 'issueStatus',

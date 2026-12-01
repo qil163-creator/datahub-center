@@ -58,6 +58,24 @@ DataForge 的管理端地址设置为 `http://127.0.0.1:18989/xxl-job-admin/`，
 
 验收时同时检查调度日志的执行结果，以及 `dh_dataforge_database_sample` 在连续分钟槽中的新增记录。已有分钟槽会去重；单个数据源离线也会形成失败采样，不能把调度成功等同于所有数据源在线。
 
+## 填报作业
+
+在本目录运行 `python3 fill_jobs.py check`，可查看 `dataforge-server` 的注册地址、填报作业编号、启停状态和 Cron。脚本读取 `XXL_ADMIN_URL` 和 `XXL_ADMIN_USERNAME`，默认使用本地管理端和 `admin`。密码由终端交互输入，自动化环境可通过 `XXL_ADMIN_PASSWORD` 提供。
+
+`python3 fill_jobs.py install` 按项目各 Handler 约定的频率登记缺失作业。新建作业初始停用，重复运行保留已有编号、调度参数和状态。
+
+| 作业 | 频率 | 启用后的影响 |
+| --- | --- | --- |
+| `fillTaskGenerateJob` | 每分钟 | 按采集计划生成到期任务 |
+| `fillOutboxRelayJob` | 每分钟 | 发送待投递填报事件并重试通知 |
+| `fillMergeJob` | 每分钟 | 执行排队中的合并批次，写入目标数据源 |
+| `fillOverdueJob` | 每 5 分钟 | 更新超过截止时间的填报状态 |
+| `fillRemindJob` | 每 30 分钟 | 发送临近截止的填报提醒 |
+| `fillBpmReconcileJob` | 每 30 分钟 | 将审批状态同步回填报单据 |
+| `fillAttachmentCleanupJob` | 每小时 | 清理满足过期条件的附件 |
+
+确认对应环境可以处理存量业务后，可执行 `python3 fill_jobs.py enable --handler fillOutboxRelayJob` 启用指定作业，或用 `enable --all` 启用全部七项。在管理端「调度日志」同时核对调度结果和执行结果。
+
 ## 当前实现与验收状态
 
 治理“数据权限”页面的配置维护、模型、持久化和只读预检保留；业务模块不再调用该页面配置驱动的行列过滤、动态脱敏、读取策略冻结或目标 SQL 授权。`SafetyPermissionApi`、`SafetySchemaScriptApi` 及同步专用 mTLS 接入已移除。没有保留绕过开关。

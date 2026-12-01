@@ -9,6 +9,7 @@ import cn.iocoder.yudao.module.governance.dal.mysql.metadata.*;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectedModel.CollectedColumn;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectedModel.CollectedTable;
 import cn.iocoder.yudao.module.governance.service.standardmapping.StandardMappingCommandService;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.META_OBJECT_NOT_EDITABLE;
@@ -399,9 +400,20 @@ public class MetaDiffEngine {
                 colUpdate++;
                 level = MetaVersionUtils.maxLevel(level, colLevel);
             }
-            old.setLastInstanceId(ctx.getInstanceId());
-            old.setLastSeenTime(now);
-            columnMapper.updateById(old);
+            // 源端可清空的技术属性显式写入 NULL，同时保留平台维护的业务属性。
+            var observation = MetaColumnDO.builder().lastInstanceId(ctx.getInstanceId()).lastSeenTime(now)
+                    .revision(old.getRevision()).objectStatus(old.getObjectStatus())
+                    .nullableFlag(old.getNullableFlag()).pkFlag(old.getPkFlag())
+                    .autoIncrementFlag(old.getAutoIncrementFlag()).build();
+            columnMapper.update(observation, Wrappers.lambdaUpdate(MetaColumnDO.class)
+                    .eq(MetaColumnDO::getId, old.getId())
+                    .set(MetaColumnDO::getSourceComment, old.getSourceComment())
+                    .set(MetaColumnDO::getDefaultValue, old.getDefaultValue())
+                    .set(MetaColumnDO::getDataType, old.getDataType())
+                    .set(MetaColumnDO::getDataLength, old.getDataLength())
+                    .set(MetaColumnDO::getDataPrecision, old.getDataPrecision())
+                    .set(MetaColumnDO::getDataScale, old.getDataScale())
+                    .set(MetaColumnDO::getOrdinalPosition, old.getOrdinalPosition()));
         }
         // 源端已消失的字段：置已删除并留痕（MAJOR）
         for (MetaColumnDO missing : oldByName.values()) {
@@ -448,7 +460,13 @@ public class MetaDiffEngine {
         table.setLastStructChangeTime(now);
         table.setLastInstanceId(ctx.getInstanceId());
         table.setLastSeenTime(now);
-        tableMapper.updateById(table);
+        var structure = MetaTableDO.builder().structVersion(versionTo).columnCount(table.getColumnCount())
+                .structChangeCount(table.getStructChangeCount()).lastStructChangeTime(now)
+                .lastInstanceId(ctx.getInstanceId()).lastSeenTime(now).tableType(table.getTableType())
+                .primaryKeys(table.getPrimaryKeys()).objectStatus(table.getObjectStatus()).build();
+        tableMapper.update(structure, Wrappers.lambdaUpdate(MetaTableDO.class)
+                .eq(MetaTableDO::getId, table.getId())
+                .set(MetaTableDO::getSourceComment, table.getSourceComment()));
 
         for (MetaChangeDO change : changes) {
             change.setVersionFrom(versionFrom);

@@ -320,7 +320,8 @@ public class FillDraftServiceImpl implements FillDraftService {
         }
 
         FillOperationApplyRespVO respVO = new FillOperationApplyRespVO();
-        respVO.setServerVersion(currentVersion);
+        // 全部重复时客户端可能重放旧版本；重新读取已确认的数据库版本。
+        respVO.setServerVersion(applied == 0 ? workItemMapper.selectServerVersion(workItemId) : currentVersion);
         respVO.setAppliedCount(applied);
         respVO.setDuplicateCount(duplicates);
         respVO.setDraftRowCount(rowCount);

@@ -32,6 +32,20 @@ class SafetyPermissionServiceImplTest {
     }
     @AfterEach void cleanup() { TenantContextHolder.clear(); }
 
+    @Test void databaseTreeOnlyOffersProductsWithExactTableBindings() {
+        var postgres = new DatabaseConnectionRespDTO();
+        postgres.setProductType("POSTGRESQL");
+        var file = new DatabaseConnectionRespDTO();
+        file.setProductType("FTP");
+        var doris = new DatabaseConnectionRespDTO();
+        doris.setProductType("DORIS");
+        when(fixture.database.getDatabaseList(null)).thenReturn(CommonResult.success(
+                List.of(file, postgres, doris, new DatabaseConnectionRespDTO())));
+        var sources = service.getDatabaseList();
+        assertEquals(1, sources.size());
+        assertEquals("POSTGRESQL", sources.getFirst().getProductType());
+    }
+
     @Test void liveFailureDoesNotFallbackToStaleBareMetadata() {
         when(fixture.database.getQueryTableList(10L)).thenThrow(new IllegalStateException("unavailable"));
         assertThrows(IllegalStateException.class, () -> service.getTableList(10L));

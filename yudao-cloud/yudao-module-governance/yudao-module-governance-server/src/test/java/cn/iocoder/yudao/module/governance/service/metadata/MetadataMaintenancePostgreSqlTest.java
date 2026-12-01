@@ -602,12 +602,15 @@ class MetadataMaintenancePostgreSqlTest {
         assertEquals(1, tableMapper.selectById(10L).getStateRevision());
         assertTrue(objects.getFinalizedTableDetail(10L).getTable().getReadOnly());
         assertEquals("定版字段业务注释", objects.getFinalizedTableDetail(10L).getColumns().getFirst().getCustomComment());
-        assertEquals("发布名称", objects.getFinalizedTableDetail(10L).getColumns().getFirst().getStandardElementName());
+        assertEquals("当前名称", objects.getFinalizedTableDetail(10L).getColumns().getFirst().getStandardElementName());
         assertEquals("隐私", objects.getFinalizedTableDetail(10L).getTable().getTags().getFirst().getName());
         var later = columnRequest(3, "之后修改");
         later.setStandardElementId(7); objects.updateColumnBiz(later);
         tags.bindTags(tagRequest(1, List.of(2L)));
         jdbc.update("UPDATE dh_governance_meta_table SET business_name='之后表名' WHERE id=10");
+        jdbc.update("UPDATE dh_governance_standard_element SET name='更新名称' WHERE id=7");
+        assertEquals("更新名称", objects.getColumnDetail(100L).getStandardElementName());
+        assertEquals("当前名称", objects.getFinalizedTableDetail(10L).getColumns().getFirst().getStandardElementName());
         assertEquals("定版表名", objects.getFinalizedTableDetail(10L).getTable().getBusinessName());
         assertEquals("定版字段业务注释", objects.getFinalizedTableDetail(10L).getColumns().getFirst().getCustomComment());
         objects.publishTable(10L, 1);
@@ -765,6 +768,35 @@ class MetadataMaintenancePostgreSqlTest {
         jdbc.update("UPDATE dh_governance_meta_table SET object_status=3 WHERE id=10");
         assertEquals(META_TABLE_NOT_EXISTS.getCode(), assertThrows(ServiceException.class,
                 () -> objects.getSnapshot(snapshot.getId())).getCode());
+    }
+
+    @Test
+    void recollectingClearedSourceAttributesDoesNotCreateAnotherVersion() {
+        jdbc.update("UPDATE dh_governance_meta_column SET default_value='10', data_length=8, "
+                + "data_precision=12, data_scale=2, custom_comment='治理说明' WHERE id=100");
+        var engine = engine();
+        var db = session.getMapper(MetaDbMapper.class).selectById(1L);
+        var collected = collected(true);
+        collected.setRemarks(null);
+        collected.getColumns().getFirst().setRemarks(null);
+
+        engine.processTable(context(), db, collected);
+        var tables = session.getMapper(MetaTableMapper.class);
+        var table = tables.selectById(10L);
+        assertNull(table.getSourceComment());
+        var column = session.getMapper(MetaColumnMapper.class).selectById(100L);
+        assertNull(column.getSourceComment());
+        assertNull(column.getDefaultValue());
+        assertNull(column.getDataLength());
+        assertNull(column.getDataPrecision());
+        assertNull(column.getDataScale());
+        assertEquals("治理说明", column.getCustomComment());
+
+        var repeated = context();
+        engine.processTable(repeated, db, collected);
+        assertEquals(0, repeated.getTableUpdate().get());
+        assertEquals(0, repeated.getColumnUpdate().get());
+        assertEquals(table.getStructVersion(), tables.selectById(10L).getStructVersion());
     }
 
     private MetaDiffEngine engine() {

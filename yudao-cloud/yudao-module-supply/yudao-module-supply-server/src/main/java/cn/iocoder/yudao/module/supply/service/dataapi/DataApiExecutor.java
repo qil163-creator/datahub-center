@@ -255,12 +255,6 @@ public class DataApiExecutor {
                 DataApiExecuteRespVO cached = readCachedResult(cacheKey);
                 if (cached != null) {
                     DataApiExecuteRespVO result = copyResult(cached);
-                    result.setDurationMs(System.currentTimeMillis() - start);
-                    decorateResult(result, executeMode, testRunNo, configHash);
-                    saveLog(api, params, callerIp, result.getDurationMs(),
-                            result.getRows() == null ? 0 : result.getRows().size(), null, writeLog, appId,
-                            executeMode, testRunNo, configHash);
-                    recordAccessAudit(api, maskColumns, false, null, callerIp, appId, permissionUserId);
                     // 缓存只复用数据结果，命中后仍须验证当前应用授权。
                     if (grantSnapshot != null) {
                         grantReadService.assertStillCurrent(grantSnapshot);
@@ -268,6 +262,12 @@ public class DataApiExecutor {
                             && !Objects.equals(grantRevision, assertCurrentGrant(api, appId))) {
                         throw exception(DATA_API_NOT_AUTHORIZED);
                     }
+                    result.setDurationMs(System.currentTimeMillis() - start);
+                    decorateResult(result, executeMode, testRunNo, configHash);
+                    saveLog(api, params, callerIp, result.getDurationMs(),
+                            result.getRows() == null ? 0 : result.getRows().size(), null, writeLog, appId,
+                            executeMode, testRunNo, configHash);
+                    recordAccessAudit(api, maskColumns, skipMask, maskExempt, callerIp, appId, permissionUserId);
                     return result;
                 }
             }
@@ -346,16 +346,12 @@ public class DataApiExecutor {
             }
             result.setDurationMs(System.currentTimeMillis() - start);
             decorateResult(result, executeMode, testRunNo, configHash);
-            saveLog(api, params, callerIp, result.getDurationMs(),
-                    result.getRows() == null ? 0 : result.getRows().size(),
-                    "UNKNOWN".equals(result.getOperationStatus()) ? "外部写入结果未知，请核查操作台账" : null,
-                    writeLog, appId, executeMode, testRunNo, configHash);
-            recordAccessAudit(api, maskColumns, skipMask, maskExempt, callerIp, appId, permissionUserId);
             if (cacheKey != null) {
                 putCache(cacheKey, api, result);
             }
             if (quotaReceipt != null) {
                 // 以权限处理后的实际返回行数结算；认领令牌把结算绑定到本次预留，避免并发请求串账。
+                rejectStage = "QUOTA";
                 var receipt = quotaService.settle(new cn.iocoder.yudao.module.supply.api.app.dto.SupplyQuotaDTO.Settle(
                         quotaReceipt.consumerKey(), quotaReceipt.requestKey(), quotaReceipt.token(),
                         result.getRows() == null ? 0 : result.getRows().size(), false));
@@ -363,6 +359,11 @@ public class DataApiExecutor {
                 result.setConsumptionState(receipt.state());
                 result.setConsumptionRows(receipt.actualRows());
             }
+            saveLog(api, params, callerIp, result.getDurationMs(),
+                    result.getRows() == null ? 0 : result.getRows().size(),
+                    "UNKNOWN".equals(result.getOperationStatus()) ? "外部写入结果未知，请核查操作台账" : null,
+                    writeLog, appId, executeMode, testRunNo, configHash);
+            recordAccessAudit(api, maskColumns, skipMask, maskExempt, callerIp, appId, permissionUserId);
             return result;
         } catch (Exception ex) {
             if (quotaReceipt != null) {

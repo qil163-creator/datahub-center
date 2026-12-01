@@ -978,6 +978,23 @@ describe('control confirmation is a checked boundary, not authority', () => {
 });
 
 describe('add grant options and mutation ownership', () => {
+  it('新增有限期授权只提交起止日期，与后台生效范围一致', async () => {
+    await open();
+    await click('新增');
+    await selectApi();
+    await setForever(0);
+    await setDateRange('2026-12-01', '2026-12-01');
+    await harness.modals[1]!.options.onConfirm!();
+    expect(createAppApi).toHaveBeenCalledExactlyOnceWith({
+      appId: '1',
+      apiId: '21',
+      foreverFlag: 0,
+      startDate: '2026-12-01',
+      endDate: '2026-12-01',
+      description: undefined,
+    });
+  });
+
   it('locks duplicate submits and controls until the grant creation completes', async () => {
     const pending = deferred<number>();
     vi.mocked(createAppApi).mockReturnValueOnce(pending.promise);

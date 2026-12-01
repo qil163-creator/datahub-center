@@ -22,11 +22,13 @@ import TreeToolbar from '#/components/tree-toolbar/index.vue';
 import { useTreeExpansion } from '../../common/use-tree-expansion';
 import { useMasterScope } from '../../mastercommon/use-master-scope';
 import { useMetadataGrid } from '../../metadata-common/use-metadata-grid';
+import { useMatchNavigation } from './use-match-navigation';
 
 const emit = defineEmits<{
   enter: [model: GovernanceMasterDataApi.Model];
   importModel: [model: GovernanceMasterDataApi.Model];
 }>();
+const { canOpenMatch, openMatch } = useMatchNavigation();
 const filters = reactive({
   createTime: undefined as [string, string] | undefined,
   name: '',
@@ -304,8 +306,12 @@ const { allExpanded, toggleExpand } = useTreeExpansion(
                     </Button>
                   </span>
                 </Tooltip>
-                <Tooltip title="参考功能尚未开放">
-                  <span><Button disabled><IconifyIcon icon="lucide:search-check" />查重</Button></span>
+                <Tooltip v-if="canOpenMatch" :title="selected.length === 1 ? undefined : '请勾选一个模型'">
+                  <span>
+                    <Button :disabled="selected.length !== 1 || selected[0]?.id == null" @click="openMatch(selected[0])">
+                      <IconifyIcon icon="lucide:search-check" />查重
+                    </Button>
+                  </span>
                 </Tooltip>
               </div>
             </div>
@@ -371,8 +377,9 @@ const { allExpanded, toggleExpand } = useTreeExpansion(
                   label: '查重',
                   type: 'link',
                   icon: 'lucide:search-check',
-                  disabled: true,
-                  tooltip: '参考功能尚未开放',
+                  ifShow: canOpenMatch,
+                  disabled: row.id == null,
+                  onClick: () => openMatch(row),
                 },
               ]"
             />

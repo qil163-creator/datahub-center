@@ -22,15 +22,38 @@ const loading = ref(false);
 const rule = ref<QualityRuleApi.Rule>();
 const result = ref<QualityRuleApi.PreviewResp>();
 
-const formData = reactive<{ productType: string; tableName: string }>({
+const formData = reactive({
+  column: '',
+  columns: '',
+  configJson: '{}',
   productType: 'MYSQL',
   tableName: '',
+  whereClause: '',
 });
 
+let previewRequest = 0;
+
 function open(row: QualityRuleApi.Rule) {
+  previewRequest++;
+  loading.value = false;
   rule.value = row;
   result.value = undefined;
   formData.tableName = '';
+  try {
+    const params = JSON.parse(row.paramSchema?.trim() || '{}');
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new Error();
+    }
+    const { column, columns, where, ...config } = params;
+    formData.column = typeof column === 'string' ? column : '';
+    formData.columns = Array.isArray(columns) ? columns.join(', ') : '';
+    formData.whereClause = typeof where === 'string' ? where : '';
+    formData.configJson = JSON.stringify(config);
+  } catch {
+    visible.value = false;
+    message.warning('规则参数需要是 JSON 对象，请先修改规则');
+    return;
+  }
   visible.value = true;
 }
 
@@ -39,16 +62,30 @@ async function handlePreview() {
     message.warning('请输入表名');
     return;
   }
+  if (
+    rule.value?.checkLevel === 'FIELD' &&
+    !formData.column.trim() &&
+    !formData.columns.trim()
+  ) {
+    message.warning('请输入检查字段');
+    return;
+  }
+  const request = ++previewRequest;
   loading.value = true;
+  result.value = undefined;
   try {
-    result.value = await previewQualityRuleSql({
+    const response = await previewQualityRuleSql({
       strategyKey: rule.value?.strategyKey,
       productType: formData.productType,
       tableName: formData.tableName.trim(),
-      configJson: rule.value?.paramSchema,
+      column: formData.column.trim() || undefined,
+      columns: formData.columns.trim() || undefined,
+      whereClause: formData.whereClause.trim() || undefined,
+      configJson: formData.configJson,
     });
+    if (request === previewRequest) result.value = response;
   } finally {
-    loading.value = false;
+    if (request === previewRequest) loading.value = false;
   }
 }
 
@@ -63,7 +100,7 @@ defineExpose({ open });
     :width="960"
     destroy-on-hidden
   >
-    <Form layout="inline">
+    <Form layout="vertical">
       <FormItem label="数据库类型">
         <Select
           v-model:value="formData.productType"
@@ -82,6 +119,18 @@ defineExpose({ open });
           placeholder="请输入检测表名"
         />
       </FormItem>
+      <FormItem label="单字段规则的检查字段">
+        <Input v-model:value="formData.column" placeholder="例如 contact_code" />
+      </FormItem>
+      <FormItem label="多字段规则的检查字段">
+        <Input
+          v-model:value="formData.columns"
+          placeholder="多个字段用英文逗号分隔"
+        />
+      </FormItem>
+      <FormItem label="过滤条件">
+        <Input v-model:value="formData.whereClause" placeholder="可选" />
+      </FormItem>
       <FormItem>
         <Button :loading="loading" type="primary" @click="handlePreview">
           <template #icon><IconifyIcon icon="lucide:code" /></template>
@@ -89,9 +138,6 @@ defineExpose({ open });
         </Button>
       </FormItem>
     </Form>
-    <div class="text-muted-foreground mt-1 text-xs">
-      字段与配置取自规则的「规则参数」JSON（column/columns/where 等）
-    </div>
     <template v-if="result">
       <div class="mt-3">
         <div class="mb-1 font-semibold">统计 SQL（总数 + 错误数）</div>

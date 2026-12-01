@@ -146,6 +146,8 @@ public interface ErrorCodeConstants {
     ErrorCode FILL_TABLE_EXPRESSION_INVALID = new ErrorCode(1_500_015_020, "{}表达式无效：{}");
     ErrorCode FILL_TABLE_RULE_NOT_EXISTS = new ErrorCode(1_500_015_021, "填报表校验规则不存在");
     ErrorCode FILL_TABLE_REF_SOURCE_INVALID = new ErrorCode(1_500_015_022, "字段【{}】的数据表下拉配置无效：{}");
+    ErrorCode FILL_TABLE_ODS_TARGET_INVALID = new ErrorCode(1_500_015_026, "填报 ODS 目标无效，请配置一个已启用的中台数据源");
+    ErrorCode FILL_TABLE_ODS_TARGET_MISMATCH = new ErrorCode(1_500_015_027, "新增或变更填报目标必须使用配置的 ODS 数据源");
     ErrorCode FILL_ATTACHMENT_NOT_EXISTS = new ErrorCode(1_500_015_023, "附件不存在或已删除");
     ErrorCode FILL_ATTACHMENT_INVALID = new ErrorCode(1_500_015_024, "附件不合法：{}");
     ErrorCode FILL_ATTACHMENT_STORAGE_UNAVAILABLE = new ErrorCode(1_500_015_025, "文件服务暂不可用，请稍后重试");
@@ -263,6 +265,7 @@ public interface ErrorCodeConstants {
     ErrorCode FILL_PLAN_STATUS_INVALID = new ErrorCode(1_500_021_011, "采集计划当前状态不允许该操作");
     ErrorCode FILL_PLAN_NO_ORG = new ErrorCode(1_500_021_012, "采集计划未配置目标组织");
     ErrorCode FILL_PLAN_ORG_NO_ASSIGNEE = new ErrorCode(1_500_021_013, "组织【{}】未配置填报人，不允许发布");
+    ErrorCode FILL_PLAN_ONCE_WINDOW_INVALID = new ErrorCode(1_500_021_015, "一次性采集计划的截止时间必须晚于开放时间");
     ErrorCode FILL_PLAN_TARGET_SCOPE_CONFLICT = new ErrorCode(1_500_021_014, "目标表写入范围冲突：{}");
     // ----- 周期任务 -----
     ErrorCode FILL_TASK_NOT_EXISTS = new ErrorCode(1_500_021_020, "采集任务不存在");

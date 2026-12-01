@@ -1,30 +1,39 @@
 package cn.iocoder.yudao.module.bpm.api.task;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
-import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceCreateReqDTO;
+import cn.iocoder.yudao.framework.common.util.date.DateUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceCreateReqDTO;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceResultRespDTO;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmStartSelectNodeRespDTO;
+import cn.iocoder.yudao.module.bpm.controller.admin.task.vo.instance.BpmApprovalDetailReqVO;
 import cn.iocoder.yudao.module.bpm.controller.admin.task.vo.instance.BpmProcessInstanceCancelReqVO;
 import cn.iocoder.yudao.module.bpm.dal.dataobject.task.BpmProcessInstanceCopyDO;
 import cn.iocoder.yudao.module.bpm.dal.mysql.task.BpmProcessInstanceCopyMapper;
-import cn.iocoder.yudao.module.bpm.service.definition.BpmProcessDefinitionService;
+import cn.iocoder.yudao.module.bpm.framework.flowable.core.enums.BpmTaskCandidateStrategyEnum;
 import cn.iocoder.yudao.module.bpm.framework.flowable.core.util.FlowableUtils;
+import cn.iocoder.yudao.module.bpm.service.definition.BpmProcessDefinitionService;
 import cn.iocoder.yudao.module.bpm.service.task.BpmProcessInstanceService;
+import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.history.HistoricProcessInstance;
 import org.flowable.engine.repository.ProcessDefinition;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.RestController;
 
-import jakarta.annotation.Resource;
-import jakarta.validation.Valid;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import cn.iocoder.yudao.framework.common.util.date.DateUtils;
-import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceResultRespDTO;
-import static cn.iocoder.yudao.module.bpm.framework.flowable.core.enums.BpmnVariableConstants.PROCESS_INSTANCE_VARIABLE_STATUS;
-import static cn.iocoder.yudao.module.bpm.framework.flowable.core.enums.BpmnVariableConstants.PROCESS_INSTANCE_VARIABLE_REASON;
 
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
+import static cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants.PROCESS_DEFINITION_IS_SUSPENDED;
+import static cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants.PROCESS_DEFINITION_NOT_EXISTS;
+import static cn.iocoder.yudao.module.bpm.enums.ErrorCodeConstants.PROCESS_INSTANCE_START_USER_CAN_START;
+import static cn.iocoder.yudao.module.bpm.framework.flowable.core.enums.BpmnVariableConstants.PROCESS_INSTANCE_VARIABLE_REASON;
+import static cn.iocoder.yudao.module.bpm.framework.flowable.core.enums.BpmnVariableConstants.PROCESS_INSTANCE_VARIABLE_STATUS;
 
 /**
  * Flowable 流程实例 Api 实现类
@@ -79,6 +88,35 @@ public class BpmProcessInstanceApiImpl implements BpmProcessInstanceApi {
     public CommonResult<String> getActiveProcessDefinitionId(String processDefinitionKey) {
         ProcessDefinition definition = processDefinitionService.getActiveProcessDefinition(processDefinitionKey);
         return success(definition == null || definition.isSuspended() ? null : definition.getId());
+    }
+
+    @Override
+    public CommonResult<List<BpmStartSelectNodeRespDTO>> getStartSelectNodes(Long userId, String definitionId,
+            String definitionKey, Map<String, Object> variables) {
+        ProcessDefinition definition = processDefinitionService.getProcessDefinition(definitionId);
+        if (definition == null || !Objects.equals(definition.getKey(), definitionKey)
+                || !Objects.equals(definition.getTenantId(), requiredTenant())) {
+            throw exception(PROCESS_DEFINITION_NOT_EXISTS);
+        }
+        if (definition.isSuspended()) {
+            throw exception(PROCESS_DEFINITION_IS_SUSPENDED);
+        }
+        var info = processDefinitionService.getProcessDefinitionInfo(definitionId);
+        if (info == null) {
+            throw exception(PROCESS_DEFINITION_NOT_EXISTS);
+        }
+        if (!processDefinitionService.canUserStartProcessDefinition(info, userId)) {
+            throw exception(PROCESS_INSTANCE_START_USER_CAN_START);
+        }
+        var detail = processInstanceService.getApprovalDetail(userId, new BpmApprovalDetailReqVO()
+                .setProcessDefinitionId(definitionId).setProcessVariables(variables));
+        if (detail.getActivityNodes() == null) {
+            return success(List.of());
+        }
+        return success(detail.getActivityNodes().stream()
+                .filter(node -> Objects.equals(node.getCandidateStrategy(),
+                        BpmTaskCandidateStrategyEnum.START_USER_SELECT.getStrategy()))
+                .map(node -> new BpmStartSelectNodeRespDTO(node.getId(), node.getName())).toList());
     }
 
     @Override

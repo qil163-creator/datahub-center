@@ -2,22 +2,24 @@ package cn.iocoder.yudao.module.bpm.api.task;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceCreateReqDTO;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceResultRespDTO;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmStartSelectNodeRespDTO;
 import cn.iocoder.yudao.module.bpm.enums.ApiConstants;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 
-import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotEmpty;
-import jakarta.validation.constraints.Size;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceResultRespDTO;
 
 @FeignClient(name = ApiConstants.NAME) // TODO 芋艿：fallbackFactory =
 @Tag(name = "RPC 服务 - 流程实例")
@@ -50,6 +52,12 @@ public interface BpmProcessInstanceApi {
             description = "不存在或已挂起时返回 null")
     CommonResult<String> getActiveProcessDefinitionId(
             @RequestParam("processDefinitionKey") String processDefinitionKey);
+
+    @PostMapping(PREFIX + "/start-select-nodes")
+    @Operation(summary = "按流程版本和变量查询发起人需选择审批人的节点")
+    CommonResult<List<BpmStartSelectNodeRespDTO>> getStartSelectNodes(
+            @RequestParam("userId") Long userId, @RequestParam("processDefinitionId") String definitionId,
+            @RequestParam("processDefinitionKey") String definitionKey, @RequestBody Map<String, Object> variables);
 
     @GetMapping(PREFIX + "/is-participant")
     @Operation(summary = "判断用户是否为流程实例参与者（提供给内部，业务方收紧审批材料可见范围用）",

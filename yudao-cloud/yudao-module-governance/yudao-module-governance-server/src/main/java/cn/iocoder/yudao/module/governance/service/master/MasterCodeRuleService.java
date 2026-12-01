@@ -66,11 +66,10 @@ public class MasterCodeRuleService {
      */
     @Transactional(rollbackFor = Exception.class)
     public void update(MasterCodeRuleSaveReqVO req) {
-        MasterCodeRuleDO old = requireRule(req.getId());
+        MasterCodeRuleDO old = lockRuleModel(req.getId());
         if (!Objects.equals(old.getModelId(), req.getModelId())) {
             throw exception(MASTER_CODE_RULE_INVALID, "所属模型不能修改");
         }
-        lockModel(old.getModelId());
         validate(req);
         MasterCodeRuleDO update = BeanUtils.toBean(req, MasterCodeRuleDO.class);
         update.setSegmentsJson(JsonUtils.toJsonString(req.getSegments()));
@@ -89,8 +88,7 @@ public class MasterCodeRuleService {
      */
     @Transactional(rollbackFor = Exception.class)
     public void updateStatus(MasterCodeRuleStatusReqVO req) {
-        MasterCodeRuleDO rule = requireRule(req.getId());
-        lockModel(rule.getModelId());
+        MasterCodeRuleDO rule = lockRuleModel(req.getId());
         if (req.getStatus() == 0) {
             MasterCodeRuleSaveReqVO check = BeanUtils.toBean(rule, MasterCodeRuleSaveReqVO.class);
             check.setSegments(JsonUtils.parseArray(rule.getSegmentsJson(), MasterCodeSegmentVO.class));
@@ -112,7 +110,11 @@ public class MasterCodeRuleService {
         // 全批预校验，稳定锁顺序；计数记录不删除，避免重新建规则后重用已发放编码。
         List<MasterCodeRuleDO> rules = ids.stream().distinct().map(this::requireRule).toList();
         rules.stream().map(MasterCodeRuleDO::getModelId).distinct().sorted().forEach(this::lockModel);
-        rules.forEach(rule -> ruleMapper.deleteById(rule.getId()));
+        for (MasterCodeRuleDO rule : rules) {
+            if (ruleMapper.deleteById(rule.getId()) == 0) {
+                throw exception(MASTER_CODE_RULE_NOT_EXISTS);
+            }
+        }
     }
 
     /**
@@ -263,6 +265,17 @@ public class MasterCodeRuleService {
             throw exception(MASTER_CODE_RULE_NOT_EXISTS);
         }
         return rule;
+    }
+
+    /** 先锁模型，再读取当前规则，避免等待期间已删除或被修改的规则影响同模型的启用状态。 */
+    private MasterCodeRuleDO lockRuleModel(Long ruleId) {
+        MasterCodeRuleDO previous = requireRule(ruleId);
+        lockModel(previous.getModelId());
+        MasterCodeRuleDO current = ruleMapper.selectForUpdate(ruleId);
+        if (current == null) {
+            throw exception(MASTER_CODE_RULE_NOT_EXISTS);
+        }
+        return current;
     }
 
     /**

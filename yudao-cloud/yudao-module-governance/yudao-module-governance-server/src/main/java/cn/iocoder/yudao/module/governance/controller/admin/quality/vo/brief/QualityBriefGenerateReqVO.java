@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.governance.controller.admin.quality.vo.brief;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -25,10 +26,12 @@ public class QualityBriefGenerateReqVO {
 
     @Schema(description = "评估开始（YYYYMM）")
     @NotBlank(message = "评估开始周期不能为空")
+    @Pattern(regexp = "[0-9]{4}(0[1-9]|1[0-2])", message = "评估周期须为有效的六位年月，例如 202612")
     private String assessStart;
 
     @Schema(description = "评估结束（YYYYMM）")
     @NotBlank(message = "评估结束周期不能为空")
+    @Pattern(regexp = "[0-9]{4}(0[1-9]|1[0-2])", message = "评估周期须为有效的六位年月，例如 202612")
     private String assessEnd;
 
 }

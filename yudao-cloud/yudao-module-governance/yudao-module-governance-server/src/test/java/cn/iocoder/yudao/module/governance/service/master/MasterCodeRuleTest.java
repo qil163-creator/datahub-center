@@ -64,11 +64,33 @@ class MasterCodeRuleTest {
         when(models.selectById(1L)).thenReturn(MasterModelDO.builder().id(1L).build());
         var rule = new MasterCodeRuleDO(); rule.setId(1L); rule.setModelId(1L); rule.setFieldName("removed");
         rule.setSegmentsJson(JsonUtils.toJsonString(List.of(segment("SEQUENCE", "4", null))));
-        when(rules.selectById(1L)).thenReturn(rule); when(columns.selectListByModelId(1L)).thenReturn(List.of());
+        when(rules.selectById(1L)).thenReturn(rule); when(rules.selectForUpdate(1L)).thenReturn(rule);
+        when(columns.selectListByModelId(1L)).thenReturn(List.of());
         ReflectionTestUtils.setField(service, "modelMapper", models); ReflectionTestUtils.setField(service, "ruleMapper", rules);
         ReflectionTestUtils.setField(service, "columnMapper", columns);
         var req = new MasterCodeRuleStatusReqVO(); req.setId(1L); req.setStatus(0);
         assertThrows(ServiceException.class, () -> service.updateStatus(req));
+        verify(rules, never()).update(isNull(), any(Wrapper.class));
+    }
+
+    @Test void deletedRuleCannotDisableAnotherRuleAfterWaitingForModelLock() {
+        var service = new MasterCodeRuleService();
+        var models = mock(MasterModelMapper.class);
+        var rules = mock(MasterCodeRuleMapper.class);
+        var previous = new MasterCodeRuleDO();
+        previous.setId(8L);
+        previous.setModelId(2L);
+        when(rules.selectById(8L)).thenReturn(previous);
+        when(models.selectOne(any(Wrapper.class))).thenReturn(MasterModelDO.builder().id(2L).build());
+        when(rules.selectForUpdate(8L)).thenReturn(null);
+        ReflectionTestUtils.setField(service, "modelMapper", models);
+        ReflectionTestUtils.setField(service, "ruleMapper", rules);
+        var req = new MasterCodeRuleStatusReqVO();
+        req.setId(8L);
+        req.setStatus(0);
+        var failure = assertThrows(ServiceException.class, () -> service.updateStatus(req));
+        assertEquals(cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.MASTER_CODE_RULE_NOT_EXISTS.getCode(),
+                failure.getCode());
         verify(rules, never()).update(isNull(), any(Wrapper.class));
     }
 

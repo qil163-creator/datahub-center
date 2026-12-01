@@ -5,6 +5,7 @@ import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.asset.service.market.MarketAccessService;
 import cn.iocoder.yudao.module.asset.service.security.AssetAccessGuard;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
+import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseConnectionRespDTO;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryTableRespDTO;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryColumnsReqDTO;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
@@ -70,6 +71,19 @@ class DataQueryMetadataIdentityTest {
         assertThat(metadata.getValue().getExpectedObjectId()).isEqualTo("a".repeat(64));
         verify(market).findEffectiveApplyForTable(9L, 4L, "Gov.Schema", "Citizen\". One");
         verify(database, never()).getTableColumnList(any(), any());
+    }
+
+    @Test
+    void datasourceListOmitsConnectionsWithoutDatabaseProduct() {
+        var sqlSource = new DatabaseConnectionRespDTO();
+        sqlSource.setId(4L);
+        sqlSource.setProductType("POSTGRESQL");
+        var ftpSource = new DatabaseConnectionRespDTO();
+        ftpSource.setId(13L);
+        ftpSource.setDatabaseTypeName("FTP");
+        when(database.getDatabaseList(null)).thenReturn(CommonResult.success(List.of(ftpSource, sqlSource)));
+
+        assertThat(service.getDatasourceList()).extracting("id").containsExactly(4L);
     }
 
     @Test

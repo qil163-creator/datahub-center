@@ -58,6 +58,7 @@ const categoryTree = computed(() =>
   handleTree(
     categories.value.map((item) => ({
       ...item,
+      disabled: item.status !== 0,
       id: resourceIdKey(item.id),
       parentId: resourceIdKey(item.parentId) || '0',
     })),
@@ -134,8 +135,11 @@ async function save() {
   )
     return;
   const name = form.name?.trim() || '';
-  if (!name || name.length > 50 || !parseResourceId(form.categoryId)) {
-    message.warning('请填写标签名称（最多50字）并选择标签类目');
+  const validCategory = categories.value.some(
+    (item) => item.status === 0 && resourceIdKey(item.id) === resourceIdKey(form.categoryId),
+  );
+  if (!name || name.length > 50 || !validCategory) {
+    message.warning('请填写标签名称（最多50字）并选择已启用的标签类目');
     return;
   }
   const ticket = guard.next();
@@ -151,6 +155,8 @@ async function save() {
       nearSynonyms: form.nearSynonyms,
       synonyms: form.synonyms,
       description: form.description,
+      color: form.color,
+      remark: form.remark,
       status: editing.value ? undefined : form.status,
     };
     const result = editing.value

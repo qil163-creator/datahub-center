@@ -20,6 +20,7 @@ export const REJECT_STAGE_OPTIONS = [
   { label: '调用限流', value: 'RATE' },
   { label: '熔断', value: 'BREAKER' },
   { label: '并发上限', value: 'CONCURRENCY' },
+  { label: '调用配额', value: 'QUOTA' },
   { label: '执行', value: 'EXECUTE' },
 ];
 

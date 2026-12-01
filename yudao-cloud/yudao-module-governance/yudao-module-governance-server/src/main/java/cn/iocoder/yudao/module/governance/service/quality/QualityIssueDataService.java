@@ -42,4 +42,7 @@ public interface QualityIssueDataService {
      */
     List<Map<String, Object>> getIssueDetail(Long id, Integer limit);
 
+    /** 已绑定实例快照的规则集问题复用受管只读查询与脱敏。 */
+    List<Map<String, Object>> readIssueDetail(String sql, Long datasourceId, Integer limit);
+
 }

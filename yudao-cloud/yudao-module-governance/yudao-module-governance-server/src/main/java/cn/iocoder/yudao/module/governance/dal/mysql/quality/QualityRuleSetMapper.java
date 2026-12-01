@@ -27,6 +27,12 @@ public interface QualityRuleSetMapper extends BaseMapperX<QualityRuleSetDO> {
                 .orderByAsc(QualityRuleSetDO::getId));
     }
 
+    /** 锁定规则集，在事务内串行更新其评分结果。 */
+    default QualityRuleSetDO selectForUpdate(Long id) {
+        return selectOne(new LambdaQueryWrapperX<QualityRuleSetDO>()
+                .eq(QualityRuleSetDO::getId, id).last("FOR UPDATE"));
+    }
+
     /**
      * 按名称查询质量规则集合。
      */

@@ -17,6 +17,10 @@ public class QualityIssueRowQueryReqVO extends PageParam {
     @Positive
     private Long auditLogId;
 
+    @Schema(description = "问题数据清单所选记录，未指定时查询检测结果合计")
+    @Positive
+    private Long issueId;
+
     @Size(max = 100)
     private Map<@NotBlank @Size(max = 256) String, @Size(max = 256) String> filters;
 }

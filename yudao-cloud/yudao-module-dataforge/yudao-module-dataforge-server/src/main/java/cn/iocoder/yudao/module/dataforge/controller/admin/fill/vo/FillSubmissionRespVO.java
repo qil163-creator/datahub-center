@@ -50,6 +50,15 @@ public class FillSubmissionRespVO {
     @Schema(description = "审批状态：0-待启动 1-审批中 2-通过 3-驳回 4-已撤回 5-已终止", example = "1")
     private Integer approvalStatus;
 
+    @Schema(description = "待启动审批的投递状态：0-待发送 1-发送中 3-等待重试")
+    private Integer startDeliveryStatus;
+
+    @Schema(description = "审批启动失败提示")
+    private String startFailureReason;
+
+    @Schema(description = "审批启动下次自动重试时间")
+    private LocalDateTime startNextRetryTime;
+
     @Schema(description = "审批结束时间")
     private LocalDateTime approvalEndTime;
 

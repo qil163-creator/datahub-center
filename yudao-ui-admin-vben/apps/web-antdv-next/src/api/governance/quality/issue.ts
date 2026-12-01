@@ -14,6 +14,7 @@ export namespace QualityIssueDataApi {
   }
   export interface RowsRequest {
     auditLogId: Id;
+    issueId?: Id;
     pageNo: number;
     pageSize: number;
     filters?: Record<string, string>;
@@ -27,6 +28,7 @@ export namespace QualityIssueDataApi {
   }
   export interface RowActionRequest {
     auditLogId: Id;
+    issueId?: Id;
     action: 'IGNORE' | 'REMARK';
     rows: { revision: number; rowKey: string }[];
     remark?: string;

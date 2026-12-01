@@ -15,6 +15,10 @@ public class QualityIssueRowActionReqVO {
     @Positive
     private Long auditLogId;
 
+    @Schema(description = "问题数据清单所选记录，未指定时查询检测结果合计")
+    @Positive
+    private Long issueId;
+
     @NotBlank
     @Pattern(regexp = "IGNORE|REMARK")
     private String action;

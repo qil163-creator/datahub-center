@@ -132,12 +132,17 @@ public class MasterDistributeServiceImpl implements MasterDistributeService {
             }
             if (Integer.valueOf(2).equals(updateReqVO.getDistributeType()) && updateReqVO.getConfig() != null
                     && updateReqVO.getConfig().getApi() != null) {
-                MasterDistributeApiPolicy.restoreSecrets(old, updateReqVO.getConfig().getApi());
+                if (Integer.valueOf(2).equals(old.getDistributeType())) {
+                    MasterDistributeApiPolicy.restoreSecrets(old, updateReqVO.getConfig().getApi());
+                }
             }
             validateSaveReq(updateReqVO);
             validateModelReference(updateReqVO.getMasterModelId());
             if (updateReqVO.getCategoryId() != null) {
                 categoryService.validateReference(updateReqVO.getCategoryId(), old.getCategoryId());
+            }
+            if (Integer.valueOf(3).equals(updateReqVO.getDistributeType())) {
+                MasterDistributeRabbitCredentials.retain(old, updateReqVO.getConfig().getMq());
             }
             var updated = buildDistribute(updateReqVO);
             if (Integer.valueOf(2).equals(updated.getDistributeType())) {
@@ -405,7 +410,12 @@ public class MasterDistributeServiceImpl implements MasterDistributeService {
                 MasterDistributeApiPolicy.separateSecrets(distribute, api);
                 config.setApi(api);
             }
-            case MQ -> config.setMq(reqVO.getConfig().getMq());
+            case MQ -> {
+                var mq = JsonUtils.parseObject(JsonUtils.toJsonString(reqVO.getConfig().getMq()),
+                        MasterDistributeConfigVO.MqConfig.class);
+                MasterDistributeRabbitCredentials.store(distribute, mq);
+                config.setMq(mq);
+            }
         }
         distribute.setDistributeJson(JsonUtils.toJsonString(config));
         // 一次性任务不保留 Cron
@@ -445,6 +455,7 @@ public class MasterDistributeServiceImpl implements MasterDistributeService {
             vo.setConfig(JsonUtils.parseObject(distribute.getDistributeJson(), MasterDistributeConfigVO.class));
             if (vo.getConfig() != null) {
                 MasterDistributeApiPolicy.redact(distribute, vo.getConfig().getApi());
+                MasterDistributeRabbitCredentials.redact(distribute, vo.getConfig().getMq());
             }
             vo.setCreatorName(actorName(userMap, distribute.getCreator()));
             vo.setUpdaterName(actorName(userMap, distribute.getUpdater()));

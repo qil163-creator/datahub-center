@@ -255,7 +255,6 @@ public class DataApiGatewayService {
         runtime.setId(api.getId());
 
         runtime.setStatus(api.getStatus());
-        runtime.setCategoryId(api.getCategoryId());
         runtime.setActiveReleaseId(release.getId());
         runtime.setContractHash(release.getContractHash());
         return runtime;

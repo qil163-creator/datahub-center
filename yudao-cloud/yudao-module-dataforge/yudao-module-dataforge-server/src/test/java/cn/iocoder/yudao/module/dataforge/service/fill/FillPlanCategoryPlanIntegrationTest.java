@@ -79,6 +79,21 @@ class FillPlanCategoryPlanIntegrationTest extends BaseMockitoUnitTest {
     }
 
     @Test
+    void creatingAndEditingOncePlanRejectsAnEmptyReportingWindow() {
+        var request = new FillPlanSaveReqVO();
+        request.setPeriodType(1);
+        request.setPeriodConfig("{\"onceOpenTime\":\"2030-04-15T09:00:00\",\"onceDeadlineTime\":\"2030-04-15T08:00:00\"}");
+        assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,
+                () -> service.createPlan(request));
+        request.setId(1L);
+        when(plans.selectById(1L)).thenReturn(FillPlanDO.builder().id(1L).periodType(1).status(0).build());
+        assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,
+                () -> service.updatePlan(request));
+        verify(plans, never()).insert(any(FillPlanDO.class));
+        verify(plans, never()).updateById(any(FillPlanDO.class));
+    }
+
+    @Test
     void categoryFilterUsesServerDescendantsAndEnrichesCategoryName() {
         FillPlanPageReqVO request = new FillPlanPageReqVO();
         request.setCategoryId(10L);

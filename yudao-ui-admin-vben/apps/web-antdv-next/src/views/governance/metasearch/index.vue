@@ -110,15 +110,22 @@ const [Grid] = useVbenVxeGrid({
     proxyConfig: {
       ajax: {
         query: async ({ page }, formValues) => {
-          return await searchMetaObject({
+          const result = await searchMetaObject({
             pageNo: page.currentPage,
             pageSize: page.pageSize,
             ...formValues,
           });
+          return {
+            ...result,
+            list: result.list.map((hit) => ({
+              ...hit,
+              rowKey: `${hit.objectType}:${hit.objectId}`,
+            })),
+          };
         },
       },
     },
-    rowConfig: { keyField: 'objectId', isHover: true },
+    rowConfig: { keyField: 'rowKey', isHover: true },
     toolbarConfig: { refresh: true, search: true },
   } as VxeTableGridOptions<MetaSearchHit>,
 });

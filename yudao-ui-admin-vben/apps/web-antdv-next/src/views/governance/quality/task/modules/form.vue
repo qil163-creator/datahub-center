@@ -44,6 +44,8 @@ import {
   dimensionLabel,
   dimensionOptions,
   emptyImage,
+  hasLinkedRules,
+  hasTemplateEvaluations,
   newTask,
   statusOptions,
   strategyOptions,
@@ -92,6 +94,8 @@ const saveRequests = useObjectRequest(
   },
 );
 const objects = computed(() => model.value.objects ?? []);
+const materialized = computed(() => hasTemplateEvaluations(model.value));
+const linked = computed(() => hasLinkedRules(model.value));
 const evaluations = computed(() => model.value.evaluations ?? []);
 const visibleEvaluations = computed(() =>
   evaluations.value
@@ -104,6 +108,9 @@ const visibleEvaluations = computed(() =>
     ),
 );
 function ruleName(row: QualityTaskApi.Evaluation) {
+  if (row.ruleCode === 'TEMPLATE_FIELD') {
+    return catalog.value.find((entry) => entry.strategyKey === row.strategyKey)?.ruleName ?? row.evaluationName;
+  }
   return (
     catalog.value.find((entry) => entry.ruleCode === row.ruleCode)?.ruleName ??
     row.ruleCode
@@ -221,7 +228,7 @@ async function suggest() {
 }
 async function save() {
   if (saving.value) return;
-  if (evaluations.value.length === 0) {
+  if (!linked.value && evaluations.value.length === 0) {
     message.warning('请至少添加一条稽查规则');
     return;
   }
@@ -429,7 +436,7 @@ onMounted(load);
       </template>
       <template v-if="readonly ? tab === 'objects' : step === 1">
         <h3 v-if="!readonly" class="q-section">稽查对象信息</h3>
-        <div v-if="!readonly" class="q-toolbar">
+        <div v-if="!readonly && !linked && !materialized" class="q-toolbar">
           <Button type="primary" @click="objectEditor?.open()">
             ＋ 新增
           </Button>
@@ -455,7 +462,7 @@ onMounted(load);
                 <td>{{ row.tableName }}</td>
                 <td class="quality-task-actions">
                   <Button
-                    v-if="!readonly"
+                    v-if="!readonly && !linked && !materialized"
                     type="link"
                     @click="objectEditor?.open(row)"
                   >
@@ -467,7 +474,7 @@ onMounted(load);
                     <template #icon><IconifyIcon icon="lucide:eye" /></template>
                     详情
 </Button><Button
-                    v-if="!readonly"
+                    v-if="!readonly && !linked && !materialized"
                     type="link"
                     danger
                     @click="removeObject(row)"
@@ -488,6 +495,22 @@ onMounted(load);
       </template>
       <template v-if="readonly ? tab === 'rules' : step === 2">
         <h3 v-if="!readonly" class="q-section">稽查规则信息</h3>
+        <template v-if="linked">
+          <p v-if="!model.ruleIds?.length">规则集 · {{ model.ruleSetName || model.ruleSetId }}</p>
+          <div class="q-table-scroll">
+            <table class="q-table quality-task-table">
+              <thead><tr><th>规则名称</th><th>质量维度</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr v-for="rule in model.linkedRules" :key="rule.id">
+                  <td>{{ rule.ruleName }}</td><td>{{ dimensionLabel(rule.qualityDim) }}</td>
+                  <td>{{ rule.status === 0 ? '启用' : '停用' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="!model.linkedRules?.length" class="q-empty">暂无关联规则</div>
+        </template>
+        <template v-else>
         <div class="q-filter q-filter-inline">
           <label>规则名称<Input
               v-model:value="filter.name"
@@ -505,7 +528,7 @@ onMounted(load);
               placeholder="请选择状态"
           /></label>
         </div>
-        <div v-if="!readonly" class="q-toolbar">
+        <div v-if="!readonly && !materialized" class="q-toolbar">
           <Button type="primary" @click="ruleEditor?.open()">＋ 新增</Button><Button class="q-warning" :loading="suggesting" @click="suggest">
             <template #icon><IconifyIcon icon="lucide:sparkles" /></template>
             获取稽查规则
@@ -523,7 +546,7 @@ onMounted(load);
                 <th>规则描述</th>
                 <th>质量维度</th>
                 <th>状态</th>
-                <th class="quality-task-actions">操作</th>
+                <th v-if="!materialized" class="quality-task-actions">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -548,7 +571,7 @@ onMounted(load);
                   }}</span>
                 </td>
                 <td>{{ row.status === 0 ? '上线' : '下线' }}</td>
-                <td class="quality-task-actions">
+                <td v-if="!materialized" class="quality-task-actions">
                   <Button
                     v-if="!readonly"
                     type="link"
@@ -583,6 +606,7 @@ onMounted(load);
         <div v-if="!visibleEvaluations.length" class="q-empty">
           <img :src="emptyImage" alt="" />暂无记录
         </div>
+        </template>
       </template>
       <Descriptions
         v-if="readonly && tab === 'details'"

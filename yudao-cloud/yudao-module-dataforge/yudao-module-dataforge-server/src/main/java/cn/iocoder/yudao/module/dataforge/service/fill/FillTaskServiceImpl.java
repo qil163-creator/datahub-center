@@ -36,7 +36,6 @@ import cn.iocoder.yudao.module.dataforge.enums.fill.FillTaskStatusEnum;
 import cn.iocoder.yudao.module.dataforge.enums.fill.FillWorkItemStatusEnum;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -129,6 +128,17 @@ public class FillTaskServiceImpl implements FillTaskService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long generateForPlan(FillPlanDO plan, LocalDateTime generateTime) {
+        return generateForPlanId(plan.getId(), generateTime);
+    }
+
+    private Long generateForPlanId(Long planId, LocalDateTime generateTime) {
+        FillPlanDO plan = planMapper.selectByIdForUpdate(planId);
+        if (plan == null) {
+            throw exception(FILL_PLAN_NOT_EXISTS);
+        }
+        if (!FillPlanStatusEnum.ENABLED.getStatus().equals(plan.getStatus())) {
+            throw exception(FILL_PLAN_STATUS_INVALID);
+        }
         FillPeriodConfig config = FillPeriodCalculator.parseConfig(plan.getPeriodConfig());
         FillPeriodCalculator.PeriodInfo period = FillPeriodCalculator.buildPeriod(
                 plan.getId(), plan.getPeriodType(), config, generateTime);
@@ -155,13 +165,7 @@ public class FillTaskServiceImpl implements FillTaskService {
                 .totalOrgCount(0)
                 .mergedOrgCount(0)
                 .build();
-        try {
-            taskMapper.insert(task);
-        } catch (DuplicateKeyException ex) {
-            // 并发生成被唯一约束 (plan_id, period_key) 拦截，返回既有任务
-            log.info("[generateForPlan][计划({}) 期次({}) 并发生成被唯一约束拦截]", plan.getId(), period.periodKey());
-            return taskMapper.selectByPlanIdAndPeriodKey(plan.getId(), period.periodKey()).getId();
-        }
+        taskMapper.insert(task);
 
         // 上期数据带入：周期计划开启开关时，按组织带入上一期已审批通过的数据
         FillTaskDO previousTask = shouldPrefill(plan, task)
@@ -350,17 +354,11 @@ public class FillTaskServiceImpl implements FillTaskService {
      * @return 手工生成数值
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Long manualGenerate(FillTaskGenerateReqVO reqVO) {
-        FillPlanDO plan = planMapper.selectById(reqVO.getPlanId());
-        if (plan == null) {
-            throw exception(FILL_PLAN_NOT_EXISTS);
-        }
-        if (!FillPlanStatusEnum.ENABLED.getStatus().equals(plan.getStatus())) {
-            throw exception(FILL_PLAN_STATUS_INVALID);
-        }
         LocalDateTime generateTime = reqVO.getGenerateTime() != null
                 ? reqVO.getGenerateTime() : LocalDateTime.now();
-        return generateForPlan(plan, generateTime);
+        return generateForPlanId(reqVO.getPlanId(), generateTime);
     }
 
     /**

@@ -2,7 +2,7 @@
 import type { QualityCheckObjectApi } from '#/api/governance/quality/checkobject';
 import type { QualityRepairOrderApi } from '#/api/governance/quality/repair';
 
-import { onDeactivated, reactive, ref } from 'vue';
+import { onDeactivated, reactive, ref, watch } from 'vue';
 
 import { useVbenModal } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
@@ -12,6 +12,7 @@ import {
   Form,
   FormItem,
   Input,
+  InputNumber,
   message,
   Select,
   TextArea,
@@ -20,7 +21,9 @@ import {
 import { getCheckObjectSimpleList } from '#/api/governance/quality/checkobject';
 import {
   createRepairOrder,
+  getRepairOrder,
   previewRepairSql,
+  updateRepairOrder,
 } from '#/api/governance/quality/repair';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
@@ -47,6 +50,22 @@ const preview = useObjectRequest(
   },
 );
 const submission = useObjectRequest(() => opened.value);
+
+// 配置或目标变化时，预览和提交都应使用新配置生成 SQL。
+watch(
+  () => [
+    formData.objectId,
+    formData.tableName,
+    formData.checkField,
+    formData.targetField,
+    formData.repairType,
+    formData.repairConfig,
+  ],
+  () => {
+    formData.repairSql = undefined;
+  },
+  { flush: 'sync' },
+);
 
 function close() {
   opening.begin();
@@ -85,14 +104,55 @@ const CONFIG_PLACEHOLDERS: Record<string, string> = {
   CUSTOM_SQL: '{"sql": "UPDATE table_name SET column = value WHERE condition"}',
 };
 
-async function open(prefill?: Partial<QualityRepairOrderApi.RepairOrder>) {
+async function open(
+  prefill?: Partial<QualityRepairOrderApi.RepairOrder>,
+  editId?: QualityRepairOrderApi.Id,
+) {
   const closing = close();
   const current = opening.begin();
   await closing;
   if (!current()) return;
   clearReactiveObject(formData as Record<string, unknown>);
   formData.orderTitle = `修复 - ${new Date().toISOString().slice(0, 10)}`;
-  Object.assign(formData, prefill);
+  if (editId != null) {
+    const detail = await getRepairOrder(editId);
+    if (!current()) return;
+    if (!detail) {
+      message.warning('修复工单已不存在');
+      return;
+    }
+    const {
+      id,
+      orderTitle,
+      objectId,
+      tableName,
+      checkField,
+      targetField,
+      repairType,
+      repairConfig,
+      maxAffectedRows,
+      repairDesc,
+      repairSql,
+    } = detail;
+    Object.assign(formData, {
+      id,
+      orderTitle,
+      objectId,
+      tableName,
+      checkField,
+      targetField,
+      repairType,
+      repairConfig,
+      maxAffectedRows,
+      repairDesc,
+      repairSql,
+    });
+    if (repairType === 'CUSTOM_SQL' && !repairConfig && repairSql) {
+      formData.repairConfig = JSON.stringify({ sql: repairSql });
+    }
+  } else {
+    Object.assign(formData, prefill);
+  }
   previewSql.value = '';
   opened.value = true;
   modalApi.unlock();
@@ -129,9 +189,10 @@ async function handleOk() {
   if (!current()) return;
   modalApi.lock();
   try {
-    await createRepairOrder({ ...formData });
+    const editing = formData.id != null;
+    await (editing ? updateRepairOrder : createRepairOrder)({ ...formData });
     if (!current()) return;
-    message.success('创建成功，待审批通过后可执行');
+    message.success(editing ? '修改成功' : '创建成功，待审批通过后可执行');
     await modalApi.close();
     emit('saved');
   } finally {
@@ -153,7 +214,10 @@ defineExpose({ open, close });
 </script>
 
 <template>
-  <Modal :class="GOVERNANCE_FORM_MODAL_CLASS" title="新增修复工单">
+  <Modal
+    :class="GOVERNANCE_FORM_MODAL_CLASS"
+    :title="formData.id == null ? '新增修复工单' : '修改修复工单'"
+  >
     <Form
       ref="formRef"
       class="mx-4"
@@ -207,7 +271,9 @@ defineExpose({ open, close });
         />
       </FormItem>
       <FormItem :wrapper-col="{ offset: 5, span: 18 }">
-        <Button size="small" @click="handlePreview"><template #icon><IconifyIcon icon="lucide:code" /></template>生成SQL预览</Button>
+        <Button size="small" @click="handlePreview">
+<template #icon><IconifyIcon icon="lucide:code" /></template>生成SQL预览
+</Button>
         <div class="text-muted-foreground mt-1 text-xs">
           禁止 DROP/TRUNCATE/ALTER/CREATE 等 DDL 语句
         </div>
@@ -215,6 +281,15 @@ defineExpose({ open, close });
           v-if="previewSql"
           class="mt-2 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-[hsl(var(--accent))] p-2 text-xs"
           >{{ previewSql }}</pre>
+      </FormItem>
+      <FormItem label="影响行数上限" name="maxAffectedRows">
+        <InputNumber
+          v-model:value="formData.maxAffectedRows"
+          :min="1"
+          :max="1000000"
+          :precision="0"
+          placeholder="使用系统默认上限"
+        />
       </FormItem>
       <FormItem label="修复说明" name="repairDesc">
         <TextArea

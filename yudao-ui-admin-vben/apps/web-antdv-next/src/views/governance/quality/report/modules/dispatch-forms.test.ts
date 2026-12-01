@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getCheckObjectSimpleList } from '#/api/governance/quality/checkobject';
 import { getIssueData, getIssueDataPage } from '#/api/governance/quality/issue';
-import { createRepairOrder } from '#/api/governance/quality/repair';
+import {
+  createRepairOrder,
+  getRepairOrder,
+  updateRepairOrder,
+} from '#/api/governance/quality/repair';
 import { getQualityTaskSimpleList } from '#/api/governance/quality/task';
 import { createWorkOrder } from '#/api/governance/quality/workorder';
 
@@ -30,6 +34,8 @@ vi.mock('#/api/governance/quality/issue', () => ({
 }));
 vi.mock('#/api/governance/quality/repair', () => ({
   createRepairOrder: vi.fn(),
+  getRepairOrder: vi.fn(),
+  updateRepairOrder: vi.fn(),
   previewRepairSql: vi.fn(),
 }));
 vi.mock('#/api/governance/quality/task', () => ({
@@ -108,6 +114,7 @@ vi.mock('antdv-next', () => {
     }),
     FormItem: slot,
     Input: slot,
+    InputNumber: slot,
     TextArea: slot,
     Button: slot,
     DatePicker: slot,
@@ -213,6 +220,34 @@ describe('报告复用工单入口', () => {
     await opening;
     await settle();
     expect(host.querySelector('aside')).toBeNull();
+  });
+  it('编辑从工单详情加载，调整配置后提交更新并保留影响行数上限', async () => {
+    const id = '9007199254740999';
+    vi.mocked(getRepairOrder).mockResolvedValue({
+      id,
+      orderTitle: '修复',
+      objectId: 2,
+      tableName: 'sample',
+      repairType: 'FILL_DEFAULT',
+      repairConfig: '{"defaultValue":"A"}',
+      repairSql: '原始语句',
+      maxAffectedRows: 1,
+    });
+    const component = mount(RepairForm) as InstanceType<typeof RepairForm>;
+    await component.open(undefined, id);
+    await settle();
+    expect(harness.form.model.repairSql).toBe('原始语句');
+    harness.form.model.repairConfig = '{"defaultValue":"B"}';
+    await harness.options.onConfirm();
+    expect(updateRepairOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id,
+        repairSql: undefined,
+        repairConfig: '{"defaultValue":"B"}',
+        maxAffectedRows: 1,
+      }),
+    );
+    expect(createRepairOrder).not.toHaveBeenCalled();
   });
   it('修复预填保留大对象编号，关闭后创建响应不影响新弹窗', async () => {
     const pending = deferred<Awaited<ReturnType<typeof createRepairOrder>>>();

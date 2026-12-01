@@ -10,6 +10,7 @@ import { useAccessStore, useUserStore } from '@vben/stores';
 import { Input, message, Modal, Tag, Tooltip } from 'antdv-next';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
+import { getProcessDefinition } from '#/api/bpm/definition';
 import {
   deletePlan,
   deletePlanCategory,
@@ -180,13 +181,24 @@ function handleFormSuccess() {
   handleRefresh();
 }
 
-function handlePublish(plan: DataforgeFillApi.Plan) {
+async function handlePublish(plan: DataforgeFillApi.Plan) {
+  const started = identity.value;
+  const definition = plan.processDefinitionKey
+    ? await getProcessDefinition(undefined, plan.processDefinitionKey)
+    : undefined;
+  if (!isCurrent(started)) return;
+  if (!definition || definition.suspensionState !== 1 || !(definition.version > 0)) {
+    Modal.warning({
+      title: '采集计划暂时无法发布',
+      content: `审批流程「${plan.processDefinitionKey || '未配置'}」没有生效版本，请先在流程管理中部署或激活。`,
+    });
+    return;
+  }
   Modal.confirm({
     title: `发布计划「${plan.name}」`,
-    content:
-      plan.periodType === 1
-        ? '发布后立即生成一次性任务并通知各组织填报人。'
-        : '发布后按周期规则自动生成任务；请确认模板版本、目标组织与填报人无误。',
+    content: `审批流程「${definition.name}」V${definition.version} 已就绪。${plan.periodType === 1
+      ? '发布后立即生成一次性任务并通知各组织填报人。'
+      : '发布后按周期规则自动生成任务。'}`,
     onOk: async () => {
       await publishPlan(plan.id);
       message.success('已发布启用');
@@ -311,7 +323,8 @@ const [Grid, gridApi] = useVbenVxeGrid({
         </template>
         <template #template="{ row }">
           <Tooltip :title="`模板版本编号 ${row.tableVersionId}`">
-            {{ row.tableName }} · V{{ row.tableVersionNo }}
+            <template v-if="row.tableName && row.tableVersionNo != null">{{ row.tableName }} · V{{ row.tableVersionNo }}</template>
+            <template v-else>历史模板版本 #{{ row.tableVersionId }}</template>
           </Tooltip>
         </template>
         <template #periodType="{ row }">

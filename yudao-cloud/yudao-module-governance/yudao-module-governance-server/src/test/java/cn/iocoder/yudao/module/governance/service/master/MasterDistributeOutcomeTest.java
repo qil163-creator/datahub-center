@@ -2,6 +2,8 @@ package cn.iocoder.yudao.module.governance.service.master;
 
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.data.domain.DbSwitchResult;
+import cn.iocoder.yudao.framework.dbswitch.data.domain.DbSwitchTableResult;
+import cn.iocoder.yudao.framework.dbswitch.data.domain.TableBatchProgress;
 import cn.iocoder.yudao.framework.dbswitch.data.domain.MigrationTermination;
 import cn.iocoder.yudao.framework.dbswitch.data.service.MigrationService;
 import cn.iocoder.yudao.framework.dbswitch.dbwriter.UnconfirmedWriteException;
@@ -68,6 +70,14 @@ class MasterDistributeOutcomeTest {
         var config = new MasterDistributeConfigVO.DbConfig(); config.setDatabaseId(20L);
         var log = MasterDistributeLogDO.builder().runStatus(MasterRunStatusEnum.RUNNING.getStatus()).build();
         var result = new DbSwitchResult(); result.getIfAllSuccess().set(successful); result.getTotalRowCount().set(2);
+        var rows = new TableBatchProgress.Collector(null);
+        rows.acknowledged(successful ? 2L : 1L, false);
+        if (!successful) {
+            rows.failed(1, new UnconfirmedWriteException());
+        }
+        var table = new DbSwitchTableResult();
+        table.setBatchProgress(rows.snapshot(true));
+        result.getTableResultList().add(table);
         result.setTermination(termination.equals("MISSING") ? null : MigrationTermination.valueOf(termination));
         try (var engines = mockConstruction(MigrationService.class, (engine, context) -> when(engine.run()).thenReturn(result))) {
             org.junit.jupiter.api.function.Executable call = () -> ReflectionTestUtils.invokeMethod(executor, "executeDb", model, config, log);
@@ -79,6 +89,9 @@ class MasterDistributeOutcomeTest {
                 assertEquals(successful ? MasterRunStatusEnum.SUCCESS.getStatus() : MasterRunStatusEnum.UNKNOWN.getStatus(), log.getRunStatus());
                 assertEquals(2L, log.getDataCount());
             }
+            assertEquals(2L, log.getTotalCount());
+            assertEquals(successful ? 2L : 1L, log.getSuccessCount());
+            assertEquals(successful ? 0L : 1L, log.getUnknownCount());
             assertEquals(1, engines.constructed().size()); verify(engines.constructed().getFirst(), times(1)).run();
         }
     }

@@ -1,8 +1,9 @@
 <script lang="ts" setup>
 import type { MarketApi } from '#/api/asset/market';
 
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 
+import { useAccess } from '@vben/access';
 import { useVbenModal } from '@vben/common-ui';
 
 import {
@@ -32,6 +33,8 @@ defineOptions({ name: 'MarketDemandForm' });
 const emit = defineEmits<{ (e: 'success'): void }>();
 
 const model = reactive<MarketApi.Demand>({});
+const { hasAccessByCodes } = useAccess();
+const canPublish = computed(() => hasAccessByCodes(['asset:demand:submit']));
 const ready = ref(false);
 const detailRequest = useObjectRequest(undefined, () => {
   ready.value = false;
@@ -99,7 +102,7 @@ const [Modal, modalApi] = useVbenModal({
         demandType: 1,
         expectedDelivery: 4,
         urgency: 2,
-        publish: true,
+        publish: canPublish.value,
       });
       modalApi.setState({ title: '提出数据需求', loading: false });
     }
@@ -119,9 +122,10 @@ async function submit() {
       await updateMarketDemand(model);
       message.success('已保存');
     } else {
-      await createMarketDemand({ ...model, publish: model.publish !== false });
+      const publish = canPublish.value && model.publish !== false;
+      await createMarketDemand({ ...model, publish });
       message.success(
-        model.publish === false ? '已保存草稿' : '已发布到需求大厅',
+        publish ? '已发布到需求大厅' : '已保存草稿',
       );
     }
     emit('success');
@@ -216,7 +220,7 @@ async function submit() {
           <Input v-model:value="model.email" />
         </div>
       </div>
-      <Checkbox v-if="!model.id" v-model:checked="model.publish">
+      <Checkbox v-if="!model.id && canPublish" v-model:checked="model.publish">
         直接发布到需求大厅，供其他部门对接
       </Checkbox>
     </div>

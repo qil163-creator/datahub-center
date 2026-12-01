@@ -300,6 +300,9 @@ public class QualityTaskEvaluationService {
     public List<QualityRuleDO> executionRules(Long taskId) {
         return evaluations.selectByTaskId(taskId).stream().filter(value -> Objects.equals(value.getStatus(), 0))
                 .map(value -> {
+                    if (QualityTemplateFieldService.FIELD_RULE.equals(value.getRuleCode())) {
+                        return QualityTemplateFieldService.executionRule(value);
+                    }
                     var input = toRequest(value);
                     Map<String, Object> parameters = normalizedConfig(input);
                     if (input.getConfig().get("referenceObjectKey") != null) {
@@ -366,7 +369,17 @@ public class QualityTaskEvaluationService {
         input.setObjectKey(String.valueOf(row.getObjectId()));
         input.setColumnNames(JsonUtils.parseObject(row.getColumnNames(), new TypeReference<List<String>>() {
         }));
-        input.setConfig(new LinkedHashMap<>(JsonUtils.parseMap(row.getConfig())));
+        if (QualityTemplateFieldService.FIELD_RULE.equals(row.getRuleCode())) {
+            var source = QualityTemplateFieldService.executionRule(row);
+            var params = new LinkedHashMap<>(JsonUtils.parseMap(source.getParamSchema()));
+            params.remove("column");
+            params.remove("columns");
+            input.setWhereClause(Objects.toString(params.remove("where"), null));
+            input.setDescription(source.getDescription());
+            input.setConfig(params);
+        } else {
+            input.setConfig(new LinkedHashMap<>(JsonUtils.parseMap(row.getConfig())));
+        }
         return input;
     }
 
@@ -380,6 +393,10 @@ public class QualityTaskEvaluationService {
         if (!catalog.ruleCode().equals(input.getRuleCode()) || !catalog.qualityDim().equals(input.getQualityDim())) {
             throw invalid("稽查规则编号或质量维度不匹配");
         }
+        validateExecutionConfig(input);
+    }
+
+    private void validateExecutionConfig(QualityTaskEvaluationSaveReqVO input) {
         boolean metadata = registry.getGenerator(input.getStrategyKey())
                 .getExecutionMode() == AuditSqlGenerator.ExecutionMode.METADATA;
         // 表级指标的字段只用于授权过滤条件中引用的列，可以为空
@@ -562,6 +579,11 @@ public class QualityTaskEvaluationService {
     /** 只使用冻结模型重建封闭规则 SQL；历史 locationSql 从不参与执行。 */
     public FrozenRows readFrozenRows(QualityTaskExecutor.GateDefinition definition, QualityAuditLogDO audit,
             Long actor, int limit) {
+        return readFrozenRows(definition, audit, actor, limit, null);
+    }
+
+    FrozenRows readFrozenRows(QualityTaskExecutor.GateDefinition definition, QualityAuditLogDO audit,
+            Long actor, int limit, QualityIssueDataDO orgIssue) {
         if (actor == null || audit.getEvaluationId() == null || definition == null || definition.getRules() == null
                 || definition.getObjects() == null || definition.getEtlBatchScope() != null) {
             throw invalid("此历史记录缺少可核验的冻结评测，无法安全回源");
@@ -587,7 +609,12 @@ public class QualityTaskEvaluationService {
         }
         var input = frozenInput(rule);
         bindReference(input, object, byKey);
-        validateEvaluation(input);
+        if (rule.getId() != null) {
+            // 物化评测保留共享规则的原始编码和质量维度，仍校验生成器参数与查询范围。
+            validateExecutionConfig(input);
+        } else {
+            validateEvaluation(input);
+        }
         var connection = resolver.resolve(object.getDatasourceConnId(), QUALITY_CHECK_OBJECT_NOT_EXISTS);
         prepareReferenceTable(connection, object, input, byKey);
         var context = context(connection.getProductType(),
@@ -597,8 +624,21 @@ public class QualityTaskEvaluationService {
         renderWhere(context, audit.getBizDate() != null ? audit.getBizDate()
                 : audit.getCheckTime() != null ? audit.getCheckTime().toLocalDate().minusDays(1)
                 : LocalDate.now().minusDays(1));
-        return generatedRows(connection, actor,
-                registry.getGenerator(input.getStrategyKey()), context, true, maximum);
+        var generator = registry.getGenerator(input.getStrategyKey());
+        if (orgIssue != null) {
+            var field = definition.getTask() == null ? null : definition.getTask().getOrgField();
+            if (StrUtil.isBlank(field) || !field.trim().matches("[A-Za-z_][A-Za-z0-9_]*")
+                    || StrUtil.isBlank(orgIssue.getRegionCode())) {
+                throw invalid("此记录缺少可核验的机构范围");
+            }
+            var evidence = JsonUtils.parseObject(audit.getReadEvidence(), QualityReadEvidence.class);
+            var scope = evidence == null ? null : evidence.getOrgScope();
+            String encoding = scope == null ? null : scope.getGroupEncoding();
+            return generatedRows(connection, actor, generator, context, maximum, size ->
+                    QualityTaskExecutor.orgIssueLocationSql(generator, context, field.trim(),
+                            orgIssue.getRegionCode(), encoding, size));
+        }
+        return generatedRows(connection, actor, generator, context, true, maximum);
     }
 
     /**
@@ -640,6 +680,13 @@ public class QualityTaskEvaluationService {
     /** SQL 仅来自封闭生成器；结构检查只返回列名及结构问题，不返回源表记录。 */
     private FrozenRows generatedRows(MasterDatabaseResolver.ConnectionInfo connection, Long actor,
             AuditSqlGenerator generator, AuditRuleContext context, boolean errors, int limit) {
+        return generatedRows(connection, actor, generator, context, limit, size -> errors
+                ? generator.buildErrorDataSql(context, size) : generator.buildNormalDataSql(context, size));
+    }
+
+    private FrozenRows generatedRows(MasterDatabaseResolver.ConnectionInfo connection, Long actor,
+            AuditSqlGenerator generator, AuditRuleContext context, int limit,
+            java.util.function.IntFunction<String> rowsSql) {
         if (generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METRIC) {
             throw invalid("表级指标检测没有行级数据，不支持抽查");
         }
@@ -655,8 +702,7 @@ public class QualityTaskEvaluationService {
                     ConnectionBudget.Role.WORKLOAD)) {
                 AuditSqlDialect.validateConnection(session.connection(), connection.getProductType());
                 populateMetadata(session.connection(), context, generator);
-                String generatedSql = errors ? generator.buildErrorDataSql(context, limit + 1)
-                        : generator.buildNormalDataSql(context, limit + 1);
+                String generatedSql = rowsSql.apply(limit + 1);
                 try (var cursor = session.query(scope, generatedSql, List.of())) {
                     page = cursor.fetch(scope, cursor.id(), Math.min(1000, limit + 1));
                     if (!page.exhausted() && page.rows().size() < limit + 1) {

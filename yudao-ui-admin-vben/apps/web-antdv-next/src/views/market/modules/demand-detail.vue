@@ -4,6 +4,7 @@ import type { DetailFieldItem } from '#/views/modeling/modelcommon/detail-field-
 
 import { computed, ref } from 'vue';
 
+import { useAccess } from '@vben/access';
 import { useVbenDrawer } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
@@ -64,6 +65,13 @@ const mode = ref<'hall' | 'match' | 'mine'>('hall');
 const identity = ref('closed');
 const access = useAccessStore();
 const user = useUserStore();
+const { hasAccessByCodes } = useAccess();
+const canConfirm = computed(
+  () =>
+    mode.value === 'mine' &&
+    [1, 2, 3, 7].includes(detail.value.status ?? -1) &&
+    hasAccessByCodes(['asset:demand:submit']),
+);
 const selectorOwner = computed(() =>
   JSON.stringify([
     identity.value,
@@ -395,7 +403,7 @@ async function accept() {
     <DetailFieldForm :fields="fields" class="mx-4" label-width="130px" />
     <div
       v-if="
-        mode === 'mine' &&
+        canConfirm &&
         detail.acceptanceStatus !== 1 &&
         (detail.status === 3 || detail.status === 7)
       "
@@ -489,7 +497,7 @@ async function accept() {
             {{ optionLabel(MATCH_STATUS_OPTIONS, item.status) }}
           </Tag>
           <Button
-            v-if="mode === 'mine' && item.status === 0"
+            v-if="canConfirm && item.status === 0"
             size="small"
             type="primary"
             @click="confirm(item, 1)"
@@ -498,7 +506,7 @@ async function accept() {
             接受并申请
           </Button>
           <Button
-            v-if="mode === 'mine' && item.status === 0"
+            v-if="canConfirm && item.status === 0"
             danger
             size="small"
             @click="confirm(item, 2)"

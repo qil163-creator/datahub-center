@@ -41,6 +41,15 @@ it('rejects empty or oversized names and missing category before a write', async
   }
   expect(mock.create).not.toHaveBeenCalled();
 });
+it('禁用或已移除类目不能提交新标签', async () => {
+  mock.categories.mockResolvedValue([{ id: '1', categoryName: '停用', status: 1 }]);
+  const s = await open({ categoryId: '1' });
+  s.form.name = '标签';
+  await s.save();
+  s.form.categoryId = '2';
+  await s.save();
+  expect(mock.create).not.toHaveBeenCalled();
+});
 it('loads the fresh disabled definition and sends revision while retaining status outside definition updates', async () => {
   const s = await open({
     id: '9007199254740993',
@@ -55,6 +64,8 @@ it('loads the fresh disabled definition and sends revision while retaining statu
       id: '9007199254740993',
       revision: 7,
       name: '新定义',
+      color: '#2255ff',
+      remark: '保留导入备注',
       status: undefined,
     }),
   );

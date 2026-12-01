@@ -59,7 +59,11 @@ const deletion = useObjectRequest(
     deleting.value = false;
   },
 );
-const execution = useObjectRequest();
+const submittingRun = ref(false);
+const execution = useObjectRequest(
+  () => '',
+  () => { submittingRun.value = false; },
+);
 const [FormModal, formModalApi] = useVbenModal({
   connectedComponent: Form,
   destroyOnClose: true,
@@ -124,7 +128,7 @@ function detail(row: GovernanceMetaCollectTaskApi.CollectTask) {
 }
 function instances(row: GovernanceMetaCollectTaskApi.CollectTask) {
   void router.push({
-    path: '/governance/metacollectinstance',
+    path: '/govern/metadata/metacollectinstance',
     query: { taskId: String(row.id) },
   });
 }
@@ -149,14 +153,21 @@ async function changeState(
   }
 }
 async function run(row: GovernanceMetaCollectTaskApi.CollectTask) {
-  if (row.id === undefined) return;
+  if (row.id === undefined || row.enabled !== 1 || submittingRun.value) return;
   const current = execution.begin();
-  await runMetaCollectTask(row.id);
-  if (!current()) return;
-  message.success('已触发采集，可在采集实例中查看进度与日志');
-  await load();
+  submittingRun.value = true;
+  try {
+    await runMetaCollectTask(row.id);
+    if (current()) {
+      message.success('已触发采集，可在采集实例中查看进度与日志');
+      await load();
+    }
+  } finally {
+    if (current()) submittingRun.value = false;
+  }
 }
 async function remove(rows = selected.value) {
+  if (rows.some((row) => row.enabled === 1)) return;
   const ids = rows.flatMap((row) => (row.id === undefined ? [] : [row.id]));
   if (ids.length === 0 || deleting.value) return;
   await confirm('确认删除选中的采集任务？已上线任务需要先下线。');
@@ -204,7 +215,7 @@ async function remove(rows = selected.value) {
                     type: 'default',
                     icon: ACTION_ICON.DELETE,
                     danger: true,
-                    disabled: !selected.length,
+                    disabled: !selected.length || selected.some((row) => row.enabled === 1),
                     loading: deleting,
                     auth: ['governance:meta-collect-task:delete'],
                     onClick: () => remove(),
@@ -311,6 +322,7 @@ async function remove(rows = selected.value) {
                 label: '执行一次',
                 icon: metadataIcon('play'),
                 auth: ['governance:meta-collect-task:run'],
+                disabled: row.enabled !== 1 || submittingRun,
                 popConfirm: {
                   title: '确认立即执行该采集任务？',
                   confirm: () => run(row),

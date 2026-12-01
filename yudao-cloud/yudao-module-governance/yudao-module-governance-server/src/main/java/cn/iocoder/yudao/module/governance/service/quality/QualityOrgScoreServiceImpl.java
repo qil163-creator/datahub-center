@@ -15,13 +15,15 @@ import org.springframework.validation.annotation.Validated;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.invalidParamException;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_RULE_SET_NOT_EXISTS;
 
 /**
@@ -37,7 +39,7 @@ import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALIT
 @Validated
 public class QualityOrgScoreServiceImpl implements QualityOrgScoreService {
 
-    private static final DateTimeFormatter PERIOD_FORMAT = DateTimeFormatter.ofPattern("yyyyMM");
+    private static final DateTimeFormatter PERIOD_FORMAT = DateTimeFormatter.ofPattern("uuuuMM");
 
     /** 无机构维度时的合计行 */
     private static final long ORG_ALL = 0L;
@@ -86,23 +88,29 @@ public class QualityOrgScoreServiceImpl implements QualityOrgScoreService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int calculateScore(Long ruleSetId, String periodStart, String periodEnd) {
-        QualityRuleSetDO ruleSet = ruleSetMapper.selectById(ruleSetId);
-        if (ruleSet == null) {
+        LocalDateTime rangeStart;
+        LocalDateTime rangeEnd;
+        try {
+            rangeStart = YearMonth.parse(periodStart, PERIOD_FORMAT).atDay(1).atStartOfDay();
+            rangeEnd = YearMonth.parse(periodEnd, PERIOD_FORMAT).plusMonths(1).atDay(1).atStartOfDay();
+        } catch (DateTimeParseException invalid) {
+            throw invalidParamException("评分周期须为有效的六位年月，例如 202612");
+        }
+        if (!rangeStart.isBefore(rangeEnd)) {
+            throw invalidParamException("开始周期不能晚于结束周期");
+        }
+        // 同一规则集的并发重算串行替换结果，空样本也必须清除旧评分。
+        if (ruleSetMapper.selectForUpdate(ruleSetId) == null) {
             throw exception(QUALITY_RULE_SET_NOT_EXISTS);
         }
-        List<Long> ruleIds = ruleSetItemMapper.selectListByRuleSetId(ruleSetId).stream()
-                .map(QualityRuleSetItemDO::getRuleId).distinct().toList();
-        long totalRuleCount = ruleIds.size();
-        // 周期（YYYYMM）→ 时间范围
-        LocalDateTime rangeStart = LocalDate.parse(periodStart + "01",
-                DateTimeFormatter.ofPattern("yyyyMMdd")).atStartOfDay();
-        LocalDateTime rangeEnd = LocalDate.parse(periodEnd + "01",
-                DateTimeFormatter.ofPattern("yyyyMMdd")).plusMonths(1).atStartOfDay();
+        orgScoreMapper.deleteByRuleSetAndPeriod(ruleSetId, periodStart, periodEnd);
+        Set<Long> ruleIds = ruleSetItemMapper.selectListByRuleSetId(ruleSetId).stream()
+                .map(QualityRuleSetItemDO::getRuleId).collect(Collectors.toSet());
         // 该规则集下任务在周期内的检测结果
         List<Long> taskIds = taskMapper.selectList(new LambdaQueryWrapperX<QualityTaskDO>()
                         .eq(QualityTaskDO::getRuleSetId, ruleSetId)).stream()
                 .map(QualityTaskDO::getId).toList();
-        if (taskIds.isEmpty() || totalRuleCount == 0) {
+        if (taskIds.isEmpty() || ruleIds.isEmpty()) {
             return 0;
         }
         List<QualityAuditLogDO> auditLogs = auditLogMapper.selectList(
@@ -119,58 +127,48 @@ public class QualityOrgScoreServiceImpl implements QualityOrgScoreService {
                         .in(QualityIssueDataDO::getTaskId, taskIds)
                         .ge(QualityIssueDataDO::getCheckTime, rangeStart)
                         .lt(QualityIssueDataDO::getCheckTime, rangeEnd));
-        // 机构键：优先数字 orgId，否则用机构编码（region_code 留存的分组字段原值）
-        Map<String, Set<Long>> orgFailedRules = new LinkedHashMap<>();
-        // 全部合计口径：规则在周期内有 FAIL 记录即为未达标
-        Set<Long> allFailedRules = auditLogs.stream()
-                .filter(log -> QualityAuditLogDO.RESULT_FAIL.equals(log.getResultType()))
-                .map(QualityAuditLogDO::getRuleId).filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        orgFailedRules.put("ALL", allFailedRules);
-        for (QualityIssueDataDO issue : issues) {
-            if (issue.getRuleId() == null
-                    || !QualityIssueDataDO.SCOPE_ORG.equals(issue.getStatScope())) {
-                continue;
-            }
-            String orgKey = issue.getOrgId() != null
-                    ? String.valueOf(issue.getOrgId())
-                    : StrUtil.trimToNull(issue.getRegionCode());
-            if (orgKey == null) {
-                continue;
-            }
-            orgFailedRules.computeIfAbsent(orgKey, k -> new HashSet<>()).add(issue.getRuleId());
+        Set<Long> executed = auditLogs.stream()
+                .filter(log -> QualityAuditLogDO.RESULT_PASS.equals(log.getResultType())
+                        || QualityAuditLogDO.RESULT_FAIL.equals(log.getResultType()))
+                .map(QualityAuditLogDO::getRuleId).filter(ruleIds::contains).collect(Collectors.toSet());
+        if (executed.isEmpty()) {
+            return 0;
         }
-        // 先删后插，支持重复计算
-        orgScoreMapper.deleteByRuleSetAndPeriod(ruleSetId, periodStart, periodEnd);
-        List<QualityOrgScoreDO> scores = new ArrayList<>();
-        for (Map.Entry<String, Set<Long>> entry : orgFailedRules.entrySet()) {
-            boolean isAll = "ALL".equals(entry.getKey());
-            Set<Long> executed = auditLogs.stream()
-                    .filter(log -> QualityAuditLogDO.RESULT_PASS.equals(log.getResultType())
-                            || QualityAuditLogDO.RESULT_FAIL.equals(log.getResultType()))
-                    .map(QualityAuditLogDO::getRuleId)
-                    .filter(ruleIds::contains)
-                    .collect(Collectors.toSet());
-            long failCount = entry.getValue().stream().filter(ruleIds::contains).count();
-            long executedCount = executed.size();
-            if (executedCount == 0) {
+        record Organization(Long id, String code) {}
+        Organization aggregate = new Organization(ORG_ALL, "ALL");
+        Map<Organization, Set<Long>> failedByOrg = new LinkedHashMap<>();
+        failedByOrg.put(aggregate, auditLogs.stream()
+                .filter(log -> QualityAuditLogDO.RESULT_FAIL.equals(log.getResultType()))
+                .map(QualityAuditLogDO::getRuleId).filter(executed::contains).collect(Collectors.toSet()));
+        for (QualityIssueDataDO issue : issues) {
+            if (!executed.contains(issue.getRuleId()) || !QualityIssueDataDO.SCOPE_ORG.equals(issue.getStatScope())) {
                 continue;
             }
-            long passCount = executedCount - failCount;
-            BigDecimal scoreRate = BigDecimal.valueOf(passCount * 100.0 / executedCount)
-                    .setScale(2, RoundingMode.HALF_UP);
+            String code = StrUtil.trimToNull(issue.getRegionCode());
+            if (code == null && issue.getOrgId() == null) {
+                continue;
+            }
+            Organization organization = new Organization(issue.getOrgId(),
+                    code != null ? code : issue.getOrgId().toString());
+            failedByOrg.computeIfAbsent(organization, ignored -> new HashSet<>()).add(issue.getRuleId());
+        }
+        List<QualityOrgScoreDO> scores = new ArrayList<>();
+        long executedCount = executed.size();
+        failedByOrg.forEach((org, failed) -> {
+            long passCount = executedCount - failed.size();
+            BigDecimal scoreRate = BigDecimal.valueOf(passCount * 100)
+                    .divide(BigDecimal.valueOf(executedCount), 2, RoundingMode.HALF_UP);
             scores.add(QualityOrgScoreDO.builder()
                     .ruleSetId(ruleSetId)
                     .periodStart(periodStart).periodEnd(periodEnd)
-                    .orgId(isAll ? ORG_ALL
-                            : (entry.getKey().matches("\\d+") ? Long.valueOf(entry.getKey()) : ORG_ALL))
-                    .orgName(isAll ? "全部机构" : "机构-" + entry.getKey())
-                    .orgCode(isAll ? "ALL" : entry.getKey())
+                    .orgId(Objects.requireNonNullElse(org.id(), ORG_ALL))
+                    .orgName(org.equals(aggregate) ? "全部机构" : "机构-" + org.code())
+                    .orgCode(org.code())
                     .scoreRate(scoreRate)
                     .passRuleCount(passCount)
                     .totalRuleCount(executedCount)
                     .build());
-        }
+        });
         // 按得分率排名
         scores.sort(Comparator.comparing(QualityOrgScoreDO::getScoreRate).reversed());
         for (int i = 0; i < scores.size(); i++) {

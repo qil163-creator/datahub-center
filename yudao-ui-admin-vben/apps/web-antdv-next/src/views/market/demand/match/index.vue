@@ -3,11 +3,13 @@ import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { MarketApi } from '#/api/asset/market';
 
 import { Page, useVbenDrawer } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
 import { message, Tag } from 'antdv-next';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
 import { closeMarketDemand, getMarketDemandPage } from '#/api/asset/market';
+import { sameResourceId } from '#/utils/resource-id';
 
 import DemandDetail from '../../modules/demand-detail.vue';
 import {
@@ -21,6 +23,8 @@ import {
 } from '../data';
 
 defineOptions({ name: 'MarketDemandMatch' });
+
+const userStore = useUserStore();
 
 const [DetailDrawer, detailDrawerApi] = useVbenDrawer({
   connectedComponent: DemandDetail,
@@ -101,7 +105,7 @@ async function handleReject(row: MarketApi.Demand) {
               danger: true,
               icon: ACTION_ICON.CLOSE,
               auth: ['asset:demand:match'],
-              ifShow: [1, 2].includes(row.status ?? -1),
+              ifShow: [1, 2].includes(row.status ?? -1) && !sameResourceId(row.applyUserId, userStore.userInfo?.userId),
               popConfirm: {
                 title: '确认驳回该需求？需求方将看到无法供给。',
                 confirm: () => handleReject(row),

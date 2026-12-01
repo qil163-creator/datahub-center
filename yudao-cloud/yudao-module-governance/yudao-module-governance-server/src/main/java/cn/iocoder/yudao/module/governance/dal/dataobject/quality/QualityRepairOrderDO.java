@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.governance.dal.dataobject.quality;
 
 import cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO;
+import cn.iocoder.yudao.module.governance.framework.mybatis.core.type.JsonbTypeHandler;
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.KeySequence;
 import com.baomidou.mybatisplus.annotation.TableField;
@@ -17,7 +18,7 @@ import java.time.LocalDateTime;
  *
  * @author Li
  */
-@TableName("dh_governance_quality_repair_order")
+@TableName(value = "dh_governance_quality_repair_order", autoResultMap = true)
 @KeySequence("dh_governance_quality_repair_order_seq")
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -103,6 +104,7 @@ public class QualityRepairOrderDO extends BaseDO {
     private String targetField;
 
     /** 修复配置JSON */
+    @TableField(typeHandler = JsonbTypeHandler.class)
     private String repairConfig;
 
     /** 修复SQL */

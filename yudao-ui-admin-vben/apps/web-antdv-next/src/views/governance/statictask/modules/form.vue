@@ -78,6 +78,7 @@ const getTitle = computed(() =>
 
 function databaseOptions() {
   return databases.value.map((db) => ({
+    disabled: db.productId !== 'POSTGRESQL',
     label: `${db.name}${db.usageType === 2 ? '（中台库）' : ''}`,
     value: db.id,
   }));
@@ -85,6 +86,7 @@ function databaseOptions() {
 
 function tableOptions(tables: FoundationDatabaseApi.DatabaseTable[]) {
   return tables.map((table) => ({
+    disabled: table.viewTable === true,
     label: table.remarks
       ? `${table.tableName}（${table.remarks}）`
       : table.tableName,
@@ -436,6 +438,7 @@ const [ModalComponent, modalApi] = useVbenModal({
       </div>
 
       <div class="static-task-form__section">源表与目标表</div>
+      <div class="form-item__tip">源表和目标表均须为 PostgreSQL 普通表。</div>
       <div class="static-task-form__grid">
         <div class="form-item">
           <label class="form-item__label form-item__label--required">

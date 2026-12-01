@@ -98,8 +98,9 @@ const [Modal, modalApi] = useVbenModal({
       </Button>
     </div>
     <pre class="metadata-log">{{
-      loading ? '正在读取日志…' : text || '暂无日志'
+      loading ? '正在读取日志…' : failed ? '日志读取失败' : text || '暂无日志'
     }}</pre>
+    <Button v-if="failed" type="link" @click="load">重新读取日志</Button>
   </Modal>
 </template>
 <style scoped>

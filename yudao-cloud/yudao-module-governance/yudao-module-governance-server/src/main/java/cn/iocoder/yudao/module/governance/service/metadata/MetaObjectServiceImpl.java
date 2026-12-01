@@ -7,6 +7,7 @@ import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.mybatis.core.util.MyBatisUtils;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.governance.dal.dataobject.standardelement.StandardMappingDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.standardelement.StandardElementDO;
@@ -1049,50 +1050,9 @@ public class MetaObjectServiceImpl implements MetaObjectService {
      */
     @Override
     public PageResult<MetaSearchHitVO> search(MetaSearchReqVO reqVO) {
-        Set<Long> extraTableIds = new HashSet<>();
-        List<MetaColumnDO> columnHits = List.of();
-        if (StrUtil.isNotBlank(reqVO.getKeyword())) {
-            columnHits = columnMapper.selectListByKeyword(reqVO.getKeyword(), 200);
-            extraTableIds.addAll(convertList(columnHits, MetaColumnDO::getTableId));
-        }
-        PageResult<MetaTableDO> pageResult = tableMapper.selectSearchPage(reqVO, extraTableIds);
-        Map<Long, MetaDbDO> dbMap = loadDbMap(pageResult.getList());
-        Map<Long, List<MetaColumnDO>> columnsByTable = new HashMap<>();
-        for (MetaColumnDO column : columnHits) {
-            columnsByTable.computeIfAbsent(column.getTableId(), key -> new ArrayList<>()).add(column);
-        }
-        List<MetaSearchHitVO> hits = new ArrayList<>();
-        for (MetaTableDO table : pageResult.getList()) {
-            MetaDbDO db = dbMap.get(table.getDbId());
-            boolean tableHit = matchesKeyword(reqVO.getKeyword(),
-                    table.getTableName(), table.getBusinessName(),
-                    table.getSourceComment(), table.getCustomComment());
-            if (tableHit || StrUtil.isBlank(reqVO.getKeyword())) {
-                hits.add(toTableHit(table, db, resolveHitField(reqVO.getKeyword(),
-                        table.getTableName(), table.getBusinessName(),
-                        table.getSourceComment(), table.getCustomComment())));
-            }
-            List<MetaColumnDO> matchedColumns = columnsByTable.getOrDefault(table.getId(), List.of());
-            for (MetaColumnDO column : matchedColumns) {
-                MetaSearchHitVO hit = new MetaSearchHitVO();
-                hit.setObjectType(MetaChangeDO.OBJECT_TYPE_COLUMN);
-                hit.setObjectId(column.getId());
-                hit.setTableId(table.getId());
-                hit.setDbName(db != null ? db.getDbName() : null);
-                hit.setTableName(table.getTableName());
-                hit.setColumnName(column.getColumnName());
-                hit.setBusinessName(column.getBusinessName());
-                hit.setComment(StrUtil.blankToDefault(column.getCustomComment(), column.getSourceComment()));
-                hit.setHitField(resolveHitField(reqVO.getKeyword(),
-                        column.getColumnName(), column.getBusinessName(),
-                        column.getSourceComment(), column.getCustomComment()));
-                hit.setStructVersion(table.getStructVersion());
-                hit.setPublishStatus(table.getPublishStatus());
-                hit.setSourceSystemName(db != null ? db.getSourceSystemName() : null);
-                hits.add(hit);
-            }
-        }
-        return new PageResult<>(hits, pageResult.getTotal());
+        var page = tableMapper.selectSearchHits(MyBatisUtils.buildPage(reqVO), reqVO,
+                StrUtil.blankToDefault(reqVO.getKeyword(), null));
+        return new PageResult<>(page.getRecords(), page.getTotal());
     }
 
     /**
@@ -1222,76 +1182,6 @@ public class MetaObjectServiceImpl implements MetaObjectService {
             items.add(item);
         }
         respVO.setRecentFails(items);
-    }
-
-    /**
-     * 加载数据库映射。
-     */
-    private Map<Long, MetaDbDO> loadDbMap(List<MetaTableDO> tables) {
-        if (CollUtil.isEmpty(tables)) {
-            return Map.of();
-        }
-        Set<Long> dbIds = new HashSet<>(convertList(tables, MetaTableDO::getDbId));
-        return convertMap(dbMapper.selectBatchIds(dbIds), MetaDbDO::getId);
-    }
-
-    /**
-     * 转换表命中。
-     */
-    private MetaSearchHitVO toTableHit(MetaTableDO table, MetaDbDO db, String hitField) {
-        MetaSearchHitVO hit = new MetaSearchHitVO();
-        hit.setObjectType(MetaChangeDO.OBJECT_TYPE_TABLE);
-        hit.setObjectId(table.getId());
-        hit.setTableId(table.getId());
-        hit.setDbName(db != null ? db.getDbName() : null);
-        hit.setTableName(table.getTableName());
-        hit.setBusinessName(table.getBusinessName());
-        hit.setComment(StrUtil.blankToDefault(table.getCustomComment(), table.getSourceComment()));
-        hit.setHitField(hitField);
-        hit.setStructVersion(table.getStructVersion());
-        hit.setPublishStatus(table.getPublishStatus());
-        hit.setSourceSystemName(db != null ? db.getSourceSystemName() : null);
-        return hit;
-    }
-
-    /**
-     * 比对关键词。
-     */
-    private boolean matchesKeyword(String keyword, String... values) {
-        if (StrUtil.isBlank(keyword)) {
-            return true;
-        }
-        String lower = keyword.toLowerCase();
-        for (String value : values) {
-            if (StrUtil.isNotBlank(value) && value.toLowerCase().contains(lower)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 解析元数据对象的命中字段。
-     */
-    private String resolveHitField(String keyword, String name, String businessName,
-            String sourceComment, String customComment) {
-        if (StrUtil.isBlank(keyword)) {
-            return "表";
-        }
-        String lower = keyword.toLowerCase();
-        if (StrUtil.isNotBlank(name) && name.toLowerCase().contains(lower)) {
-            return "名称";
-        }
-        if (StrUtil.isNotBlank(businessName) && businessName.toLowerCase().contains(lower)) {
-            return "业务名称";
-        }
-        if (StrUtil.isNotBlank(customComment) && customComment.toLowerCase().contains(lower)) {
-            return "平台注释";
-        }
-        if (StrUtil.isNotBlank(sourceComment) && sourceComment.toLowerCase().contains(lower)) {
-            return "源注释";
-        }
-        return "关联字段";
     }
 
     /**

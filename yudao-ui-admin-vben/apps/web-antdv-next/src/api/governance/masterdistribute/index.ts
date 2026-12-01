@@ -59,6 +59,7 @@ export namespace GovernanceMasterDistributeApi {
     port?: number;
     username?: string;
     password?: string;
+    passwordConfigured?: boolean;
     virtualHost?: string;
     exchange?: string;
     routingKey?: string;

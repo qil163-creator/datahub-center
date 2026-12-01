@@ -2,6 +2,8 @@
 spring:
   config:
     import:
+      - optional:file:${user.home}/.local/share/datahub/sensitive-policy-tls/governance-sensitive-policy.properties
+      - optional:file:${user.home}/.local/share/datahub/user-option-tls/governance-user-option.properties
       - optional:file:${user.home}/.local/share/datahub/asset-term-tls/governance.properties
       - optional:file:${user.home}/.local/share/datahub/metadata-collection-tls/governance-collection.properties
       - optional:file:${user.home}/.local/share/datahub/lineage-report-tls/governance.properties

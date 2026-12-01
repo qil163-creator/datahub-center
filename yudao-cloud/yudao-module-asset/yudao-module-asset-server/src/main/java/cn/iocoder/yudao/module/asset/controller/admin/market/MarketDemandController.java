@@ -34,7 +34,7 @@ public class MarketDemandController {
             successCondition = "{{#_ret.code == 0 && #_ret.data != false}}")
     @PostMapping("/create")
     @Operation(summary = "创建数据需求")
-    @PreAuthorize("@ss.hasPermission('asset:demand:create')")
+    @PreAuthorize("@ss.hasPermission('asset:demand:create') && (#reqVO.publish != true || @ss.hasPermission('asset:demand:submit'))")
     public CommonResult<Long> createDemand(@Valid @RequestBody MarketDemandSaveReqVO reqVO) {
         return success(marketDemandService.createDemand(reqVO));
     }
@@ -89,7 +89,7 @@ public class MarketDemandController {
             successCondition = "{{#_ret.code == 0 && #_ret.data != false}}")
     @PutMapping("/close")
     @Operation(summary = "关闭、撤销或驳回需求")
-    @PreAuthorize("@ss.hasAnyPermissions('asset:demand:close', 'asset:demand:match')")
+    @PreAuthorize("@ss.hasPermission('asset:demand:match') || (#reqVO.status != 6 && @ss.hasPermission('asset:demand:close'))")
     public CommonResult<Boolean> closeDemand(@Valid @RequestBody MarketDemandCloseReqVO reqVO) {
         marketDemandService.closeDemand(reqVO);
         return success(true);

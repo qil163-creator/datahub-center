@@ -8,6 +8,7 @@ import cn.iocoder.yudao.framework.security.core.LoginUser;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.bpm.api.task.BpmProcessInstanceApi;
+import cn.iocoder.yudao.module.bpm.enums.task.BpmProcessInstanceStatusEnum;
 import cn.iocoder.yudao.module.governance.controller.admin.master.vo.*;
 import cn.iocoder.yudao.module.governance.dal.dataobject.master.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.master.*;
@@ -216,6 +217,25 @@ class MasterDataWorkflowTest {
     }
 
     @Test
+    void reconcileStartsProcessIfInitialLookupFailedBeforeAnyCreateAttempt() {
+        model.setApprovalProcessKey("master_review");
+        when(bpm.getProcessInstanceIdByBusinessKey(anyString(), anyString()))
+                .thenThrow(new IllegalStateException("流程查询暂不可用"))
+                .thenReturn(CommonResult.success(null));
+        when(bpm.createProcessInstance(eq(99L), any())).thenReturn(CommonResult.success("process-recovered"));
+        when(bpm.getProcessInstanceStatus("process-recovered")).thenReturn(
+                CommonResult.success(BpmProcessInstanceStatusEnum.RUNNING.getStatus()));
+
+        Long id = service.submit(request()).getId();
+        assertEquals("WAIT_START", changes.get(id).getStatus());
+        verify(bpm, never()).createProcessInstance(anyLong(), any());
+
+        assertEquals("PENDING", service.reconcile(id).getStatus());
+        assertEquals("process-recovered", changes.get(id).getProcessInstanceId());
+        verify(bpm, times(1)).createProcessInstance(anyLong(), any());
+    }
+
+    @Test
     void bpmStartTimeoutIsNotRetriedBlindly() {
         model.setApprovalProcessKey("master_review");
         when(bpm.getProcessInstanceIdByBusinessKey(anyString(), anyString())).thenReturn(CommonResult.success(null));
@@ -251,6 +271,7 @@ class MasterDataWorkflowTest {
     @Test void actualSecurityProxyRequiresPermissionForTheRequestedOperation() {
         try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
             context.getBeanFactory().registerSingleton("masterDataService", data);
+            context.getBeanFactory().registerSingleton("importService", mock(MasterDataImportService.class));
             context.getBeanFactory().registerSingleton("modelService", mock(MasterModelService.class));
             var changeService = mock(MasterDataChangeService.class);
             context.getBeanFactory().registerSingleton("changeService", changeService);

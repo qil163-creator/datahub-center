@@ -25,7 +25,7 @@ public class ApiLogPageReqVO extends PageParam {
     private Integer status;
 
     @Schema(description = "拒绝阶段")
-    @jakarta.validation.constraints.Pattern(regexp = "AUTH|GRANT|CONTRACT|IP|RATE|BREAKER|EXECUTE")
+    @jakarta.validation.constraints.Pattern(regexp = "AUTH|GRANT|CONTRACT|IP|RATE|BREAKER|CONCURRENCY|QUOTA|EXECUTE")
     private String rejectStage;
 
     @Schema(description = "请求追踪编号")

@@ -1,7 +1,7 @@
 package cn.iocoder.yudao.module.dataforge.controller.admin.fill;
 
-import com.mzt.logapi.starter.annotation.LogRecord;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmStartSelectNodeRespDTO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillDraftSnapshotRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillOperationApplyReqVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillOperationApplyRespVO;
@@ -15,6 +15,7 @@ import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillWorkItemTr
 import cn.iocoder.yudao.module.dataforge.service.fill.FillDraftService;
 import cn.iocoder.yudao.module.dataforge.service.fill.FillSubmissionService;
 import cn.iocoder.yudao.module.dataforge.service.fill.FillWorkItemService;
+import com.mzt.logapi.starter.annotation.LogRecord;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -241,6 +242,14 @@ public class FillWorkItemController {
     public CommonResult<FillOperationApplyRespVO> reuse(@PathVariable("id") Long id,
             @Valid @RequestBody cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillReuseReqVO reqVO) {
         return success(draftService.reuse(id, reqVO));
+    }
+
+    @GetMapping("/{id}/approval-nodes")
+    @Operation(summary = "获得本次报送需要选择审批人的节点")
+    @PreAuthorize("@ss.hasPermission('dataforge:fill-work-item:submit')")
+    public CommonResult<List<BpmStartSelectNodeRespDTO>> getApprovalNodes(@PathVariable("id") Long id,
+            @RequestParam(value = "emptyReport", defaultValue = "false") boolean emptyReport) {
+        return success(submissionService.getApprovalNodes(id, emptyReport));
     }
 
     @PostMapping("/{id}/submit")

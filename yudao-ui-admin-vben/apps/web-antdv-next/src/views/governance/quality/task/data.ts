@@ -356,9 +356,24 @@ export function editableEvaluation(value: QualityTaskApi.Evaluation) {
   }
   return copy;
 }
+export function hasTemplateEvaluations(value: QualityTaskApi.Task) {
+  return value.evaluations?.some((rule) => rule.ruleCode === 'TEMPLATE_FIELD') ?? false;
+}
+
+export function hasLinkedRules(value: QualityTaskApi.Task) {
+  return (value.evaluations?.length ?? 0) === 0 &&
+    (value.ruleSetId != null || !!value.ruleIds?.length);
+}
+
 export function taskPayload(value: QualityTaskApi.Task): QualityTaskApi.Task {
   const copy = JSON.parse(JSON.stringify(value)) as QualityTaskApi.Task;
-  delete copy.objectIds;
-  delete copy.ruleIds;
+  delete copy.linkedRules;
+  if (hasLinkedRules(value) || hasTemplateEvaluations(value)) {
+    delete copy.objects;
+    delete copy.evaluations;
+  } else {
+    delete copy.objectIds;
+    delete copy.ruleIds;
+  }
   return copy;
 }

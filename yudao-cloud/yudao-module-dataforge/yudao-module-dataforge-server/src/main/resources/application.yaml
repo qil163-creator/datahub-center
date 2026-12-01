@@ -40,6 +40,12 @@ logging:
   file:
     name: ${user.home}/logs/${spring.application.name}.log # 日志文件名，全路径
 
+# 保持通用默认值和 profile 导入在同一文档，允许环境配置覆盖。
+yudao:
+  dataforge:
+    fill:
+      ods-database-id: ${DATAFORGE_FILL_ODS_DATABASE_ID:}
+
 --- #################### 接口文档配置 ####################
 
 springdoc:

@@ -6,6 +6,8 @@ import type { GovernanceMasterManageApi } from '#/api/governance/mastermanage';
 import { DICT_TYPE } from '@vben/constants';
 import { getDictOptions } from '@vben/hooks';
 
+import { z } from '#/adapter/form';
+
 export interface ModelOption {
   label: string;
   value: GovernanceMasterManageApi.Id;
@@ -75,6 +77,7 @@ export function useGridColumns(): VxeTableGridOptions<GovernanceMasterManageApi.
 export function useFormSchema(
   getModels: () => ModelOption[],
   getFields: () => GovernanceMasterDataApi.Column[],
+  isEditing: () => boolean,
 ): VbenFormSchema[] {
   return [
     {
@@ -87,6 +90,7 @@ export function useFormSchema(
         options: getModels(),
         showSearch: true,
         optionFilterProp: 'label',
+        disabled: isEditing(),
         placeholder: '请选择所属模型',
       }),
     },
@@ -94,8 +98,12 @@ export function useFormSchema(
       fieldName: 'code',
       label: '规则编码',
       component: 'Input',
-      rules: 'required',
-      componentProps: { maxlength: 64, placeholder: '请输入规则编码' },
+      rules: z
+        .string()
+        .min(1, '请输入规则编码')
+        .max(100)
+        .regex(/^[A-Z][A-Z0-9_]*$/i, '以英文字母开头，只能包含字母、数字和下划线'),
+      componentProps: { maxlength: 100, placeholder: '请输入规则编码' },
     },
     {
       fieldName: 'name',

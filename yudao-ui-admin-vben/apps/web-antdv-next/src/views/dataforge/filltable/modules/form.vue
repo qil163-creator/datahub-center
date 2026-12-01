@@ -7,8 +7,10 @@ import { useVbenModal } from '@vben/common-ui';
 
 import { message } from 'antdv-next';
 
+import { getDatabaseSimpleList } from '#/api/dataforge/database';
 import {
   createFillTable,
+  getFillOdsTarget,
   getFillTable,
   getFillTableColumnList,
   updateFillTable,
@@ -87,26 +89,46 @@ const [Modal, modalApi] = useVbenModal({
     const data = modalApi.getData() as
       | DataforgeFillTableApi.FillTable
       | undefined;
-    if (!data?.id) {
-      return;
-    }
     modalApi.lock();
     try {
-      const [detail, columns] = await Promise.all([
-        getFillTable(data.id),
-        getFillTableColumnList(data.id),
-      ]);
-      // 弹窗已关闭或重新打开了另一张表：丢弃旧响应
+      if (data?.id) {
+        const [detail, columns] = await Promise.all([
+          getFillTable(data.id),
+          getFillTableColumnList(data.id),
+        ]);
+        if (request !== openRequest) return;
+        const ods = detail.tableEngName?.startsWith('ods_') ?? false;
+        const databases = ods ? [] : await getDatabaseSimpleList();
+        const targets = databases.map((item) => ({
+          label: item.name ?? String(item.id),
+          value: item.id,
+        }));
+        if (request !== openRequest) return;
+        if (detail.databaseId != null && !targets.some((target) => target.value === detail.databaseId)) {
+          targets.push({ value: detail.databaseId, label: detail.databaseName ?? String(detail.databaseId) });
+        }
+        editingId.value = detail.id;
+        await formApi.updateSchema([
+          { fieldName: 'databaseId', componentProps: { disabled: ods, options: targets, showSearch: true, optionFilterProp: 'label' } },
+          { fieldName: 'tableEngName', componentProps: { prefix: '', maxlength: 64, placeholder: '物理表英文名' } },
+        ]);
+        await setBusinessKeyOptions(businessKeyOptions(columns), rollupGroupOptions(columns));
+        if (request === openRequest) await formApi.setValues(toFillTableFormValues(detail));
+      } else {
+        editingId.value = undefined;
+        const target = await getFillOdsTarget();
+        if (request !== openRequest) return;
+        await formApi.updateSchema([
+          { fieldName: 'databaseId', componentProps: { disabled: true, options: [{ value: target.id, label: target.name }] } },
+          { fieldName: 'tableEngName', componentProps: { prefix: 'ods_', maxlength: 59, placeholder: '如 student_info' } },
+        ]);
+        if (request === openRequest) await formApi.setValues({ databaseId: target.id });
+      }
+    } catch {
       if (request !== openRequest) return;
-      editingId.value = detail.id;
-      await setBusinessKeyOptions(businessKeyOptions(columns), rollupGroupOptions(columns));
-      await formApi.setValues(toFillTableFormValues(detail));
-    } catch (error) {
-      console.error(error);
-      message.error('加载表单数据失败，请稍后重试');
       await modalApi.close();
     } finally {
-      modalApi.unlock();
+      if (request === openRequest) modalApi.unlock();
     }
   },
 });

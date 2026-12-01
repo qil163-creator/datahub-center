@@ -18,6 +18,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
 import java.util.HashSet;
@@ -87,10 +88,9 @@ public class SafetyStaticTaskServiceImpl implements SafetyStaticTaskService {
      *  @param id 编号
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void deleteTask(Long id) {
-        validateTaskExists(id);
-        validateTaskNotRunning(id);
-        taskMapper.deleteById(id);
+        deleteTaskListByIds(List.of(id));
     }
 
     /**
@@ -99,9 +99,16 @@ public class SafetyStaticTaskServiceImpl implements SafetyStaticTaskService {
      *  @param ids 编号列表
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void deleteTaskListByIds(List<Long> ids) {
-        for (Long id : ids) {
-            validateTaskExists(id);
+        for (Long id : ids.stream().distinct().sorted().toList()) {
+            SafetyStaticTaskDO task = taskMapper.selectOneForUpdate(SafetyStaticTaskDO::getId, id);
+            if (task == null) {
+                throw exception(STATIC_TASK_NOT_EXISTS);
+            }
+            if (!SafetyStaticTaskDO.STATUS_DISABLE.equals(task.getStatus())) {
+                throw exception(STATIC_TASK_CONFIG_INVALID, "上线的任务不能删除，请先下线");
+            }
             validateTaskNotRunning(id);
         }
         taskMapper.deleteByIds(ids);

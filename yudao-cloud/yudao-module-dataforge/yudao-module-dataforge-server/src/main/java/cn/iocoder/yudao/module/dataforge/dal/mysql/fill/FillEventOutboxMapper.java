@@ -43,6 +43,22 @@ public interface FillEventOutboxMapper extends BaseMapperX<FillEventOutboxDO> {
                 .last("LIMIT " + limit));
     }
 
+    default FillEventOutboxDO selectStartEvent(String eventType, Long submissionId) {
+        return selectOne(FillEventOutboxDO::getEventType, eventType, FillEventOutboxDO::getBizId, submissionId);
+    }
+
+    @Update("UPDATE dh_dataforge_fill_event_outbox SET next_retry_time = #{now}, update_time = #{now} "
+            + "WHERE biz_id = #{submissionId} AND event_type = #{eventType} AND status = 3 AND deleted = 0")
+    int rescheduleFailedStart(@Param("submissionId") Long submissionId, @Param("eventType") String eventType,
+            @Param("now") LocalDateTime now);
+
+    /** 与投递领取争用同一行；撤回事务回滚时继续投递。 */
+    @Update("UPDATE dh_dataforge_fill_event_outbox SET deleted = 1, update_time = CURRENT_TIMESTAMP "
+            + "WHERE id = #{id} AND status = #{status} AND status IN (0, 3) AND retry_count = #{retryCount} "
+            + "AND deleted = 0")
+    int cancelUnclaimedStart(@Param("id") Long id, @Param("status") Integer status,
+            @Param("retryCount") Integer retryCount);
+
     /**
      * 管理员切换任务审批流程版本后，把该任务下失败待重试的“启动审批”事件改为立即到期，
      * 由投递 Job 按新版本重新发起；成功、发送中的事件不受影响。

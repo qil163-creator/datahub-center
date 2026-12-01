@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.fill;
 
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmStartSelectNodeRespDTO;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
@@ -7,6 +8,7 @@ import cn.hutool.crypto.digest.DigestUtil;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillDraftSnapshotRespVO;
+import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillOperationApplyReqVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillSubmissionPreviewRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillSubmissionRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillSubmitReqVO;
@@ -60,6 +62,9 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
     private FillDraftRowMapper draftRowMapper;
 
     @Resource
+    private FillDraftService draftService;
+
+    @Resource
     private FillSubmissionMapper submissionMapper;
 
     @Resource
@@ -104,6 +109,18 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
     @Resource
     private FillHierarchyService hierarchyService;
 
+    @Override
+    public List<BpmStartSelectNodeRespDTO> getApprovalNodes(Long workItemId, boolean emptyReport) {
+        Long userId = SecurityFrameworkUtils.getLoginUserId();
+        FillWorkItemDO item = workItemService.getWorkItemValidated(workItemId);
+        workItemService.checkEditPermission(item, userId);
+        if (item.getParentWorkItemId() != null) {
+            return List.of();
+        }
+        int rowCount = emptyReport ? 0 : Objects.requireNonNullElse(item.getDraftRowCount(), 0);
+        return bpmAdapter.getStartSelectNodes(item, taskMapper.selectById(item.getTaskId()), userId, rowCount);
+    }
+
     /**
      * 提交：状态与 serverVersion 的工作项 CAS 冻结草稿（旧编辑事务此后必然 CAS 失败），
      *  服务端重读草稿执行强校验；通过则生成不可变快照并经 Outbox 可靠启动 BPM，
@@ -122,14 +139,48 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
         Integer fromStatus = item.getStatus();
         // 有下级时：下级须全部审核通过，且已按最新数据汇总
         hierarchyService.checkReadyToSubmit(item);
+        FillTaskDO task = taskMapper.selectById(item.getTaskId());
+        Map<String, List<Long>> selected = reqVO.getStartUserSelectAssignees() == null
+                ? Map.of() : reqVO.getStartUserSelectAssignees();
+        if (item.getParentWorkItemId() == null) {
+            int count = FillSubmissionTypeEnum.EMPTY.getType().equals(reqVO.getSubmissionType())
+                    ? 0 : Objects.requireNonNullElse(item.getDraftRowCount(), 0);
+            if (task == null) {
+                throw exception(FILL_TASK_NOT_EXISTS);
+            }
+            boolean needsFreeze = StrUtil.isBlank(task.getProcessDefinitionId());
+            if (needsFreeze) {
+                task.setProcessDefinitionId(bpmAdapter.requireActiveDefinition(task.getProcessDefinitionKey()));
+            }
+            bpmAdapter.validateSelection(bpmAdapter.getStartSelectNodes(item, task, userId, count), selected);
+            if (needsFreeze && taskMapper.freezeProcessDefinitionIfAbsent(task.getId(), task.getProcessDefinitionId()) == 0
+                    && !Objects.equals(task.getProcessDefinitionId(), taskMapper.selectById(task.getId()).getProcessDefinitionId())) {
+                throw exception(FILL_OPERATION_INVALID, "审批流程版本已变化，请重新选择审批人");
+            }
+        }
         // 人员、部门字段的可选范围来自 system 服务：在冻结（持有行锁）之前预取
         FillTableVersionDO version = tableVersionService.getTableVersion(item.getTableVersionId());
         Map<String, java.util.Set<String>> personScopes =
                 controlService.preloadPersonScopes(item, parseFields(version.getFieldSchema()));
 
+        long expectedVersion = reqVO.getExpectedVersion();
+        boolean clearDraft = Boolean.TRUE.equals(reqVO.getClearDraftRows());
+        if (clearDraft) {
+            if (!FillSubmissionTypeEnum.EMPTY.getType().equals(reqVO.getSubmissionType())
+                    || correctionService.hasActiveCorrection(workItemId)) {
+                throw exception(FILL_OPERATION_INVALID, "仅零上报时允许清空草稿，更正提交请保留数据行");
+            }
+            // 删除操作、版本推进、冻结和提交快照共用事务；下游任一步失败都保留原草稿。
+            List<FillDraftRowDO> draftRows = draftRowMapper.selectListByWorkItemId(workItemId);
+            if (!draftRows.isEmpty()) {
+                expectedVersion = clearRowsForEmptyReport(workItemId, expectedVersion, draftRows);
+                fromStatus = workItemMapper.selectById(workItemId).getStatus();
+            }
+        }
+
         // 1. 冻结 CAS：状态 + serverVersion 同时匹配，并发提交只有一个成功
         int frozen = workItemMapper.compareAndSetStatusWithVersion(workItemId, fromStatus,
-                FillWorkItemStatusEnum.SUBMIT_VALIDATING.getStatus(), reqVO.getExpectedVersion());
+                FillWorkItemStatusEnum.SUBMIT_VALIDATING.getStatus(), expectedVersion);
         if (frozen == 0) {
             FillWorkItemDO latest = workItemMapper.selectById(workItemId);
             if (latest != null && !FillWorkItemStatusEnum.EDITABLE_STATUSES.contains(latest.getStatus())) {
@@ -166,13 +217,18 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
                 .displayRowNo(issue.getDisplayRowNo())
                 .message(issue.getMessage())
                 .build()));
+        FillSubmitRespVO respVO = new FillSubmitRespVO();
+        respVO.setServerVersion(expectedVersion + 1);
+        respVO.setIssues(issues);
         if (hasError) {
+            if (clearDraft) {
+                // 结构化校验失败通常会提交问题清单；已请求清空时必须整体回滚。
+                throw exception(FILL_SUBMISSION_VALIDATE_FAILED, issues.size());
+            }
             // 3a. 校验失败：回到原状态（首提回填报中，整改提回整改中）
             workItemMapper.compareAndSetStatus(workItemId,
                     FillWorkItemStatusEnum.SUBMIT_VALIDATING.getStatus(), fromStatus);
-            FillSubmitRespVO respVO = new FillSubmitRespVO();
             respVO.setSuccess(false);
-            respVO.setIssues(issues);
             return respVO;
         }
 
@@ -188,7 +244,7 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
                 .snapshotHash(computeSnapshotHash(rows))
                 .emptyReason(FillSubmissionTypeEnum.EMPTY.getType().equals(submissionType)
                         ? reqVO.getEmptyReason() : null)
-                .serverVersionAtSubmit(reqVO.getExpectedVersion() + 1)
+                .serverVersionAtSubmit(respVO.getServerVersion())
                 .submitterUserId(userId)
                 .submitTime(LocalDateTime.now())
                 .approvalStatus(item.getParentWorkItemId() != null
@@ -226,7 +282,6 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
             update.setAttemptCount(attemptNo);
             update.setSubmissionType(submissionType);
             workItemMapper.updateById(update);
-            FillTaskDO task = taskMapper.selectById(item.getTaskId());
             List<Long> parentAssignees = convertList(assigneeMapper.selectValidListByWorkItemId(
                     item.getParentWorkItemId()), FillAssigneeDO::getUserId);
             notifyService.sendToUsers(FillNotifyTypeEnum.CHILD_SUBMITTED, task, item, parentAssignees, null);
@@ -235,12 +290,10 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
             notifyService.sendToUsers(FillNotifyTypeEnum.SUBMITTED_BY_OTHER, task, item, otherAssignees, null);
             registerStatusBroadcast(workItemId, FillWorkItemStatusEnum.APPROVING.getStatus());
             hierarchyService.notifyChildrenChanged(item.getParentWorkItemId());
-            FillSubmitRespVO respVO = new FillSubmitRespVO();
             respVO.setSuccess(true);
             respVO.setSubmissionId(submission.getId());
             respVO.setAttemptNo(attemptNo);
             respVO.setRowCount(rows.size());
-            respVO.setIssues(issues);
             return respVO;
         }
 
@@ -262,23 +315,33 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
 
         // 5. 可靠事件：Outbox 启动 BPM（BPM 短暂不可用不丢提交，Job 自动重试）
         insertOutbox(FillEventTypeEnum.FILL_BPM_START_REQUESTED, "SUBMISSION", submission.getId(),
-                Map.of("submissionId", submission.getId(), "workItemId", workItemId));
+                Map.of("submissionId", submission.getId(), "workItemId", workItemId, "startUserSelectAssignees", selected));
 
         // 6. 通知其他填报人 + 房间广播状态变化
-        FillTaskDO task = taskMapper.selectById(item.getTaskId());
         List<Long> otherAssignees = convertList(assigneeMapper.selectValidListByWorkItemId(workItemId),
                 FillAssigneeDO::getUserId).stream().filter(id -> !Objects.equals(id, userId)).toList();
         notifyService.sendToUsers(FillNotifyTypeEnum.SUBMITTED_BY_OTHER, task, item, otherAssignees, null);
         registerStatusBroadcast(workItemId, FillWorkItemStatusEnum.WAIT_BPM_START.getStatus());
 
-        FillSubmitRespVO respVO = new FillSubmitRespVO();
         respVO.setSuccess(true);
         respVO.setSubmissionId(submission.getId());
         respVO.setAttemptNo(attemptNo);
         respVO.setRowCount(rows.size());
-        // 仅有警告时提交成功，把警告一并返回供前端提示
-        respVO.setIssues(issues);
         return respVO;
+    }
+
+    private long clearRowsForEmptyReport(Long workItemId, long expectedVersion, List<FillDraftRowDO> rows) {
+        FillOperationApplyReqVO request = new FillOperationApplyReqVO();
+        request.setClientSessionId("empty-report");
+        request.setExpectedVersion(expectedVersion);
+        request.setOperations(convertList(rows, row -> {
+            FillOperationApplyReqVO.OperationItem op = new FillOperationApplyReqVO.OperationItem();
+            op.setClientOpId("empty-" + IdUtil.fastSimpleUUID());
+            op.setOpType(FillOperationTypeEnum.REMOVE_ROW.getType());
+            op.setRowId(row.getRowId());
+            return op;
+        }));
+        return draftService.applyOperations(workItemId, request).getServerVersion();
     }
 
     /**
@@ -308,6 +371,11 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
             registerStatusBroadcast(submission.getWorkItemId(), FillWorkItemStatusEnum.REWORKING.getStatus());
             return;
         }
+        if (FillApprovalStatusEnum.WAIT_START.getStatus().equals(submission.getApprovalStatus())
+                && StrUtil.isBlank(submission.getProcessInstanceId())) {
+            withdrawWaiting(submission, reason);
+            return;
+        }
         if (!FillApprovalStatusEnum.APPROVING.getStatus().equals(submission.getApprovalStatus())
                 || StrUtil.isBlank(submission.getProcessInstanceId())) {
             throw exception(FILL_WORK_ITEM_STATUS_INVALID, "非审批中");
@@ -324,6 +392,48 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
         registerStatusBroadcast(submission.getWorkItemId(), FillWorkItemStatusEnum.REWORKING.getStatus());
     }
 
+    @Override
+    public void retryApprovalStart(Long submissionId) {
+        FillSubmissionDO submission = validateSubmissionExists(submissionId);
+        if (!Objects.equals(submission.getSubmitterUserId(), SecurityFrameworkUtils.getLoginUserId())) {
+            throw exception(FILL_SUBMISSION_NOT_SUBMITTER);
+        }
+        if (!FillApprovalStatusEnum.WAIT_START.getStatus().equals(submission.getApprovalStatus())
+                || outboxMapper.rescheduleFailedStart(submissionId,
+                FillEventTypeEnum.FILL_BPM_START_REQUESTED.getType(), LocalDateTime.now()) != 1) {
+            throw exception(FILL_WORK_ITEM_STATUS_INVALID, "没有可重试的审批启动事件，请刷新提交历史");
+        }
+    }
+
+    private void withdrawWaiting(FillSubmissionDO submission, String reason) {
+        FillEventOutboxDO event = outboxMapper.selectStartEvent(
+                FillEventTypeEnum.FILL_BPM_START_REQUESTED.getType(), submission.getId());
+        FillTaskDO task = taskMapper.selectById(submission.getTaskId());
+        // 未领取的事件可直接撤回。对已失败的事件只接受能够确定发生在启动前的配置错误。
+        String noVersion = exception(FILL_TASK_PROCESS_NO_ACTIVE_VERSION, task.getProcessDefinitionKey()).getMessage();
+        boolean unclaimed = event != null && FillOutboxStatusEnum.PENDING.getStatus().equals(event.getStatus())
+                && Integer.valueOf(0).equals(event.getRetryCount());
+        boolean refused = event != null && FillOutboxStatusEnum.FAILED.getStatus().equals(event.getStatus())
+                && (noVersion.equals(event.getErrorMessage()) || StrUtil.startWith(event.getErrorMessage(),
+                        FillBpmAdapter.START_REJECTED_PREFIX));
+        if (!(unclaimed || refused)
+                || outboxMapper.cancelUnclaimedStart(event.getId(), event.getStatus(), event.getRetryCount()) != 1) {
+            throw exception(FILL_WORK_ITEM_STATUS_INVALID, "审批启动正在处理，请稍后刷新后撤回");
+        }
+        if (refused && StrUtil.isNotBlank(bpmAdapter.findProcessInstanceIdByBusinessKey(
+                task.getProcessDefinitionKey(), submission.getId()))) {
+            throw exception(FILL_WORK_ITEM_STATUS_INVALID, "流程已启动，请刷新审批状态后撤回");
+        }
+        if (workItemMapper.compareAndSetStatus(submission.getWorkItemId(),
+                FillWorkItemStatusEnum.WAIT_BPM_START.getStatus(), FillWorkItemStatusEnum.REWORKING.getStatus()) != 1) {
+            throw exception(FILL_WORK_ITEM_STATUS_INVALID, "审批状态已变化");
+        }
+        markApprovalFinished(submission.getId(), FillApprovalStatusEnum.WITHDRAWN,
+                StrUtil.blankToDefault(reason, "提交人撤回"));
+        correctionService.reopenBySubmissionId(submission.getId());
+        registerStatusBroadcast(submission.getWorkItemId(), FillWorkItemStatusEnum.REWORKING.getStatus());
+    }
+
     /**
      * 工作项的全部提交记录（按提交次数倒序）
      *
@@ -335,7 +445,28 @@ public class FillSubmissionServiceImpl implements FillSubmissionService {
         Long userId = SecurityFrameworkUtils.getLoginUserId();
         FillWorkItemDO item = workItemService.getWorkItemValidated(workItemId);
         workItemService.checkViewPermission(item, userId);
-        return convertList(submissionMapper.selectListByWorkItemId(workItemId), this::convert);
+        var submissions = convertList(submissionMapper.selectListByWorkItemId(workItemId), this::convert);
+        // 每个工作项同时最多有一次待启动审批，历史已完成记录无需读取投递状态。
+        submissions.stream().filter(s -> FillApprovalStatusEnum.WAIT_START.getStatus().equals(s.getApprovalStatus()))
+                .findFirst().ifPresent(waiting -> {
+                    var event = outboxMapper.selectStartEvent(FillEventTypeEnum.FILL_BPM_START_REQUESTED.getType(),
+                            waiting.getId());
+                    if (event == null) {
+                        return;
+                    }
+                    waiting.setStartDeliveryStatus(event.getStatus());
+                    if (FillOutboxStatusEnum.FAILED.getStatus().equals(event.getStatus())) {
+                        waiting.setStartNextRetryTime(event.getNextRetryTime());
+                        String error = event.getErrorMessage();
+                        if (StrUtil.startWith(error, FillBpmAdapter.START_REJECTED_PREFIX)
+                                || StrUtil.startWith(error, "审批流程【")) {
+                            waiting.setStartFailureReason(error);
+                        } else {
+                            waiting.setStartFailureReason("审批服务未确认启动，系统将在重试前核对已有流程实例");
+                        }
+                    }
+                });
+        return submissions;
     }
 
     /**

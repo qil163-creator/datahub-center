@@ -43,6 +43,7 @@ final class MasterMqFixture implements AutoCloseable {
         var result = new StatementResultSet(); result.setResultset(rows);
         var operator = mock(IDatabaseOperator.class); when(operator.queryTableData(anyString(), anyString(), anyList())).thenReturn(result);
         when(coordinator.begin(run)).thenReturn(true);
+        when(coordinator.progress(eq(run), anyList())).thenReturn(true);
         ReflectionTestUtils.setField(executor, "distributeMapper", tasks);
         ReflectionTestUtils.setField(executor, "modelMapper", models);
         ReflectionTestUtils.setField(executor, "columnMapper", columns);

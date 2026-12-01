@@ -288,6 +288,9 @@ defineExpose({ open });
           allow-clear
           placeholder="请选择字段选择策略"
         />
+        <div v-if="formData.fieldSelectStrategy" class="text-muted-foreground mt-1 text-xs">
+          物化时固定字段及规则配置。支持非空、正则、长度、唯一和组合唯一校验。
+        </div>
       </FormItem>
       <FormItem label="调度类型" name="scheduleType">
         <Select

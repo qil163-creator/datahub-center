@@ -171,7 +171,7 @@ export function approveMasterData(data: {
   id: GovernanceMasterManageApi.Id;
   remark?: string;
 }) {
-  return requestClient.put<boolean>(
+  return requestClient.put<GovernanceMasterManageApi.Approval>(
     '/governance/master-approval/approve',
     data,
   );
@@ -180,10 +180,10 @@ export function rejectMasterData(data: {
   id: GovernanceMasterManageApi.Id;
   remark?: string;
 }) {
-  return requestClient.put<boolean>('/governance/master-approval/reject', data);
+  return requestClient.put<GovernanceMasterManageApi.Approval>('/governance/master-approval/reject', data);
 }
 export function reconcileMasterApproval(id: GovernanceMasterManageApi.Id) {
-  return requestClient.put<boolean>(
+  return requestClient.put<GovernanceMasterManageApi.Approval>(
     '/governance/master-approval/reconcile',
     undefined,
     { params: { id } },
@@ -195,7 +195,7 @@ export function resolveMasterApproval(data: {
   outcome: 'APPLIED' | 'NO_EFFECT';
   reason: string;
 }) {
-  return requestClient.put<boolean>(
+  return requestClient.put<GovernanceMasterManageApi.Approval>(
     '/governance/master-approval/resolve',
     data,
   );

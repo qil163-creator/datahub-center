@@ -57,6 +57,20 @@ class QualityRepairOrderServiceImplTest {
     private QualityRepairOrderServiceImpl service;
 
     @Test
+    void verificationFailureCannotClearAnActiveExecutionLease() {
+        var order = QualityRepairOrderDO.builder().id(8L).execStatus(QualityRepairOrderDO.EXEC_RUNNING)
+                .executionToken("test-token").build();
+        when(repairOrderMapper.selectById(8L)).thenReturn(order);
+        assertThatThrownBy(() -> service.verifyRepairOrder(8L, QualityRepairOrderDO.VERIFY_FAILED))
+                .isInstanceOf(ServiceException.class)
+                .extracting("code").isEqualTo(QUALITY_REPAIR_STATUS_INVALID.getCode());
+        verify(repairOrderMapper).update(org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.argThat(
+                wrapper -> wrapper.getSqlSegment().contains("exec_status")
+                        && wrapper.getSqlSet().contains("verify_status")
+                        && !wrapper.getSqlSet().contains("execution_token")));
+    }
+
+    @Test
     void changingSqlAfterApprovalInvalidatesOldApproval() {
         QualityRepairOrderDO exist = approvedOrder("UPDATE orders SET status = 'A' WHERE id = 1");
         when(repairOrderMapper.selectById(8L)).thenReturn(exist);

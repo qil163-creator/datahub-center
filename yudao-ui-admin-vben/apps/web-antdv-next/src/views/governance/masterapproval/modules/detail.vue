@@ -136,14 +136,18 @@ async function review(approve: boolean) {
   saving.value = true;
   modalApi.lock();
   try {
-    await (approve ? approveMasterData : rejectMasterData)({
+    const result = await (approve ? approveMasterData : rejectMasterData)({
       id: row.value.id,
       remark: remark.value,
     });
     if (!current()) return;
-    message.success(approve ? '审批已通过' : '审批已驳回');
+    row.value = result;
+    if (approve && result.status !== 'APPLIED') {
+      message.warning(result.lastError || approvalStatus(result.status).label);
+    } else {
+      message.success(approve ? '审批通过，数据已生效' : '审批已驳回');
+    }
     emit('success');
-    await load(row.value.id);
   } finally {
     if (current()) {
       saving.value = false;
@@ -156,10 +160,10 @@ async function reconcile() {
   const current = scope.begin('write');
   saving.value = true;
   try {
-    await reconcileMasterApproval(row.value.id);
+    const result = await reconcileMasterApproval(row.value.id);
     if (!current()) return;
+    row.value = result;
     emit('success');
-    await load(row.value.id);
   } finally {
     if (current()) saving.value = false;
   }
@@ -189,10 +193,10 @@ function resolve() {
       const current = scope.begin('write');
       saving.value = true;
       try {
-        await resolveMasterApproval(data);
+        const result = await resolveMasterApproval(data);
         if (!current()) return;
+        row.value = result;
         emit('success');
-        await load(data.id);
       } finally {
         if (current()) saving.value = false;
       }
@@ -227,7 +231,8 @@ const [Modal, modalApi] = useVbenModal<{
 
 <template>
   <Modal>
-    <div v-if="row" class="mx-4">
+    <Alert v-if="failed" type="error" message="审批详情加载失败，请重新打开。" show-icon />
+    <div v-else-if="row" class="mx-4">
       <DetailFieldForm :fields="fields" label-width="100px">
         <template #status>
           <Tag :color="approvalStatus(row.status).color">
@@ -276,12 +281,13 @@ const [Modal, modalApi] = useVbenModal<{
       </template>
       <div
         v-if="
-          row.bpmProcessKey &&
-          ['PENDING', 'WAIT_START', 'APPROVED', 'APPLYING'].includes(row.status)
+          ['APPROVED', 'APPLYING'].includes(row.status) ||
+          (row.bpmProcessKey && ['PENDING', 'WAIT_START'].includes(row.status))
         "
         class="mt-4"
       >
         <Alert
+          v-if="row.bpmProcessKey"
           class="datahub-popup-help-alert"
           type="info"
           message="此申请使用审批流程，请在流程任务中处理；可在此同步最新结果。"

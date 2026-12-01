@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.governance.service.metadata;
 
+import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaSearchReqVO;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.MetaTablePageReqVO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaTableDO;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaTableMapper;
@@ -20,6 +21,7 @@ import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -36,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(30)
 class MetaTableSourceFilterPostgreSqlTest {
     private JdbcTemplate control;
+    private JdbcTemplate jdbc;
     private String schema;
     private MetaTableMapper mapper;
 
@@ -57,8 +60,8 @@ class MetaTableSourceFilterPostgreSqlTest {
         pagination.addInnerInterceptor(new PaginationInnerInterceptor(DbType.POSTGRE_SQL));
         config.addInterceptor(pagination);
         config.addMapper(MetaTableMapper.class);
-        var jdbc = new JdbcTemplate(source);
-        jdbc.execute("CREATE TABLE dh_governance_meta_db(id bigint PRIMARY KEY, source_system_id bigint, deleted smallint DEFAULT 0)");
+        jdbc = new JdbcTemplate(source);
+        jdbc.execute("CREATE TABLE dh_governance_meta_db(id bigint PRIMARY KEY, source_system_id bigint, db_name text, source_system_name text, deleted smallint DEFAULT 0)");
         // 补全结果映射所需列；该夹具只验证查询合同，不验证平台建表迁移。
         var columns = new ArrayList<String>();
         columns.add("id bigint PRIMARY KEY");
@@ -114,6 +117,49 @@ class MetaTableSourceFilterPostgreSqlTest {
         assertEquals(List.of(12L), first.getList().stream().map(MetaTableDO::getId).toList());
         request.setPageNo(2);
         assertEquals(List.of(10L), ids(request));
+    }
+
+    @Test
+    void searchPagesAllMatchingObjectsWithinTheSelectedDatabase() {
+        jdbc.execute("""
+                CREATE TABLE dh_governance_meta_column(id bigint PRIMARY KEY, table_id bigint, column_name text,
+                    business_name text, source_comment text, custom_comment text, object_status int, deleted smallint)
+                """);
+        jdbc.update("UPDATE dh_governance_meta_table SET custom_comment='命中 Foo_1' WHERE id=10");
+        jdbc.update("""
+                INSERT INTO dh_governance_meta_column(id,table_id,column_name,object_status,deleted)
+                SELECT n,10,'foo_1_' || n,1,0 FROM generate_series(1,205) n
+                """);
+        jdbc.update("""
+                INSERT INTO dh_governance_meta_column(id,table_id,column_name,object_status,deleted)
+                VALUES (206,11,'foo_1',1,0),(207,10,'foox1',1,0),(208,10,'foo_1',3,0),(209,10,'foo_1',1,1)
+                """);
+        var objects = new MetaObjectServiceImpl();
+        ReflectionTestUtils.setField(objects, "tableMapper", mapper);
+        var request = new MetaSearchReqVO();
+        request.setDbId(1L);
+        request.setKeyword("FOO_1");
+        request.setPageSize(10);
+        var first = objects.search(request);
+        assertEquals(206L, first.getTotal());
+        assertEquals(10, first.getList().size());
+        assertEquals(2, first.getList().getFirst().getObjectType());
+        assertEquals("平台注释", first.getList().getFirst().getHitField());
+        assertEquals("foo_1_205", first.getList().get(1).getColumnName());
+
+        request.setPageNo(21);
+        var last = objects.search(request);
+        assertEquals(206L, last.getTotal());
+        assertEquals(6, last.getList().size());
+        assertEquals(1L, last.getList().getLast().getObjectId());
+
+        request.setPageNo(1);
+        request.setDbId(2L);
+        assertEquals(206L, objects.search(request).getList().getFirst().getObjectId());
+        request.setKeyword(" ");
+        var blank = objects.search(request);
+        assertEquals(1L, blank.getTotal());
+        assertEquals("表", blank.getList().getFirst().getHitField());
     }
 
     private static MetaTablePageReqVO request() {

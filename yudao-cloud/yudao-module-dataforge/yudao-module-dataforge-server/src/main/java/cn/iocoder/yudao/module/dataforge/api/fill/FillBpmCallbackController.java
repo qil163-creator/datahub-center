@@ -1,44 +1,43 @@
 package cn.iocoder.yudao.module.dataforge.api.fill;
 
+import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.module.bpm.api.event.BpmProcessInstanceStatusEvent;
 import cn.iocoder.yudao.module.dataforge.service.fill.FillBpmEventService;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 
-/**
- * 在线填报-BPM 状态回调接口（bpm-server 出站监听器 HTTP 推送到这里）
- *
- * 契约：快速接收（校验 + Inbox 落库 + 返回），重逻辑异步；
- * 路径位于 /rpc-api 前缀，由模块安全配置放行内部调用（网关不对外暴露 rpc-api）
- *
- * @author Li
- */
+/** 回调只携带回查线索。审批结果、原因和业务身份均由 BPM 的终态回执确认。 */
 @RestController
-@RequestMapping("/rpc-api/dataforge/fill")
 @Validated
-public class FillBpmCallbackController {
+@PreAuthorize("isAuthenticated()")
+public class FillBpmCallbackController implements FillBpmStatusApi {
 
     @Resource
     private FillBpmEventService bpmEventService;
 
-    /**
-     * 处理BPM状态事件。
-     *
-     * @param event 事件
-     * @return 填报BPM回调
-     */
-    @PostMapping("/bpm-status")
-    public CommonResult<Boolean> handleBpmStatusEvent(@Valid @RequestBody BpmProcessInstanceStatusEvent event) {
-        bpmEventService.handleStatusEvent(event);
-        return success(true);
+    @Override
+    public CommonResult<Boolean> syncStatus(Long submissionId, String processInstanceId) {
+        return success(bpmEventService.syncStatus(submissionId, processInstanceId));
     }
 
+    /** 兼容历史投递方的地址。 */
+    @PostMapping("/rpc-api/dataforge/fill/bpm-status")
+    public CommonResult<Boolean> handleBpmStatusEvent(@Valid @RequestBody BpmProcessInstanceStatusEvent event) {
+        if (StrUtil.isBlank(event.getBusinessKey()) || !event.getBusinessKey().matches("[0-9]{1,19}")) {
+            return success(false);
+        }
+        try {
+            return syncStatus(Long.valueOf(event.getBusinessKey()), event.getId());
+        } catch (NumberFormatException invalidId) {
+            return success(false);
+        }
+    }
 }

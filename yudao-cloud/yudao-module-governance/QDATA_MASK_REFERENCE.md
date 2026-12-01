@@ -38,6 +38,26 @@ SQL 查询从资产正式 API 获取精确数据库、schema、表和当前字�
 
 用户选择独立使用 `AdminUserOptionApi` 的窄接口及服务身份门禁，不向原通用用户 API 增加未认证入口。治理客户端需要 `yudao.system.user-option.client.ssl-bundle`，system 提供方需要 `yudao.system.user-option.rpc.peers` 的治理服务证书指纹；同时保留业务查询权限和系统用户部门数据范围。
 
+### 本机规则明细与白名单联调
+
+在 `yudao-cloud` 根目录使用现有证书工具分别准备两条回环通道。已生成的证书会复用，私钥保存在当前用户的本地配置目录。
+
+```sh
+python3 deploy/prepare_local_rpc_tls.py \
+  --directory "$HOME/.local/share/datahub/sensitive-policy-tls" \
+  --client governance-sensitive-policy --server asset-sensitive-policy --port 55414 \
+  --context assetSensitivePolicyApi --bundle-property yudao.asset.sensitive-policy.client.ssl-bundle \
+  --peer-property yudao.asset.sensitive-policy.rpc.peers.governance
+
+python3 deploy/prepare_local_rpc_tls.py \
+  --directory "$HOME/.local/share/datahub/user-option-tls" \
+  --client governance-user-option --server system-user-option --port 55481 \
+  --context adminUserOptionApi --bundle-property yudao.system.user-option.client.ssl-bundle \
+  --peer-property yudao.system.user-option.rpc.peers.governance
+```
+
+使用普通 Asset、System、Governance 的 `local` 配置启动。若 Governance 的运行参数中仍有指向旧版 `runtime/sync-tls/governance-client-tls.yaml` 的 `spring.config.additional-location`，迁至上述通道时移除这一项，避免旧配置将请求转向 55403。Asset 和 System 启动后可分别在规则详情查看敏感资产清单，在白名单编辑页按账号查询用户。
+
 ## SQL 执行顺序
 
 已有库先具备当前单租户结构，以及 `sql/postgresql/migrations/0227_asset_sensitive-list.sql`、`sql/postgresql/migrations/0234_governance_qdata-classification-rules.sql`，再执行 `sql/postgresql/migrations/0235_governance_qdata-whitelist-policies.sql`。其他环境执行前必须确认稳定用户一确为部署目标已授权身份；不能按同名、同号或角色全部成员猜测。

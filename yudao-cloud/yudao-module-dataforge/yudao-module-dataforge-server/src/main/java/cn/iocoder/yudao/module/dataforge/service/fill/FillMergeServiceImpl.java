@@ -7,6 +7,8 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+import cn.iocoder.yudao.framework.dbswitch.common.config.BatchLimits;
+import cn.iocoder.yudao.framework.dbswitch.product.doris.DorisJdbcSupport;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnMetaData;
 import cn.iocoder.yudao.framework.dbswitch.core.service.impl.MetaDataByJdbcServiceImpl;
 import cn.iocoder.yudao.framework.dbswitch.data.entity.TargetDataSourceProperties;
@@ -21,6 +23,7 @@ import cn.iocoder.yudao.module.dataforge.dal.mysql.fill.*;
 import cn.iocoder.yudao.module.dataforge.enums.fill.*;
 import cn.iocoder.yudao.module.dataforge.service.access.AccessDatabaseResolver;
 import com.zaxxer.hikari.HikariDataSource;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -274,7 +277,7 @@ public class FillMergeServiceImpl implements FillMergeService {
     @Override
     public PageResult<FillMergeBatchRespVO> getBatchPage(FillMergeBatchPageReqVO pageReqVO) {
         PageResult<FillMergeBatchDO> pageResult = mergeBatchMapper.selectPage(pageReqVO);
-        return new PageResult<>(BeanUtils.toBean(pageResult.getList(), FillMergeBatchRespVO.class),
+        return new PageResult<>(convertList(pageResult.getList(), this::toBatchResponse),
                 pageResult.getTotal());
     }
 
@@ -290,7 +293,17 @@ public class FillMergeServiceImpl implements FillMergeService {
         if (batch == null) {
             throw exception(FILL_MERGE_BATCH_NOT_EXISTS);
         }
-        return BeanUtils.toBean(batch, FillMergeBatchRespVO.class);
+        return toBatchResponse(batch);
+    }
+
+    private FillMergeBatchRespVO toBatchResponse(FillMergeBatchDO batch) {
+        FillMergeBatchRespVO response = BeanUtils.toBean(batch, FillMergeBatchRespVO.class);
+        if (FillMergeBatchStatusEnum.SUCCESS.getStatus().equals(batch.getStatus())) {
+            // 旧版本完成重试后可能仍保存着上次失败信息，客户端只展示当前状态。
+            response.setErrorMessage(null);
+            response.setNextRetryTime(null);
+        }
+        return response;
     }
 
     // ---------------------------------------------------------------- 合并执行
@@ -395,7 +408,8 @@ public class FillMergeServiceImpl implements FillMergeService {
             } else {
                 // 分析型、文档型等目标库不支持“删除 + 写入”同事务提交，沿用通用写入器：
                 // 清理与写入分步执行，写入失败时依靠批次重试收敛
-                List<Object[]> writerValues = toWriterValues(recordValues);
+                // Doris 原生写入器要求 LocalDate/LocalDateTime，其他通用写入器沿用旧日期契约。
+                List<Object[]> writerValues = toWriterValues(recordValues, conn.getProductType() == ProductTypeEnum.DORIS);
                 written = switch (strategy) {
                     case APPEND -> {
                         deleteByCondition(conn, batch.getTargetTableName(),
@@ -479,6 +493,9 @@ public class FillMergeServiceImpl implements FillMergeService {
     private int upsertAll(HikariDataSource dataSource, AccessDatabaseResolver.ConnectionInfo conn,
             String tableName, List<String> fieldNames, List<Object[]> recordValues,
             List<String> pkNames) {
+        if (conn.getProductType() == ProductTypeEnum.DORIS) {
+            return upsertDoris(dataSource, conn, tableName, fieldNames, recordValues, pkNames);
+        }
         if (recordValues.isEmpty()) {
             return 0;
         }
@@ -513,6 +530,48 @@ public class FillMergeServiceImpl implements FillMergeService {
         return recordValues.size();
     }
 
+    private int upsertDoris(HikariDataSource dataSource, AccessDatabaseResolver.ConnectionInfo conn,
+            String tableName, List<String> fields, List<Object[]> rows, List<String> keys) {
+        var dialect = dbSwitchRuntime.products().metadata(ProductTypeEnum.DORIS);
+        try (var connection = dataSource.getConnection()) {
+            var target = DorisJdbcSupport.inspect(connection, conn.getSchema(), tableName,
+                    dbSwitchRuntime.options().queryTimeoutSeconds()).table();
+            if (target.unique()) {
+                if (!target.keys().equals(keys)) {
+                    throw exception(FILL_MERGE_TARGET_INVALID, "Doris UNIQUE KEY 与当前模板的业务键、组织及所属期不一致");
+                }
+                var writer = dbSwitchRuntime.upsertWriter(dataSource, ProductTypeEnum.DORIS);
+                writer.prepareUpsert(conn.getSchema(), tableName, fields, keys);
+                return Math.toIntExact(writer.write(fields, rows));
+            }
+            // 存量明细表没有唯一约束。仅替换本批次的完整业务键，保留其他组织、期间和业务行。
+            if (!"DUPLICATE".equals(target.model())) {
+                throw exception(FILL_MERGE_TARGET_INVALID, "仅支持 Doris UNIQUE 主键表和存量 DUPLICATE 明细表");
+            }
+            var writer = dbSwitchRuntime.writer(dataSource, ProductTypeEnum.DORIS,
+                    cn.iocoder.yudao.framework.dbswitch.spi.WriteMode.INSERT);
+            writer.prepareWrite(conn.getSchema(), tableName, fields);
+            // 按现有物理列类型归一化整个批次，避免清理后才发现不兼容的值或等价的重复键。
+            var convertedRows = DorisJdbcSupport.convert(rows, fields, target, BatchLimits.defaults());
+            var keyIndexes = keys.stream().map(fields::indexOf).toList();
+            var uniqueKeys = new java.util.LinkedHashSet<List<Object>>();
+            for (Object[] row : convertedRows) {
+                var values = keyIndexes.stream().map(index -> row[index]).toList();
+                if (values.contains(null) || !uniqueKeys.add(values)) {
+                    throw exception(FILL_MERGE_TARGET_INVALID, "Doris 更新插入的业务键不能为空或重复");
+                }
+            }
+            String sql = "DELETE FROM " + conn.getProductType().quoteSchemaTableName(conn.getSchema(), tableName)
+                    + " WHERE " + String.join(" AND ", keys.stream().map(key -> quote(conn, key) + " = ?").toList());
+            for (var values : uniqueKeys) {
+                dialect.executeSql(connection, sql, values);
+            }
+            return rows.isEmpty() ? 0 : Math.toIntExact(writer.write(fields, rows));
+        } catch (java.sql.SQLException ex) {
+            throw new IllegalStateException("无法访问 Doris 填报目标表", ex);
+        }
+    }
+
     /** UPSERT 业务键 fieldCode → 目标列名；业务键须隔离组织与所属期（版本发布已校验业务键必填） */
     private List<String> resolveBusinessKeyColumns(FillTableVersionDO version, List<Map<String, Object>> fields) {
         if (StrUtil.isBlank(version.getBusinessKeyFields())) {
@@ -521,8 +580,13 @@ public class FillMergeServiceImpl implements FillMergeService {
         Map<String, String> targetByCode = new LinkedHashMap<>();
         fields.forEach(field -> targetByCode.put(String.valueOf(field.get("fieldCode")),
                 String.valueOf(field.get("targetColumnName"))));
+        return resolveBusinessKeyColumns(version.getBusinessKeyFields(), targetByCode);
+    }
+
+    /** 发布和合并使用相同顺序的物理业务键。 */
+    public static List<String> resolveBusinessKeyColumns(String businessKeyFields, Map<String, String> targetByCode) {
         List<String> pkNames = new ArrayList<>();
-        for (String fieldCode : version.getBusinessKeyFields().split(",")) {
+        for (String fieldCode : businessKeyFields.split(",")) {
             String target = targetByCode.get(fieldCode.trim());
             if (target == null) {
                 throw exception(FILL_MERGE_TARGET_INVALID, "业务键字段不存在：" + fieldCode);
@@ -577,13 +641,13 @@ public class FillMergeServiceImpl implements FillMergeService {
      * @param written 已写入
      */
     private void markBatchSuccess(FillMergeBatchDO batch, int written) {
-        FillMergeBatchDO update = new FillMergeBatchDO();
-        update.setId(batch.getId());
-        update.setStatus(FillMergeBatchStatusEnum.SUCCESS.getStatus());
-        update.setSuccessCount(written);
-        update.setErrorMessage(null);
-        update.setFinishedAt(LocalDateTime.now());
-        mergeBatchMapper.updateById(update);
+        mergeBatchMapper.update(null, Wrappers.<FillMergeBatchDO>lambdaUpdate()
+                .eq(FillMergeBatchDO::getId, batch.getId())
+                .set(FillMergeBatchDO::getStatus, FillMergeBatchStatusEnum.SUCCESS.getStatus())
+                .set(FillMergeBatchDO::getSuccessCount, written)
+                .set(FillMergeBatchDO::getErrorMessage, null)
+                .set(FillMergeBatchDO::getNextRetryTime, null)
+                .set(FillMergeBatchDO::getFinishedAt, LocalDateTime.now()));
     }
 
     /**
@@ -726,19 +790,20 @@ public class FillMergeServiceImpl implements FillMergeService {
         }
     }
 
-    /** 通用写入器沿用原有的日期时间取值类型（java.util.Date），其余类型原样传递 */
-    private List<Object[]> toWriterValues(List<Object[]> recordValues) {
+    /** Doris 接收无时区的原生日期时间，其余通用写入器接收 java.util.Date。 */
+    private List<Object[]> toWriterValues(List<Object[]> recordValues, boolean doris) {
         List<Object[]> result = new ArrayList<>(recordValues.size());
         for (Object[] values : recordValues) {
             Object[] converted = new Object[values.length];
             for (int index = 0; index < values.length; index++) {
                 Object value = values[index];
-                if (value instanceof LocalDate date) {
+                if (!doris && value instanceof LocalDate date) {
                     converted[index] = DateUtil.date(date.atStartOfDay());
-                } else if (value instanceof LocalDateTime dateTime) {
+                } else if (!doris && value instanceof LocalDateTime dateTime) {
                     converted[index] = DateUtil.date(dateTime);
                 } else if (value instanceof LocalTime time) {
-                    converted[index] = DateUtil.date(LocalDate.EPOCH.atTime(time));
+                    LocalDateTime dateTime = LocalDate.EPOCH.atTime(time);
+                    converted[index] = doris ? dateTime : DateUtil.date(dateTime);
                 } else {
                     converted[index] = value;
                 }

@@ -205,13 +205,15 @@ export function resetMocks() {
   mock.modalData = {};
   mock.page.mockResolvedValue({ list: [], total: 0 });
   mock.categories.mockResolvedValue([
-    { id: '9007199254740994', categoryName: '真实类目', parentId: 0 },
+    { id: '9007199254740994', categoryName: '真实类目', parentId: 0, status: 0 },
   ]);
   mock.create.mockResolvedValue('9007199254740995');
   mock.update.mockResolvedValue(true);
   mock.get.mockResolvedValue({
     id: '9007199254740993',
     name: '真实标签',
+    color: '#2255ff',
+    remark: '保留导入备注',
     categoryId: '9007199254740994',
     status: 1,
     revision: 7,

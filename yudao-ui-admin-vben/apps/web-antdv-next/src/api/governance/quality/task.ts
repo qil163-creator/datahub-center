@@ -71,6 +71,7 @@ export namespace QualityTaskApi {
     lastRunTime?: number;
     objectIds?: Id[];
     ruleIds?: Id[];
+    linkedRules?: { id: Id; qualityDim: string; ruleName: string; status: number }[];
     objects?: Object[];
     evaluations?: Evaluation[];
     creator?: string;

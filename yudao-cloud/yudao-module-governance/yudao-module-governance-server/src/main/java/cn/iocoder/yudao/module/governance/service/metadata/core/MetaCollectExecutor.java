@@ -411,8 +411,10 @@ public class MetaCollectExecutor {
         int ordinal = 0;
         for (ColumnDescription cd : columnDescriptions) {
             ordinal++;
-            Long length = cd.getLength() != null ? cd.getLength().longValue()
-                    : (cd.getDisplaySize() > 0 ? (long) cd.getDisplaySize() : null);
+            Integer length = cd.getLength();
+            if (length == null && cd.getDisplaySize() > 0) {
+                length = cd.getDisplaySize();
+            }
             Integer precision = cd.getPrecisionSize() > 0 ? cd.getPrecisionSize() : null;
             Integer scale = precision != null ? cd.getScaleSize() : null;
             columns.add(CollectedColumn.builder()
@@ -420,7 +422,7 @@ public class MetaCollectExecutor {
                     .ordinalPosition(ordinal)
                     .remarks(cd.getRemarks())
                     .dataType(cd.getFieldTypeName())
-                    .dataLength(length)
+                    .dataLength(length == null ? null : length.longValue())
                     .dataPrecision(precision)
                     .dataScale(scale)
                     .nullableFlag(cd.isNullable() ? 1 : 0)

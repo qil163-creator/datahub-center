@@ -29,7 +29,8 @@ import java.time.LocalDateTime;
 public class MasterDistributeDO extends BaseDO {
 
     /** 请求认证与自定义头参数统一加密；禁止通过响应 VO 暴露。 */
-    @TableField(typeHandler = cn.iocoder.yudao.framework.mybatis.core.type.EncryptTypeHandler.class)
+    @TableField(typeHandler = cn.iocoder.yudao.framework.mybatis.core.type.EncryptTypeHandler.class,
+            updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     @ToString.Exclude
     private String requestSecrets;
 

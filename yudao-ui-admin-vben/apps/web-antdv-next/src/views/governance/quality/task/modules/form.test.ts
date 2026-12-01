@@ -133,6 +133,30 @@ describe('quality task object references', () => {
       evaluations: task.evaluations,
     }));
   });
+  it('展示关联规则并原样保存共享对象与规则集', async () => {
+    app.unmount();
+    vi.mocked(getQualityTask).mockResolvedValue({
+      taskName: '模板派生任务', objectIds: ['9007199254740997'], objects: task.objects!.slice(0, 1),
+      ruleSetId: '9007199254740999', ruleSetName: '订单完整性', evaluations: [],
+      linkedRules: [{ id: '12', ruleName: '订单字段非空', qualityDim: 'COMPLETENESS', status: 0 }],
+    });
+    app = createApp(TaskForm, { id: '9007199254740993' });
+    app.mount(host);
+    await settle();
+    button('下一步').click();
+    await settle();
+    button('下一步').click();
+    await settle();
+    expect(host.textContent).toContain('订单完整性');
+    expect(host.textContent).toContain('订单字段非空');
+    button('确定并退出').click();
+    await settle();
+    const payload = vi.mocked(updateQualityTask).mock.calls[0]![0];
+    expect(payload.ruleSetId).toBe('9007199254740999');
+    expect(payload.objectIds).toEqual(['9007199254740997']);
+    expect(payload.objects).toBeUndefined();
+    expect(payload.evaluations).toBeUndefined();
+  });
   it('still confirms and deletes an object that no rule references', async () => {
     deleteObject('未引用对象');
     await settle();

@@ -328,6 +328,24 @@ describe('问题数据处理边界', () => {
     expect(api.getIssueRows).toHaveBeenCalledTimes(2);
     expect(harness.success).toHaveBeenCalledWith('已忽略问题');
   });
+  it('从机构问题记录打开时，查询和处置都保留同一条问题记录编号', async () => {
+    await component.open(rule('8'), '9007199254740995');
+    expect(api.getIssueRows).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        auditLogId: '8',
+        issueId: '9007199254740995',
+      }),
+    );
+    host.querySelector<HTMLButtonElement>('[data-action="忽略"]')!.click();
+    await settle();
+    expect(api.actOnIssueRows).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        auditLogId: '8',
+        issueId: '9007199254740995',
+      }),
+    );
+  });
+
   it('只读权限隐藏逐行处置并禁用勾选', async () => {
     harness.permissions = [];
     await component.open(rule('1'));

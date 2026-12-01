@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.filltable;
 
+import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseSimpleRespVO;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.dataforge.controller.admin.filltable.vo.FillTablePageReqVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.filltable.vo.FillTableRespVO;
@@ -15,6 +16,9 @@ import jakarta.validation.Valid;
  * @author Li
  */
 public interface FillTableService {
+
+    /** 获取新增填报表绑定的 ODS 目标。 */
+    DatabaseSimpleRespVO getOdsTarget();
 
     /**
      * 创建填报表。

@@ -10,7 +10,7 @@ import type {
 import type { DataforgeFillApi } from '#/api/dataforge/fill';
 
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
@@ -45,6 +45,7 @@ import {
   getReuseSources,
   getSubmissionsByWorkItem,
   previewWorkItemExcelImport,
+  retryApprovalStart,
   reuseHistoryData,
   submitWorkItem,
   transferWorkItem,
@@ -56,6 +57,7 @@ import { getSimpleUserList } from '#/api/system/user';
 import { APPROVAL_STATUS_TEXT, WORK_ITEM_STATUS_TEXT } from '../shared';
 import ChildrenPanel from './children-panel.vue';
 import { FillCollabClient } from './collab-client';
+import { DraftSaveQueue } from './draft-save-queue';
 import { describeImportResult, duplicateTargets, toMapping } from './import-mapping';
 import { buildImportIssueReport } from './import-report';
 import {
@@ -64,6 +66,7 @@ import {
   mapFormulaSchema,
   mapLayout,
 } from './schema-mapper';
+import { selectFillApprovers } from './select-approver';
 import SheetEditor from './SheetEditor.vue';
 
 defineOptions({ name: 'DataforgeFillWorkbench' });
@@ -79,6 +82,7 @@ const polyfillReady = ref(false);
 
 const route = useRoute();
 const router = useRouter();
+const workbenchPath = route.path;
 const accessStore = useAccessStore();
 const { hasAccessByCodes } = useAccess();
 const userStore = useUserStore();
@@ -92,6 +96,7 @@ const myUserId = computed(() =>
 
 /** 仅接受十进制工作项 ID；无合法 ID 时回「我的填报」 */
 const workItemId = computed(() => {
+  if (route.path !== workbenchPath) return undefined;
   const raw = route.query.workItemId;
   const value = Array.isArray(raw) ? raw[0] : raw;
   return value && /^[1-9]\d*$/.test(String(value)) ? String(value) : undefined;
@@ -154,18 +159,20 @@ const clientSessionId = `sess-${Date.now().toString(36)}-${Math.random().toStrin
 let collabClient: FillCollabClient | null = null;
 let opSeq = 0;
 const myClientOpIds = new Set<string>();
-const pendingQueue: DataforgeFillApi.OperationApplyReq['operations'] = [];
+let queue: DraftSaveQueue | undefined;
+const saveFailed = ref(false);
+let snapshotRequest = 0;
 let flushTimer: null | ReturnType<typeof setTimeout> = null;
-let flushing = false;
-let needRestore = false;
-let pulling = false;
+let pulling: Promise<void> | undefined;
 
 async function loadSnapshot() {
   const id = workItemId.value;
   if (!id) return;
   const viewDepartment = departmentView.value;
+  const request = ++snapshotRequest;
   const snapshot = await getDraftSnapshot(id, viewDepartment);
-  if (id !== workItemId.value || viewDepartment !== departmentView.value) return;
+  if (request !== snapshotRequest || id !== workItemId.value || viewDepartment !== departmentView.value
+      || pendingCount.value > 0 || snapshot.serverVersion < serverVersion.value) return;
   snapshotMeta.value = {
     deadlineTime: snapshot.deadlineTime,
     orgName: snapshot.orgName,
@@ -181,10 +188,8 @@ async function loadSnapshot() {
   rows.value = mapDraftRows(snapshot.rows);
   rollupRowCount.value = snapshot.rows.filter((row) => row.sourceKind !== undefined && row.sourceKind !== null).length;
   editable.value = snapshot.editable === true;
-  // 丢弃未提交队列（快照即最新事实），重挂编辑器
-  pendingQueue.length = 0;
-  pendingCount.value = 0;
   reloadSeq.value += 1;
+  return snapshot.status;
 }
 
 /** 刷新前先同步本端未保存的修改，避免重新加载快照时静默丢弃。 */
@@ -195,15 +200,17 @@ async function refreshSnapshot() {
 
 /** 增量拉取远端操作并应用（广播只是提示，一致性靠这里） */
 async function pullRemoteOperations() {
-  if (!workItemId.value || pulling) return;
-  pulling = true;
-  try {
+  const active = queue;
+  if (!active) return;
+  if (pulling) return pulling;
+  const request = (async () => {
     for (let round = 0; round < 20; round++) {
       const ops = await getDraftOperations(
-        workItemId.value,
+        active.workItemId,
         serverVersion.value,
         200,
       );
+      if (queue !== active) return;
       for (const op of ops) {
         serverVersion.value = Math.max(serverVersion.value, op.serverVersion);
         if (myClientOpIds.has(op.clientOpId)) {
@@ -233,17 +240,22 @@ async function pullRemoteOperations() {
       }
       if (ops.length < 200) break;
     }
+  })();
+  pulling = request;
+  try {
+    await request;
   } finally {
-    pulling = false;
+    if (pulling === request) pulling = undefined;
   }
 }
 
 function enqueueOperation(op: DomainOperation) {
+  if (!queue || queue.workItemId !== workItemId.value) return;
   opSeq += 1;
   const clientOpId = `${clientSessionId}-${opSeq.toString(36)}`;
   myClientOpIds.add(clientOpId);
   if (op.type === 'setCell') {
-    pendingQueue.push({
+    queue.enqueue({
       clientOpId,
       fieldCode: op.fieldCode,
       opType: 'SET_CELL',
@@ -251,97 +263,114 @@ function enqueueOperation(op: DomainOperation) {
       value: op.value,
     });
   } else if (op.type === 'addRow') {
-    pendingQueue.push({
+    queue.enqueue({
       afterRowId: op.afterRowId,
       clientOpId,
       opType: 'ADD_ROW',
       rowId: op.rowId,
     });
   } else {
-    pendingQueue.push({ clientOpId, opType: 'REMOVE_ROW', rowId: op.rowId });
+    queue.enqueue({ clientOpId, opType: 'REMOVE_ROW', rowId: op.rowId });
   }
-  pendingCount.value = pendingQueue.length;
-  scheduleFlush();
+  if (!saveFailed.value) scheduleFlush();
+}
+
+function cancelFlushTimer() {
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = null;
 }
 
 function scheduleFlush() {
   if (flushTimer) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
-    void flushOperations();
+    void flushNow().catch(() => undefined);
   }, 400);
 }
 
-async function flushOperations(retrying = false) {
-  if (!workItemId.value || flushing || pendingQueue.length === 0) return;
-  flushing = true;
-  const batch = pendingQueue.splice(0);
-  pendingCount.value = 0;
-  const allowed: typeof batch = [];
-  let denied = false;
-  await loadUserNames();
+function checkCurrentQueue(active: DraftSaveQueue) {
+  if (active !== queue || active.workItemId !== workItemId.value) throw new Error('工作项已切换');
+}
+
+async function writeBatch(active: DraftSaveQueue, batch: DataforgeFillApi.OperationApplyReq['operations']) {
+  checkCurrentQueue(active);
+  const client = collabClient;
   for (const op of batch) {
-    if (op.opType !== 'SET_CELL' || !op.rowId) {
-      allowed.push(op);
-      continue;
+    if (op.opType !== 'SET_CELL' || !op.rowId || !client || !wsOpen.value) continue;
+    const result = await client.acquireLockAndWait(op.rowId, op.fieldCode);
+    if (!result.granted) {
+      throw new Error(result.holderUserId
+        ? `单元格正被 ${userLabel(result.holderUserId)} 编辑，请稍后重试保存`
+        : '未能获得单元格编辑锁，请重试保存');
     }
-    const result =
-      wsOpen.value && collabClient
-        ? await collabClient.acquireLockAndWait(op.rowId, op.fieldCode)
-        : undefined;
-    if (result && !result.granted) {
-      denied = true;
-      message.warning(
-        result.holderUserId
-          ? `单元格正被 ${userLabel(result.holderUserId)} 编辑，未提交该格修改`
-          : '未能获得单元格编辑锁，未提交该格修改',
-      );
-      continue;
-    }
-    allowed.push(op);
   }
-  if (denied) {
-    await pullRemoteOperations();
-    // 被拒绝的修改仍显示在本地表格里，需要在其余操作同步完成后以服务端数据为准恢复。
-    needRestore = true;
-  }
-  if (allowed.length === 0) {
-    flushing = false;
-    if (pendingQueue.length > 0) scheduleFlush();
-    else void restoreAfterDenied();
-    return;
-  }
-  try {
-    const resp = await applyDraftOperations(workItemId.value, {
-      clientSessionId,
-      expectedVersion: serverVersion.value,
-      operations: allowed,
-    });
-    serverVersion.value = resp.serverVersion;
-  } catch (error: any) {
-    if (!retrying) {
-      await pullRemoteOperations();
-      pendingQueue.unshift(...allowed);
-      pendingCount.value = pendingQueue.length;
-      flushing = false;
-      await flushOperations(true);
+  for (let attempt = 0; ; attempt++) {
+    checkCurrentQueue(active);
+    try {
+      const resp = await applyDraftOperations(active.workItemId, {
+        clientSessionId,
+        expectedVersion: serverVersion.value,
+        operations: batch,
+      });
+      if (queue === active) serverVersion.value = Math.max(serverVersion.value, resp.serverVersion);
       return;
+    } catch (error) {
+      if (attempt > 0 || queue !== active) throw error;
+      await pullRemoteOperations();
     }
-    message.error(error?.message ?? '保存失败，正在重新加载最新数据');
-    await loadSnapshot();
-  } finally {
-    flushing = false;
-    if (pendingQueue.length > 0) scheduleFlush();
-    else if (needRestore) void restoreAfterDenied();
   }
 }
 
-/** 编辑锁被拒绝后，用服务端快照覆盖本地未保存的单元格值，避免界面显示“已修改”但实际未保存。 */
-async function restoreAfterDenied() {
-  if (!needRestore || flushing || pendingQueue.length > 0) return;
-  needRestore = false;
-  await loadSnapshot();
+async function flushNow() {
+  cancelFlushTimer();
+  const active = queue;
+  if (!active) return;
+  try {
+    await active.flush();
+    checkCurrentQueue(active);
+    saveFailed.value = false;
+  } catch (error) {
+    if (queue === active) {
+      if (!saveFailed.value) {
+        const reason = error instanceof Error ? error.message : undefined;
+        message.error(reason ? `修改尚未保存：${reason}` : '修改尚未保存，请重试保存');
+      }
+      saveFailed.value = true;
+    }
+    throw error;
+  }
 }
+
+async function saveBeforeNavigate() {
+  if (submitting.value || emptyReportSaving.value || importConfirming.value
+      || reuseSaving.value || transferSaving.value || attachmentUploading.value) return false;
+  const active = queue;
+  if (!pendingCount.value) return true;
+  try {
+    await flushNow();
+    return true;
+  } catch {
+    if (queue !== active) return true;
+    return new Promise<boolean>((resolve) => Modal.confirm({
+      title: '修改尚未保存',
+      content: '留在当前工作项可以重试保存，放弃修改将丢失未保存的内容。',
+      okText: '放弃修改并离开',
+      cancelText: '留在此页',
+      maskClosable: false,
+      keyboard: false,
+      closable: false,
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    }));
+  }
+}
+
+onBeforeRouteLeave(saveBeforeNavigate);
+onBeforeRouteUpdate((to, from) => {
+  if (to.query.workItemId !== from.query.workItemId || to.query.view !== from.query.view) {
+    return saveBeforeNavigate();
+  }
+});
 
 // ---------------------------------------------------------------- 提交与审批
 const submitting = ref(false);
@@ -354,29 +383,17 @@ const issuesOpen = ref(false);
 const submissionsOpen = ref(false);
 const submissions = ref<DataforgeFillApi.Submission[]>([]);
 
-/** 立即冲刷全部未同步操作（提交前必须等所有操作获得 ACK） */
-async function flushNow() {
-  if (flushTimer) {
-    clearTimeout(flushTimer);
-    flushTimer = null;
-  }
-  for (
-    let round = 0;
-    round < 100 && (pendingQueue.length > 0 || flushing);
-    round++
-  ) {
-    await (flushing
-      ? new Promise((resolve) => setTimeout(resolve, 100))
-      : flushOperations());
-  }
-}
-
 async function handleSubmit() {
-  if (!workItemId.value || submitting.value) return;
+  const active = queue;
+  if (!active || submitting.value || emptyReportSaving.value) return;
   submitting.value = true;
   try {
     await flushNow();
-    const rowCount = editorRef.value?.getAdapter()?.getRows().length ?? 0;
+    checkCurrentQueue(active);
+    const adapter = editorRef.value?.getAdapter();
+    if (!adapter) throw new Error('工作台尚未准备好，请稍后重试');
+    const confirmedVersion = serverVersion.value;
+    const rowCount = adapter.getRows().length;
     const isEmpty = rowCount === 0;
     const confirmed = await new Promise<boolean>((resolve) => {
       Modal.confirm({
@@ -391,21 +408,25 @@ async function handleSubmit() {
       });
     });
     if (!confirmed) return;
-    const resp = await submitWorkItem(workItemId.value, {
-      expectedVersion: serverVersion.value,
+    checkCurrentQueue(active);
+    const startUserSelectAssignees = await selectFillApprovers(active.workItemId, isEmpty);
+    if (!startUserSelectAssignees) return;
+    await flushNow();
+    checkCurrentQueue(active);
+    const resp = await submitWorkItem(active.workItemId, {
+      expectedVersion: confirmedVersion,
+      startUserSelectAssignees,
       submissionType: isEmpty ? 2 : 1,
     });
+    checkCurrentQueue(active);
+    serverVersion.value = Math.max(serverVersion.value, resp.serverVersion ?? serverVersion.value);
+    issues.value = resp.issues ?? [];
     if (resp.success) {
-      // 仅有警告时提交成功，警告留在列表中并随提交一并交给审批人
-      issues.value = resp.issues ?? [];
-      message.success(
-        warningCount.value > 0
-          ? `提交成功（第 ${resp.attemptNo} 次），已进入审批；另有 ${warningCount.value} 条警告提示`
-          : `提交成功（第 ${resp.attemptNo} 次），已进入审批`,
-      );
-      await loadSnapshot();
+      editable.value = false;
+      const state = await loadSnapshot().catch(() => undefined);
+      const status = state == null ? undefined : WORK_ITEM_STATUS_TEXT[state]?.text;
+      message.success(`提交成功（第 ${resp.attemptNo} 次）${status ? `，${status}` : ''}${warningCount.value ? `，另有 ${warningCount.value} 条警告` : ''}`);
     } else {
-      issues.value = resp.issues ?? [];
       issuesOpen.value = true;
       message.error(
         warningCount.value > 0
@@ -430,21 +451,22 @@ function focusIssue(issue: DataforgeFillApi.ValidationIssue) {
 const emptyReportOpen = ref(false);
 const emptyReportSaving = ref(false);
 const emptyReportReason = ref('');
-const emptyReportRowCount = computed(
-  () => editorRef.value?.getAdapter()?.getRows().length ?? 0,
-);
+const emptyReportRowCount = ref(0);
+let emptyReportVersion = 0;
 
-function openEmptyReport() {
+async function openEmptyReport() {
+  await flushNow();
+  const adapter = editorRef.value?.getAdapter();
+  if (!adapter) return;
+  emptyReportRowCount.value = adapter.getRows().length;
+  emptyReportVersion = serverVersion.value;
   emptyReportReason.value = '';
   emptyReportOpen.value = true;
 }
 
-/**
- * 零上报：本期确无数据的显式申报。若草稿仍有行，先经操作通道删除全部行（留痕、
- * 协同可见），再以零上报类型提交进入审批，避免"有数据但逾期未填"的误会
- */
 async function handleEmptyReport() {
-  if (!workItemId.value) return;
+  const active = queue;
+  if (!active || emptyReportSaving.value || submitting.value) return;
   if (!emptyReportReason.value.trim()) {
     message.warning('请填写零上报说明（如：本期无新增项目）');
     return;
@@ -452,53 +474,62 @@ async function handleEmptyReport() {
   emptyReportSaving.value = true;
   try {
     await flushNow();
-    const adapterRows = editorRef.value?.getAdapter()?.getRows() ?? [];
-    if (adapterRows.length > 0) {
-      const operations = adapterRows.map((row) => {
-        opSeq += 1;
-        const clientOpId = `${clientSessionId}-${opSeq.toString(36)}`;
-        myClientOpIds.add(clientOpId);
-        return { clientOpId, opType: 'REMOVE_ROW', rowId: row.rowId };
-      });
-      const applyResp = await applyDraftOperations(workItemId.value, {
-        clientSessionId,
-        expectedVersion: serverVersion.value,
-        operations,
-      });
-      serverVersion.value = applyResp.serverVersion;
+    checkCurrentQueue(active);
+    if (emptyReportVersion !== serverVersion.value) {
+      emptyReportOpen.value = false;
+      message.warning('草稿已变化，请核对数据后重新确认零上报');
+      return;
     }
-    const resp = await submitWorkItem(workItemId.value, {
+    const startUserSelectAssignees = await selectFillApprovers(active.workItemId, true);
+    if (!startUserSelectAssignees) return;
+    checkCurrentQueue(active);
+    const resp = await submitWorkItem(active.workItemId, {
+      startUserSelectAssignees,
+      clearDraftRows: emptyReportRowCount.value > 0,
       emptyReason: emptyReportReason.value.trim(),
-      expectedVersion: serverVersion.value,
+      expectedVersion: emptyReportVersion,
       submissionType: 2,
     });
+    checkCurrentQueue(active);
+    serverVersion.value = Math.max(serverVersion.value, resp.serverVersion ?? serverVersion.value);
     if (resp.success) {
-      message.success('零上报已提交，进入审批');
+      editable.value = false;
+      message.success('零上报已提交');
       emptyReportOpen.value = false;
       issues.value = [];
-      await loadSnapshot();
+      await loadSnapshot().catch(() => message.warning('请刷新查看提交状态'));
     } else {
       issues.value = resp.issues ?? [];
       issuesOpen.value = true;
     }
   } catch (error: any) {
     message.error(error?.message ?? '零上报提交失败');
-    await loadSnapshot();
   } finally {
     emptyReportSaving.value = false;
   }
 }
 
 async function openSubmissions() {
+  const active = queue;
+  if (!active) return;
   submissionsOpen.value = true;
-  if (workItemId.value) {
-    submissions.value = await getSubmissionsByWorkItem(workItemId.value);
-  }
+  const result = await getSubmissionsByWorkItem(active.workItemId);
+  if (queue === active) submissions.value = result;
+}
+
+async function handleRetryApprovalStart(submission: DataforgeFillApi.Submission) {
+  const active = queue;
+  await retryApprovalStart(submission.id);
+  if (active !== queue) return;
+  message.success('已安排在下一轮投递时重试');
+  await openSubmissions();
 }
 
 function handleWithdraw(submission: DataforgeFillApi.Submission) {
   Modal.confirm({
-    content: '将通过流程中心终止当前审批流程，实例转入整改中重新开放编辑。',
+    content: submission.approvalStatus === 0
+      ? '确认撤回等待启动审批的提交并重新编辑？'
+      : '确认撤回本次审批并重新编辑？',
     onOk: async () => {
       await withdrawSubmission(submission.id, '提交人撤回');
       message.success('已撤回，实例进入整改中');
@@ -510,7 +541,7 @@ function handleWithdraw(submission: DataforgeFillApi.Submission) {
 
 function canWithdraw(submission: DataforgeFillApi.Submission) {
   return (
-    submission.approvalStatus === 1 &&
+    (submission.approvalStatus === 0 || submission.approvalStatus === 1) &&
     String(submission.submitterUserId) === myUserId.value
   );
 }
@@ -705,13 +736,15 @@ async function onMappingChange(header: string, fieldCode: string) {
 }
 
 async function handleImportConfirm() {
-  if (!workItemId.value || !importPreview.value) return;
+  const active = queue;
+  if (!active || !importPreview.value) return;
   importConfirming.value = true;
   try {
     // 先冲刷本端未同步操作，避免导入与本地编辑的版本冲突
     await flushNow();
+    checkCurrentQueue(active);
     const useKeys = importMode.value === 1 && duplicateKeys.value.length > 0;
-    const resp = await confirmWorkItemExcelImport(workItemId.value, {
+    const resp = await confirmWorkItemExcelImport(active.workItemId, {
       duplicateKeys: useKeys ? duplicateKeys.value : undefined,
       duplicateMode: useKeys ? duplicateMode.value : undefined,
       expectedVersion: serverVersion.value,
@@ -759,14 +792,16 @@ async function openReuse() {
 }
 
 async function handleReuse() {
-  if (!workItemId.value || !reuseSubmissionId.value) {
+  const active = queue;
+  if (!active || !reuseSubmissionId.value) {
     message.warning('请选择要复用的期次');
     return;
   }
   reuseSaving.value = true;
   try {
     await flushNow();
-    const resp = await reuseHistoryData(workItemId.value, {
+    checkCurrentQueue(active);
+    const resp = await reuseHistoryData(active.workItemId, {
       expectedVersion: serverVersion.value,
       mode: reuseMode.value,
       submissionId: reuseSubmissionId.value,
@@ -799,7 +834,8 @@ async function openTransfer() {
 }
 
 async function handleTransfer() {
-  if (!workItemId.value) return;
+  const active = queue;
+  if (!active) return;
   if (!transferTargetId.value) {
     message.warning('请选择转派目标人员');
     return;
@@ -808,10 +844,11 @@ async function handleTransfer() {
   try {
     // 转派后本人失去编辑权限，先把未同步的修改提交到服务端。
     await flushNow();
+    checkCurrentQueue(active);
     await transferWorkItem({
       reason: transferReason.value || undefined,
       targetUserId: transferTargetId.value,
-      workItemId: workItemId.value,
+      workItemId: active.workItemId,
     });
     message.success('转派成功，您已失去本实例的填报权限');
     transferOpen.value = false;
@@ -938,10 +975,7 @@ function setupCollabClient() {
         void childrenPanelRef.value?.reload();
       },
       onWorkItemStatusChanged: () => {
-        // 广播只是提示：先同步本端未保存的修改，失败（如已不可编辑）时直接以服务端快照为准
-        void refreshSnapshot()
-          .catch(() => loadSnapshot())
-          .catch(() => undefined);
+        void refreshSnapshot().catch(() => undefined);
       },
       onStatusChange: (open) => {
         wsOpen.value = open;
@@ -962,14 +996,47 @@ function setupCollabClient() {
   collabClient.connect();
 }
 
+const LOG_LIMIT = 200;
+const opsLog = shallowRef<string[]>([]);
+const logOpen = ref(false);
+
 watch(
   [workItemId, departmentView],
   async ([id]) => {
+    cancelFlushTimer();
+    queue = undefined;
+    pulling = undefined;
+    snapshotRequest++;
+    fields.value = [];
+    rows.value = [];
+    snapshotMeta.value = {};
+    myClientOpIds.clear();
+    pendingCount.value = 0;
+    saveFailed.value = false;
+    serverVersion.value = 0;
+    memberUserIds.value = [];
+    wsOpen.value = false;
+    emptyReportOpen.value = false;
+    issues.value = [];
+    submissionsOpen.value = false;
+    submissions.value = [];
+    issuesOpen.value = false;
+    importOpen.value = false;
+    importPreview.value = undefined;
+    importFile.value = undefined;
+    previewSeq++;
+    selectedCell.value = undefined;
+    childrenOpen.value = false;
+    logOpen.value = false;
+    opsLog.value = [];
+    reuseOpen.value = false;
+    transferOpen.value = false;
     editable.value = false;
     releaseHeldLock();
     collabClient?.close();
     collabClient = null;
     if (!id) {
+      if (route.path !== workbenchPath) return;
       message.warning('请从「我的填报」进入工作台');
       const hasMyRoute = router
         .getRoutes()
@@ -981,21 +1048,25 @@ watch(
       );
       return;
     }
+    const active: DraftSaveQueue = new DraftSaveQueue(id, writeBatch, (count) => {
+      if (queue === active) pendingCount.value = count;
+    });
+    queue = active;
     await loadSnapshot();
-    if (!departmentReader.value) setupCollabClient();
+    if (queue === active && !departmentReader.value) setupCollabClient();
   },
   { immediate: true },
 );
 
 onBeforeUnmount(() => {
+  cancelFlushTimer();
+  queue = undefined;
+  snapshotRequest++;
   releaseHeldLock();
   collabClient?.close();
   collabClient = null;
 });
 
-const LOG_LIMIT = 200;
-const opsLog = shallowRef<string[]>([]);
-const logOpen = ref(false);
 
 function describeOperation(op: DomainOperation): string {
   switch (op.type) {
@@ -1052,6 +1123,7 @@ function handleOperation(op: DomainOperation) {
             <Tag v-if="!departmentReader" :color="pendingCount > 0 ? 'warning' : 'default'">
               未同步 {{ pendingCount }}
             </Tag>
+            <Button v-if="saveFailed" @click="flushNow().catch(() => undefined)">重试保存</Button>
             <Button @click="refreshSnapshot"><template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>刷新</Button>
             <Dropdown v-if="!departmentReader">
               <Button :loading="importing"><template #icon><IconifyIcon icon="lucide:file-spreadsheet" /></template>Excel</Button>
@@ -1114,7 +1186,7 @@ function handleOperation(op: DomainOperation) {
         </Space>
       </div>
 
-      <div class="bg-card min-h-0 flex-1 overflow-hidden rounded-md">
+      <div class="bg-card min-h-0 flex-1 overflow-hidden rounded-md" :inert="submitting || emptyReportSaving">
         <SheetEditor
           v-if="polyfillReady && fields.length > 0"
           ref="editorRef"
@@ -1224,6 +1296,24 @@ function handleOperation(op: DomainOperation) {
           <div class="text-muted-foreground mt-1 text-xs">
             {{ submission.rowCount }} 行 · 提交人 {{ submission.submitterUserId }} ·
             {{ formatDateTime(submission.submitTime) }}
+          </div>
+          <div v-if="submission.approvalStatus === 0" class="mt-1 text-sm">
+            <template v-if="submission.startDeliveryStatus === 3">
+              <div>{{ submission.startFailureReason }}</div>
+              <span v-if="submission.startNextRetryTime">
+                下次重试 {{ formatDateTime(submission.startNextRetryTime) }}
+              </span>
+              <Button
+                v-if="String(submission.submitterUserId) === myUserId"
+                type="link"
+                size="small"
+                @click="handleRetryApprovalStart(submission)"
+              >
+                重试启动审批
+              </Button>
+            </template>
+            <span v-else-if="submission.startDeliveryStatus === 1">正在启动审批</span>
+            <span v-else>等待投递审批请求</span>
           </div>
           <div v-if="submission.emptyReason" class="mt-1 text-sm">
             零上报说明：{{ submission.emptyReason }}
@@ -1387,7 +1477,7 @@ function handleOperation(op: DomainOperation) {
     <Modal
       v-model:open="emptyReportOpen"
       :confirm-loading="emptyReportSaving"
-      ok-text="确认零上报"
+      :ok-text="emptyReportRowCount ? '确认清空并零上报' : '确认零上报'"
       title="零上报（本期无数据）"
       @ok="handleEmptyReport"
     >
@@ -1397,8 +1487,7 @@ function handleOperation(op: DomainOperation) {
           审批通过即视为按期完成报送，不会被标记为逾期未报。
         </p>
         <p v-if="emptyReportRowCount > 0" class="text-sm text-red-500">
-          当前草稿还有 {{ emptyReportRowCount }} 行数据，确认零上报将先删除全部草稿行
-          （删除操作留痕、其他在线填报人实时可见），再提交零上报。
+          确认零上报后将清空当前草稿的 {{ emptyReportRowCount }} 行数据。提交失败时将保留草稿。
         </p>
         <div>
           <div class="mb-1 text-sm font-medium">零上报说明（必填）</div>

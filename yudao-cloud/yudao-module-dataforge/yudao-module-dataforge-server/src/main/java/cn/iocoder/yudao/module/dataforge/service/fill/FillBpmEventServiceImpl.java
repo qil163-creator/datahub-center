@@ -46,6 +46,9 @@ public class FillBpmEventServiceImpl implements FillBpmEventService {
     private FillTaskMapper taskMapper;
 
     @Resource
+    private FillBpmAdapter bpmAdapter;
+
+    @Resource
     private FillAssigneeMapper assigneeMapper;
 
     @Resource
@@ -66,6 +69,38 @@ public class FillBpmEventServiceImpl implements FillBpmEventService {
     /** 事件停留在“已接收”超过该时长视为进程中断遗留，允许重投时重新处理 */
     private static final long STALE_RECEIVED_MINUTES = 10;
 
+    @Override
+    public boolean syncStatus(Long submissionId, String processInstanceId) {
+        if (submissionId == null || StrUtil.isBlank(processInstanceId)) {
+            return false;
+        }
+        FillSubmissionDO submission = submissionMapper.selectById(submissionId);
+        if (submission == null || !processInstanceId.equals(submission.getProcessInstanceId())) {
+            return false;
+        }
+        if (!FillApprovalStatusEnum.APPROVING.getStatus().equals(submission.getApprovalStatus())) {
+            return false;
+        }
+        FillTaskDO task = taskMapper.selectById(submission.getTaskId());
+        if (task == null || StrUtil.isBlank(task.getProcessDefinitionKey())) {
+            return false;
+        }
+        var result = bpmAdapter.getCompletedResult(task.getProcessDefinitionKey(), processInstanceId);
+        if (result == null || !processInstanceId.equals(result.getId())
+                || !String.valueOf(submissionId).equals(result.getBusinessKey())
+                || !task.getProcessDefinitionKey().equals(result.getProcessDefinitionKey())
+                || !BpmProcessInstanceStatusEnum.isProcessEndStatus(result.getStatus())) {
+            return false;
+        }
+        var event = new BpmProcessInstanceStatusEvent();
+        event.setId(processInstanceId);
+        event.setBusinessKey(result.getBusinessKey());
+        event.setProcessDefinitionKey(result.getProcessDefinitionKey());
+        event.setStatus(result.getStatus());
+        event.setReason(result.getReason());
+        return handleStatusEvent(event);
+    }
+
     /**
      * 处理 BPM 流程实例状态事件（通过/驳回/取消）
      *
@@ -78,13 +113,13 @@ public class FillBpmEventServiceImpl implements FillBpmEventService {
      * @param event 事件
      */
     @Override
-    public void handleStatusEvent(BpmProcessInstanceStatusEvent event) {
+    public boolean handleStatusEvent(BpmProcessInstanceStatusEvent event) {
         // 1. Inbox 幂等：事件信封无全局 eventId，用 {processInstanceId}:{status} 确定性构造
         String eventId = event.getId() + ":" + event.getStatus();
         Long inboxId = acquireInbox(eventId, event);
         if (inboxId == null) {
-            log.info("[handleStatusEvent][事件({}) 重复投递，忽略]", eventId);
-            return;
+            FillEventInboxDO existing = inboxMapper.selectByEventId(eventId);
+            return existing != null && FillInboxStatusEnum.PROCESSED.getStatus().equals(existing.getStatus());
         }
 
         // 2. 处理：独立事务，失败整体回滚；异常只记录 Inbox 失败，不向 BPM 抛错
@@ -93,9 +128,11 @@ public class FillBpmEventServiceImpl implements FillBpmEventService {
             transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
             String result = transaction.execute(status -> process(event));
             updateInbox(inboxId, FillInboxStatusEnum.PROCESSED, result);
+            return true;
         } catch (Exception ex) {
             log.error("[handleStatusEvent][事件({}) 处理失败，状态变更已回滚，等待重投]", eventId, ex);
             updateInbox(inboxId, FillInboxStatusEnum.FAILED, StrUtil.brief(ex.getMessage(), 500));
+            return false;
         }
     }
 

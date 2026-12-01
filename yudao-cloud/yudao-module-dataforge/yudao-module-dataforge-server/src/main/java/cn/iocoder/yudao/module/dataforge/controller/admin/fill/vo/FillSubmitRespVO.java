@@ -19,6 +19,9 @@ public class FillSubmitRespVO {
     @Schema(description = "是否提交成功（false = 强校验未通过，实例已回到填报中/整改中）", example = "true")
     private Boolean success;
 
+    @Schema(description = "本次提交校验后的服务端版本，含校验未通过的情形")
+    private Long serverVersion;
+
     @Schema(description = "提交快照编号（成功时返回）", example = "1")
     private Long submissionId;
 

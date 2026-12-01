@@ -9,15 +9,20 @@ import Plan from './index.vue';
 
 interface Action {
   label?: string;
-  onClick?: () => void;
+  onClick?: () => Promise<void> | void;
 }
 
 const harness = vi.hoisted(() => ({
   access: {} as { accessToken: string; refreshToken?: string },
   actions: [] as Action[],
+  dropDownActions: [] as Action[],
   toolbarActions: [] as Action[],
   user: {} as { userInfo: { userId: string } },
-  row: { id: '9007199254740993', name: '采集计划', status: 0 },
+  row: { id: '9007199254740993', name: '采集计划', processDefinitionKey: 'fill_approval', status: 0 },
+  confirm: vi.fn<(options: { content: string; onOk: () => Promise<void> }) => void>(),
+  warning: vi.fn(),
+  getProcessDefinition: vi.fn(),
+  publishPlan: vi.fn(),
   open: vi.fn(),
   query: vi.fn(),
   getPlan: vi.fn(),
@@ -40,7 +45,7 @@ vi.mock('@vben/common-ui', () => ({
 }));
 vi.mock('antdv-next', () => ({
   Input: () => null,
-  Modal: Object.assign(() => null, { confirm: vi.fn() }),
+  Modal: Object.assign(() => null, { confirm: harness.confirm, warning: harness.warning }),
   Tag: () => null,
   Tooltip: () => null,
   message: { success: vi.fn() },
@@ -120,6 +125,7 @@ vi.mock('#/adapter/vxe-table', () => ({
     (props: { actions?: Action[]; dropDownActions?: Action[] }) => {
       if (props.dropDownActions) {
         harness.actions = props.actions ?? [];
+        harness.dropDownActions = props.dropDownActions;
       } else {
         harness.toolbarActions = props.actions ?? [];
       }
@@ -141,6 +147,7 @@ vi.mock('#/adapter/vxe-table', () => ({
     ];
   },
 }));
+vi.mock('#/api/bpm/definition', () => ({ getProcessDefinition: harness.getProcessDefinition }));
 vi.mock('#/api/dataforge/fill', () => ({
   createPlan: vi.fn(),
   deletePlan: vi.fn(),
@@ -150,7 +157,7 @@ vi.mock('#/api/dataforge/fill', () => ({
   getPlan: harness.getPlan,
   getPlanPage: harness.getPlanPage,
   getPlanCategoryList: harness.getPlanCategoryList,
-  publishPlan: vi.fn(),
+  publishPlan: harness.publishPlan,
   updatePlan: vi.fn(),
 }));
 
@@ -166,13 +173,14 @@ function listContainer() {
 }
 
 async function editPlan() {
-  harness.actions.find((action) => action.label === 'common.edit')!.onClick!();
+  await harness.actions.find((action) => action.label === 'common.edit')!.onClick!();
   await nextTick();
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
   harness.actions = [];
+  harness.dropDownActions = [];
   harness.toolbarActions = [];
   harness.errors = [];
   harness.getPlanCategoryList.mockResolvedValue([]);
@@ -197,9 +205,36 @@ describe('采集计划页面式向导', () => {
     await nextTick();
   });
 
+  it.each([
+    ['无部署', null],
+    ['已挂起', { name: '填报审批', suspensionState: 2, version: 4 }],
+    ['缺少版本号', { name: '填报审批', suspensionState: 1 }],
+  ])('发布前查询实际流程，%s 时阻止发布', async (_scenario, definition) => {
+    harness.getProcessDefinition.mockResolvedValue(definition);
+    await harness.dropDownActions.find((action) => action.label === '发布')!.onClick!();
+
+    expect(harness.getProcessDefinition).toHaveBeenCalledWith(undefined, harness.row.processDefinitionKey);
+    expect(harness.warning).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('没有生效版本') }));
+    expect(harness.confirm).not.toHaveBeenCalled();
+    expect(harness.publishPlan).not.toHaveBeenCalled();
+  });
+
+  it('显示生效流程名称及版本，用户确认后才发布并刷新', async () => {
+    harness.getProcessDefinition.mockResolvedValue({ name: '填报审批', suspensionState: 1, version: 4 });
+    await harness.dropDownActions.find((action) => action.label === '发布')!.onClick!();
+
+    expect(harness.getProcessDefinition).toHaveBeenCalledWith(undefined, harness.row.processDefinitionKey);
+    const options = harness.confirm.mock.calls[0]![0];
+    expect(options.content).toContain('「填报审批」V4');
+    expect(harness.publishPlan).not.toHaveBeenCalled();
+    await options.onOk();
+    expect(harness.publishPlan).toHaveBeenCalledWith(harness.row.id);
+    expect(harness.query).toHaveBeenCalledOnce();
+  });
+
   it('新建时挂载空表单，返回列表保留表格且不刷新', async () => {
     const grid = host.querySelector('[data-grid]');
-    harness.toolbarActions[0]!.onClick!();
+    await harness.toolbarActions[0]!.onClick!();
     await nextTick();
 
     expect(form()?.dataset.editId).toBe('');
@@ -235,7 +270,7 @@ describe('采集计划页面式向导', () => {
     expect(harness.getPlanPage).toHaveBeenCalledWith({
       categoryId: '9007199254740993', name: '月报', pageNo: 1, pageSize: 20,
     });
-    harness.toolbarActions[0]!.onClick!();
+    await harness.toolbarActions[0]!.onClick!();
     await nextTick();
     expect(form()?.dataset.categoryId).toBe('9007199254740993');
   });
@@ -291,7 +326,7 @@ describe('采集计划页面式向导', () => {
 
       expect(form()).toBeNull();
       expect(harness.query).not.toHaveBeenCalled();
-      harness.toolbarActions[0]!.onClick!();
+      await harness.toolbarActions[0]!.onClick!();
       await nextTick();
       expect(form()?.dataset.editId).toBe('');
     },

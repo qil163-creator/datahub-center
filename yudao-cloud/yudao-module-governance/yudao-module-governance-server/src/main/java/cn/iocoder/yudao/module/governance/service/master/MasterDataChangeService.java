@@ -226,7 +226,7 @@ public class MasterDataChangeService {
             return created;
         });
         if ("WAIT_START".equals(change.getStatus())) {
-            startOrFindProcess(change, true);
+            startOrFindProcess(change);
         }
         if ("APPROVED".equals(change.getStatus())) {
             apply(change.getId());
@@ -315,7 +315,7 @@ public class MasterDataChangeService {
             return get(id);
         }
         if ("WAIT_START".equals(change.getStatus())) {
-            startOrFindProcess(change, false);
+            startOrFindProcess(change);
         }
         change = requireChange(id);
         if ("PENDING".equals(change.getStatus()) && !blank(change.getProcessInstanceId())) {
@@ -404,12 +404,13 @@ public class MasterDataChangeService {
     /**
      * 启动主数据变更审批流程，或按关联信息查找已启动的流程。
      */
-    private void startOrFindProcess(MasterDataChangeDO change, boolean allowCreate) {
+    private void startOrFindProcess(MasterDataChangeDO change) {
         try {
             String businessKey = "master-data:" + change.getId();
             String instanceId = bpmApi.getProcessInstanceIdByBusinessKey(change.getBpmProcessKey(), businessKey)
                     .getCheckedData();
-            if (instanceId == null && allowCreate) {
+            if (instanceId == null) {
+                // 只有尚未登记启动尝试时才能发起流程；远端结果未知时只允许查询。
                 Boolean reserved = tx().execute(status -> {
                     MasterDataChangeDO locked = lockChange(change.getId());
                     if (!"WAIT_START".equals(locked.getStatus()) || !blank(locked.getApplyToken())) {
@@ -453,7 +454,8 @@ public class MasterDataChangeService {
             tx().executeWithoutResult(status -> {
                 MasterDataChangeDO locked = lockChange(change.getId());
                 if ("WAIT_START".equals(locked.getStatus())) {
-                    locked.setLastError("流程启动结果待核查，请同步流程状态；不会自动重复启动");
+                    locked.setLastError(blank(locked.getApplyToken()) ? "流程查询失败，请同步审批结果以继续启动"
+                            : "流程启动结果待核查，请同步流程状态；不会自动重复启动");
                     changeMapper.updateById(locked);
                 }
             });

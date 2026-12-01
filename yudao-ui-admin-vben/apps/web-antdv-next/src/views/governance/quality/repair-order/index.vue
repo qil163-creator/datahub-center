@@ -241,6 +241,14 @@ const [Grid, gridApi] = useVbenVxeGrid({
           ]"
           :drop-down-actions="[
             {
+              label: $t('common.edit'),
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['governance:quality-repair-order:update'],
+              ifShow: !['RUNNING', 'UNKNOWN', 'SUCCESS'].includes(row.execStatus),
+              onClick: () => formRef?.open(undefined, row.id),
+            },
+            {
               label: '通过',
               type: 'link',
               icon: 'lucide:check',
@@ -295,11 +303,20 @@ const [Grid, gridApi] = useVbenVxeGrid({
               onClick: handleVerify.bind(null, row, 'PASSED'),
             },
             {
+              label: '验证未通过',
+              type: 'link',
+              icon: ACTION_ICON.CLOSE,
+              auth: ['governance:quality-repair-order:update'],
+              ifShow: row.execStatus === 'SUCCESS',
+              onClick: handleVerify.bind(null, row, 'FAILED'),
+            },
+            {
               label: $t('common.delete'),
               type: 'link',
               danger: true,
               icon: ACTION_ICON.DELETE,
               auth: ['governance:quality-repair-order:delete'],
+              ifShow: !['RUNNING', 'UNKNOWN', 'SUCCESS'].includes(row.execStatus),
               popConfirm: {
                 title: `确认删除修复工单「${row.orderTitle}」吗？`,
                 confirm: handleDelete.bind(null, row),

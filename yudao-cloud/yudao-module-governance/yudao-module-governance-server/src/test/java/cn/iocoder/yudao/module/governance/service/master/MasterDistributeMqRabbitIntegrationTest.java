@@ -43,14 +43,16 @@ class MasterDistributeMqRabbitIntegrationTest {
 
     @Test void confirmedBatchesHavePersistentJsonBodies() throws Exception {
         try (var fixture = new MasterMqFixture(MasterMqFixture.rabbit(port, exchange, "key"))) {
+            org.mockito.Mockito.when(fixture.rows.getObject("id")).thenReturn(1, 9007199254740993L);
             fixture.execute(); fixture.outcome(true, 3); assertEquals(2L, fixture.run.getDataCount());
+            assertEquals(2L, fixture.run.getSuccessCount());
         }
-        for (int id = 1; id <= 2; id++) {
+        for (String id : java.util.List.of("1", "9007199254740993")) {
             var message = control.basicGet(queue, true); assertNotNull(message);
             assertEquals(2, message.getProps().getDeliveryMode());
             assertEquals("application/json", message.getProps().getContentType());
             assertEquals("UTF-8", message.getProps().getContentEncoding());
-            assertEquals("[{\"id\":" + id + "}]", new String(message.getBody(), StandardCharsets.UTF_8));
+            assertEquals("[{\"id\":\"" + id + "\"}]", new String(message.getBody(), StandardCharsets.UTF_8));
         }
         assertNull(control.basicGet(queue, true));
     }
