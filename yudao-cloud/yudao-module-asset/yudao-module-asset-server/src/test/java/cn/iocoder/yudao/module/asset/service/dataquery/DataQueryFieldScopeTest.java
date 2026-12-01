@@ -68,8 +68,6 @@ class DataQueryFieldScopeTest {
         ReflectionTestUtils.setField(service, "databaseApi", databaseApi);
         ReflectionTestUtils.setField(service, "marketAccessService", marketAccessService);
         ReflectionTestUtils.setField(service, "assetAccessGuard", mock(AssetAccessGuard.class));
-        ReflectionTestUtils.setField(service, "safetySecurityApi",
-                mock(cn.iocoder.yudao.module.governance.api.security.SafetySecurityApi.class));
 
         var table = new cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryTableRespDTO();
         table.setSchemaName("public");

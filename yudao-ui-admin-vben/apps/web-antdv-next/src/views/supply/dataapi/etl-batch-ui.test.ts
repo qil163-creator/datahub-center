@@ -537,6 +537,8 @@ describe('接口试调结果与编辑配置一致', () => {
       id: '7',
       categoryId: '11',
       name: 'SQL 服务',
+      rowVersion: 4,
+      draftRevision: 7,
       path: '/sql',
       version: 'v1',
       configType: 'SQL',
@@ -552,6 +554,27 @@ describe('接口试调结果与编辑配置一致', () => {
     await flush();
     return view;
   }
+
+  it('并发保存冲突保留本地修改和打开时的版本', async () => {
+    const conflict = new Error('API 配置版本已变更');
+    vi.mocked(api.updateDataApi).mockRejectedValueOnce(conflict);
+    await openSqlWizard();
+    const errors = vi.fn();
+    app!.config.errorHandler = errors;
+    button('上一步').click();
+    await flush();
+    await enter(sqlPlaceholder, 'SELECT local_edit FROM station');
+    button('保存').click();
+    await flush();
+    expect(api.updateDataApi).toHaveBeenCalledWith(expect.objectContaining({
+      rowVersion: 4, draftRevision: 7, sqlText: 'SELECT local_edit FROM station',
+    }));
+    expect(errors.mock.calls[0]?.[0]).toBe(conflict);
+    expect(message.success).not.toHaveBeenCalled();
+    expect(input(sqlPlaceholder).value).toBe('SELECT local_edit FROM station');
+    expect(button('保存').getAttribute('loading')).toBe('false');
+    expect(api.getDataApi).toHaveBeenCalledTimes(1);
+  });
 
   it('修改 SQL 后旧试调不得显示成功或补入旧返回字段', async () => {
     let resolveOld!: (value: api.SupplyDataApiApi.ExecuteResult) => void;

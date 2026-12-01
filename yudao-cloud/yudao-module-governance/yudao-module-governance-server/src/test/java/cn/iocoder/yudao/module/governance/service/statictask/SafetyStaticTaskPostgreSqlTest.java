@@ -74,6 +74,7 @@ class SafetyStaticTaskPostgreSqlTest {
         when(resolver.resolve(eq(1L), any())).thenReturn(source);
         when(resolver.resolve(eq(2L), any())).thenReturn(target);
         when(resolver.createDataSource(any())).thenAnswer(call -> dataSource(call.getArgument(0)));
+        ReflectionTestUtils.setField(executor, "authorization", mock(SafetyStaticTaskAuthorization.class));
         ReflectionTestUtils.setField(executor, "databaseResolver", resolver);
         var api = mock(DatabaseApi.class);
         var column = new DatabaseColumnRespDTO(); column.setColumnName("mobile");

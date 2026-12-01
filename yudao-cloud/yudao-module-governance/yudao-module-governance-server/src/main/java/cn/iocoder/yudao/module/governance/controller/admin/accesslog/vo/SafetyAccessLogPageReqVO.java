@@ -30,7 +30,7 @@ public class SafetyAccessLogPageReqVO extends PageParam {
     @Schema(description = "表名（模糊）", example = "sys_user")
     private String tableName;
 
-    @Schema(description = "是否已脱敏：1-已脱敏 0-明文豁免", example = "1")
+    @Schema(description = "是否已脱敏：1-已脱敏 0-明文", example = "1")
     private Integer maskedFlag;
 
     @Schema(description = "访问时间区间")

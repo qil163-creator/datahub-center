@@ -6,6 +6,7 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.governance.controller.admin.statictask.vo.SafetyStaticTaskPageReqVO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.statictask.SafetyStaticTaskDO;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -45,6 +46,9 @@ public interface SafetyStaticTaskMapper extends BaseMapperX<SafetyStaticTaskDO> 
                 .isNotNull(SafetyStaticTaskDO::getCronExpression)
                 .ne(SafetyStaticTaskDO::getCronExpression, ""));
     }
+
+    @Update("UPDATE dh_governance_safety_static_task SET schedule_cursor = #{slot} WHERE id = #{id}")
+    int advanceSchedule(long id, java.time.LocalDateTime slot);
 
     /**
      * 统计按规则编号。

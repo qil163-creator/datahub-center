@@ -2,6 +2,19 @@ import dayjs from 'dayjs';
 
 const DATE_TIME_FORMAT = 'YYYY-MM-DD HH:mm:ss';
 
+export function formatSupplyAppStatus(status?: number) {
+  switch (status) {
+    case 0:
+      return '已暂停';
+    case 1:
+      return '已启用';
+    case 2:
+      return '已撤销';
+    default:
+      return '未知';
+  }
+}
+
 /**
  * 数据服务时间展示：兼容毫秒/秒时间戳、数字字符串和日期字符串。
  * 不用 dayjs.tz()，避免时区未初始化时回退成原始时间戳。

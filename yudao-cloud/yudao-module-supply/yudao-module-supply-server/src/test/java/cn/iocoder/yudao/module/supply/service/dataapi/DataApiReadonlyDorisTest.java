@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.module.supply.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
@@ -97,7 +98,7 @@ class DataApiReadonlyDorisTest {
         connection.setPassword(password);
         connection.setSchema(schema);
         when(resolver.resolve(DATABASE_ID)).thenReturn(connection);
-        var executor = new DataApiExecutor();
+        var executor = UnconfiguredPolicy.on(new DataApiExecutor());
         ReflectionTestUtils.setField(executor, "databaseResolver", resolver);
         ReflectionTestUtils.setField(executor, "dbSwitchRuntime", runtime);
         ReflectionTestUtils.setField(executor, "dataApiProperties", new SupplyDataApiProperties());

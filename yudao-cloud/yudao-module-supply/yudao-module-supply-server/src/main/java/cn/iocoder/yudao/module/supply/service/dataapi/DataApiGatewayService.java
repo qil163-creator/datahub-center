@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -287,7 +288,7 @@ public class DataApiGatewayService {
                     .callerIp(callerIp)
                     .callPath(buildGatewayPath(api.getVersion(), api.getPath()))
                     .method(api.getMethod())
-                    .callTime(LocalDateTime.now(SupplyGrantValidity.ZONE))
+                    .callTime(LocalDateTime.ofInstant(clock.instant(), ZoneId.systemDefault()))
                     .durationMs(System.currentTimeMillis() - started)
                     .dataCount(0L)
                     .status(ApiLogDO.STATUS_FAILED)

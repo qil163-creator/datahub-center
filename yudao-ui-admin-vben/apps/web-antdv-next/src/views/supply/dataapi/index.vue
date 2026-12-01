@@ -273,11 +273,15 @@ onBeforeUnmount(() => {
   resetReleases();
 });
 
-function controlVersion(row: SupplyDataApiApi.DataApi): number {
-  if (!Number.isInteger(row.rowVersion) || row.rowVersion! < 0) {
-    throw new Error('缺少控制版本，请刷新列表后重试');
+function versionOf(
+  row: SupplyDataApiApi.DataApi,
+  key: 'draftRevision' | 'rowVersion',
+): number {
+  const value = row[key];
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error('缺少版本信息，请刷新列表后重试');
   }
-  return row.rowVersion!;
+  return value;
 }
 
 async function handlePublish(row: SupplyDataApiApi.DataApi) {
@@ -291,7 +295,11 @@ async function handlePublish(row: SupplyDataApiApi.DataApi) {
     } catch {
       return;
     }
-    await publishDataApi(row.id!, controlVersion(row));
+    await publishDataApi(
+      row.id!,
+      versionOf(row, 'rowVersion'),
+      versionOf(row, 'draftRevision'),
+    );
     message.success('已发布快照');
     await handleRefresh();
   } finally {
@@ -322,12 +330,18 @@ async function handleRollback(release: SupplyDataApiApi.DataApiRelease) {
     return;
   }
   try {
-    await confirm(`确认回滚到修订 ${release.revision ?? release.id} 吗？`);
+    const draftNotice = api.unpublishedDraft ? '回滚会清除当前未发布草稿。' : '';
+    await confirm(`确认回滚到修订 ${release.revision ?? release.id} 吗？${draftNotice}`);
   } catch {
     return;
   }
   if (!isCurrentRelease(request)) return;
-  await rollbackDataApi(api.id, release.id, controlVersion(api));
+  await rollbackDataApi(
+    api.id,
+    release.id,
+    versionOf(api, 'rowVersion'),
+    versionOf(api, 'draftRevision'),
+  );
   if (!active || releaseSession.value !== session) return;
   message.success('已回滚到选定快照');
   handleRefresh();
@@ -346,7 +360,7 @@ async function handleOffline(row: SupplyDataApiApi.DataApi) {
     } catch {
       return;
     }
-    await updateDataApiStatus(row.id!, 0, controlVersion(row));
+    await updateDataApiStatus(row.id!, 0, versionOf(row, 'rowVersion'));
     message.success('服务已下线');
     await handleRefresh();
   } finally {

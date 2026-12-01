@@ -23,6 +23,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.validation.annotation.Validated;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -291,7 +294,8 @@ public class QualityRepairOrderServiceImpl implements QualityRepairOrderService 
         if (!RestrictedDmlGuard.supportsTransactionalRowLimit(product)) {
             throw exception(QUALITY_REPAIR_PRODUCT_UNSUPPORTED, product == null ? "UNKNOWN" : product.name());
         }
-        if (!Objects.equals(order.getApprovedSnapshot(), snapshotJson(order, target))) {
+        JsonNode approvedSnapshot = readApprovalSnapshot(order.getApprovedSnapshot());
+        if (!approvedSnapshot.equals(readApprovalSnapshot(snapshotJson(order, target)))) {
             throw exception(QUALITY_REPAIR_APPROVAL_CONTENT_MISMATCH);
         }
         String token = UUID.randomUUID().toString();
@@ -299,7 +303,7 @@ public class QualityRepairOrderServiceImpl implements QualityRepairOrderService 
         LocalDateTime leaseUntil = LocalDateTime.now().plusMinutes(30);
         new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
             QualityRepairOrderDO locked = lockOrder(id);
-            if (!Objects.equals(order.getApprovedSnapshot(), locked.getApprovedSnapshot())
+            if (!approvedSnapshot.equals(readApprovalSnapshot(locked.getApprovedSnapshot()))
                     || !Objects.equals(contentHash(order), contentHash(locked))
                     || !Objects.equals(order.getContentVersion(), locked.getContentVersion())) {
                 throw exception(QUALITY_REPAIR_APPROVAL_CONTENT_MISMATCH);
@@ -619,6 +623,22 @@ public class QualityRepairOrderServiceImpl implements QualityRepairOrderService 
                 || !Objects.equals(current.getTableId(), target.object().getTableId())) {
             throw exception(QUALITY_REPAIR_APPROVAL_CONTENT_MISMATCH);
         }
+    }
+
+    private JsonNode readApprovalSnapshot(String json) {
+        if (StrUtil.isNotBlank(json)) {
+            try {
+                // JSONB 会调整键序和空格，审批仅接受字段和值都完整匹配的单一对象。
+                JsonNode node = JsonUtils.getObjectMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                        DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(json);
+                if (node != null && node.isObject()) {
+                    return node;
+                }
+            } catch (JacksonException invalidSnapshot) {
+                throw exception(QUALITY_REPAIR_APPROVAL_CONTENT_MISMATCH);
+            }
+        }
+        throw exception(QUALITY_REPAIR_APPROVAL_CONTENT_MISMATCH);
     }
 
     /**

@@ -56,8 +56,9 @@ public interface AssetOperationSourceMapper {
     List<DailyRow> selectDailyActions(@Param("assetId") Long assetId, @Param("since") LocalDateTime since);
 
     /** 全部资产窗口内活跃（浏览或使用）的去重用户数 */
-    @Select("SELECT count(DISTINCT user_id) FROM dh_asset_usage_log WHERE deleted = 0 AND create_time >= #{since}")
-    Long selectActiveUserCount(@Param("since") LocalDateTime since);
+    @Select("SELECT count(DISTINCT user_id) FROM dh_asset_usage_log WHERE deleted = 0 AND action IN (1, 3)"
+            + " AND create_time >= #{since} AND create_time < #{until}")
+    Long selectActiveUserCount(@Param("since") LocalDateTime since, @Param("until") LocalDateTime until);
 
     @Data
     class ActionRow {

@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.dataforge.service.access;
 
+import cn.iocoder.yudao.module.governance.api.permission.dto.SafetyOperation;
+import cn.iocoder.yudao.module.governance.api.permission.SafetyOperationApi;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.service.ManagedSchemaScriptPlan;
 import cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectGuard;
@@ -15,6 +17,9 @@ import java.util.Set;
 /** 同步领域的授权适配；SQL 规划、参数顺序和实际搬数交由 DB Switch。 */
 @Component
 public class AccessMigrationAuthorization {
+
+    @Resource
+    private SafetyOperationApi accessPolicy;
 
     @Resource
     private ExecutionAccessService executionAccess;
@@ -51,7 +56,7 @@ public class AccessMigrationAuthorization {
         }
     }
 
-    /** 仅检查源数据源与物理对象绑定，不执行行列权限或脱敏策略。 */
+    /** 同步引擎读取整表，源表受行列限制时拒绝传输。 */
     public void requireSourceBinding(AccessDatabaseResolver.ConnectionInfo route, Long actor, String table) {
         requireRoute(route, actor);
         if (route.getProductType() != ProductTypeEnum.POSTGRESQL) {
@@ -59,6 +64,8 @@ public class AccessMigrationAuthorization {
         }
         requireCurrentRoute(route);
         RestrictedSelectGuard.qualifiedTableName(route.getProductType(), route.getSchema(), table);
+        accessPolicy.checkedPlan(new SafetyOperation(actor, route.getDatabaseId(), SafetyOperation.Kind.FULL_READ,
+                route.getSchema(), table, null, null));
     }
 
     /** 校验真实 CREATE 与参数化 INSERT 计划，实际执行仍由受限新表路径负责。 */
@@ -83,6 +90,8 @@ public class AccessMigrationAuthorization {
             throw rejected();
         }
         requireCurrentRoute(route);
+        accessPolicy.checkedPlan(new SafetyOperation(actor, route.getDatabaseId(), SafetyOperation.Kind.FULL_WRITE,
+                route.getSchema(), table, null, null));
         return plan;
     }
 

@@ -21,4 +21,8 @@ public class DataApiRollbackReqVO {
     @jakarta.validation.constraints.Min(0)
     private Integer expectedRowVersion;
 
+    @Schema(description = "操作时看到的草稿修订号，缺省按初始修订 0 校验")
+    @jakarta.validation.constraints.Min(0)
+    private Integer expectedDraftRevision;
+
 }

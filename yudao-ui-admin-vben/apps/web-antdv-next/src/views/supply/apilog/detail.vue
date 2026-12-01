@@ -9,7 +9,7 @@ import { Page } from '@vben/common-ui';
 import { useTabs } from '@vben/hooks';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Alert, Descriptions, DescriptionsItem, Tag } from 'antdv-next';
+import { Alert, Button, Descriptions, DescriptionsItem, Tag } from 'antdv-next';
 
 import { getApiLog } from '#/api/supply/apilog';
 import DetailBackButton from '#/components/detail-back-button/index.vue';
@@ -137,7 +137,11 @@ onBeforeUnmount(() => {
           </div>
           <DetailBackButton @click="handleBack" />
         </div>
-        <Alert v-if="error && !loadFailed" type="error" :message="error" show-icon />
+        <Alert v-if="error" type="error" :message="error" show-icon>
+          <template v-if="loadFailed" #action>
+            <Button size="small" @click="loadFailed && loadDetail()">重试</Button>
+          </template>
+        </Alert>
         <p v-if="loading" role="status">正在加载调用记录详情…</p>
         <Descriptions
           v-if="detail"

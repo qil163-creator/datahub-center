@@ -2,7 +2,7 @@ import type { VbenFormSchema } from '#/adapter/form';
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { SupplyAppApi } from '#/api/supply/app';
 
-import { formatSupplyDateTime } from '../utils/format';
+import { formatSupplyAppStatus, formatSupplyDateTime } from '../utils/format';
 import { getUserNickname } from '../utils/user';
 
 export { getUserNickname } from '../utils/user';
@@ -129,6 +129,12 @@ export function useGridColumns(): VxeTableGridOptions<SupplyAppApi.App>['columns
       field: 'appType',
       title: '应用类型',
       minWidth: 90,
+    },
+    {
+      field: 'appStatus',
+      title: '应用状态',
+      minWidth: 90,
+      formatter: ({ cellValue }) => formatSupplyAppStatus(cellValue),
     },
     {
       field: 'appKey',

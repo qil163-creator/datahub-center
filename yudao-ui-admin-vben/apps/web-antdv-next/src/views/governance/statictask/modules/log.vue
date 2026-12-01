@@ -30,6 +30,7 @@ const runStatus = ref<number>();
 const tableColumns = [
   { title: '编号', dataIndex: 'id', key: 'id', width: 70 },
   { title: '触发方式', key: 'runType', width: 100 },
+  { title: '计划时间', key: 'scheduledFor', width: 180 },
   { title: '运行状态', key: 'runStatus', width: 90 },
   {
     title: '开始时间',
@@ -169,6 +170,9 @@ const [ModalComponent, modalApi] = useVbenModal({
             >
               {{ optionLabel(RUN_STATUS_OPTIONS, (record as any).runStatus) }}
             </Tag>
+          </template>
+          <template v-else-if="column.key === 'scheduledFor'">
+            {{ formatDateTime(record.scheduledFor) || '-' }}
           </template>
           <template v-else-if="column.key === 'startTime'">
             {{ formatDateTime((record as any).startTime) || '-' }}

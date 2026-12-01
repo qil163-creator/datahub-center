@@ -420,7 +420,7 @@ onMounted(initData);
             show-icon
             type="info"
             message="权限配置说明"
-            description="本页面保留数据权限规则的配置基础。当前业务查询、同步、研发和数据服务暂不应用此处规则，保存配置不会限制这些模块的数据访问。系统登录、角色菜单及功能操作权限继续生效。"
+            description="按角色配置已绑定数据源的表和字段。业务查询、同步、研发和数据服务按实际执行人核验；多个角色中明确禁止优先。整表搬运和脚本无法满足行列限制时会被拒绝。"
           />
           <div class="ml-auto flex shrink-0 items-center gap-2">
             <Tag v-if="dirty" color="warning">有未保存的配置</Tag>

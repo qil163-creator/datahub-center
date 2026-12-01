@@ -27,8 +27,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Function;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertMap;
+import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertMultiMap;
+import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertSet;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.*;
 
 /**
@@ -250,7 +254,8 @@ public class MasterDataChangeService {
     public MasterApprovalRespVO get(Long id) {
         requireActor();
         MasterDataChangeDO change = requireChange(id);
-        return approval(change, users(List.of(change)));
+        return approval(change, users(List.of(change)), modelMapper.selectById(change.getModelId()),
+                columnMapper::selectListByModelId);
     }
 
     /**
@@ -259,8 +264,16 @@ public class MasterDataChangeService {
     public PageResult<MasterApprovalRespVO> page(MasterApprovalPageReqVO req) {
         requireActor();
         PageResult<MasterDataChangeDO> page = changeMapper.selectPage(req);
+        if (page.getList().isEmpty()) {
+            return PageResult.empty(page.getTotal());
+        }
+        Set<Long> modelIds = convertSet(page.getList(), MasterDataChangeDO::getModelId);
+        var models = convertMap(modelMapper.selectByIds(modelIds), MasterModelDO::getId);
+        var primaryKeys = convertMultiMap(columnMapper.selectPrimaryByModelIds(modelIds),
+                MasterColumnDO::getMasterModelId);
         Map<Long, AdminUserRespDTO> users = users(page.getList());
-        return new PageResult<>(page.getList().stream().map(change -> approval(change, users)).toList(),
+        return new PageResult<>(page.getList().stream().map(change -> approval(change, users,
+                models.get(change.getModelId()), id -> primaryKeys.getOrDefault(id, List.of()))).toList(),
                 page.getTotal());
     }
 
@@ -393,6 +406,11 @@ public class MasterDataChangeService {
     public PageResult<MasterChangeLogRespVO> logs(MasterChangeLogPageReqVO req) {
         requireActor();
         PageResult<MasterChangeLogDO> page = logMapper.selectPage(req);
+        if (page.getList().isEmpty()) {
+            return PageResult.empty(page.getTotal());
+        }
+        var models = convertMap(modelMapper.selectByIds(convertSet(page.getList(), MasterChangeLogDO::getModelId)),
+                MasterModelDO::getId);
         Set<Long> actorIds = new HashSet<>();
         page.getList().forEach(log -> {
             if (log.getChangedBy() != null) {
@@ -402,7 +420,7 @@ public class MasterDataChangeService {
         Map<Long, AdminUserRespDTO> users = actorIds.isEmpty() ? Map.of() : userApi.getUserMap(actorIds);
         List<MasterChangeLogRespVO> result = page.getList().stream().map(log -> {
             MasterChangeLogRespVO vo = BeanUtils.toBean(log, MasterChangeLogRespVO.class);
-            MasterModelDO model = modelMapper.selectById(log.getModelId());
+            MasterModelDO model = models.get(log.getModelId());
             vo.setModelName(model == null ? "已删除模型" : model.getTableCn());
             AdminUserRespDTO user = log.getChangedBy() == null ? null : users.get(log.getChangedBy());
             vo.setChangedByName(user == null ? null : user.getNickname());
@@ -717,9 +735,9 @@ public class MasterDataChangeService {
     /**
      * 组装主数据变更审批流程上下文。
      */
-    private MasterApprovalRespVO approval(MasterDataChangeDO change, Map<Long, AdminUserRespDTO> users) {
+    private MasterApprovalRespVO approval(MasterDataChangeDO change, Map<Long, AdminUserRespDTO> users,
+            MasterModelDO model, Function<Long, List<MasterColumnDO>> modelColumns) {
         MasterApprovalRespVO vo = BeanUtils.toBean(change, MasterApprovalRespVO.class);
-        MasterModelDO model = modelMapper.selectById(change.getModelId());
         vo.setModelName(model == null ? "已删除模型" : model.getTableCn());
         AdminUserRespDTO applicant = users.get(change.getApplicantId());
         AdminUserRespDTO reviewer = change.getReviewerId() == null ? null : users.get(change.getReviewerId());
@@ -729,7 +747,7 @@ public class MasterDataChangeService {
         vo.setBeforeRows(rows(change.getBeforeJson()));
         if (vo.getRows().size() == 1) {
             Map<String, Object> key = new TreeMap<>();
-            columnMapper.selectListByModelId(change.getModelId()).stream()
+            modelColumns.apply(change.getModelId()).stream()
                     .filter(c -> Integer.valueOf(1).equals(c.getPk()))
                     .forEach(c -> key.put(c.getName(), vo.getRows().getFirst().get(c.getName())));
             vo.setDataId(

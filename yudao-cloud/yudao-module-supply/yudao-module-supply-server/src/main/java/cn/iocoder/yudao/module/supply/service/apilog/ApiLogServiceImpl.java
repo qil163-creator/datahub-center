@@ -87,7 +87,8 @@ public class ApiLogServiceImpl implements ApiLogService {
     @Override
     public ApiLogStatisticsRespVO getStatistics(Integer days) {
         int rangeDays = days == null || days < 1 ? 7 : Math.min(days, 90);
-        LocalDate startDate = LocalDate.now().minusDays(rangeDays - 1L);
+        LocalDate today = LocalDate.now();
+        LocalDate startDate = today.minusDays(rangeDays - 1L);
         LocalDateTime start = startDate.atStartOfDay();
         List<ApiLogDO> logs = apiLogMapper.selectList(new LambdaQueryWrapperX<ApiLogDO>()
                 .ge(ApiLogDO::getCallTime, start));
@@ -101,7 +102,6 @@ public class ApiLogServiceImpl implements ApiLogService {
         long fail = 0;
         long todayCount = 0;
         long durationSum = 0;
-        LocalDate today = LocalDate.now();
         // 按天趋势：先补全区间内的所有日期
         Map<String, long[]> trendMap = new LinkedHashMap<>();
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd");

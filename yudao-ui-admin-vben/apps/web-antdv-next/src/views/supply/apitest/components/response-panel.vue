@@ -11,12 +11,33 @@ import { formatJson } from '../request';
 
 const props = defineProps<{
   error?: string;
+  registeredApi: boolean;
   response?: SupplyApiTestApi.Response;
   sending: boolean;
 }>();
 const tab = ref('body');
 const pretty = ref(true);
 const wrap = ref(true);
+const businessResult = computed(() => {
+  const result = props.response;
+  if (
+    !props.registeredApi ||
+    !result ||
+    result.truncated ||
+    result.bodyEncoding === 'BASE64'
+  ) return null;
+  try {
+    const value: null | { code?: unknown; msg?: unknown } = JSON.parse(result.body);
+    if (
+      typeof value?.code === 'number' &&
+      Number.isSafeInteger(value.code) &&
+      typeof value.msg === 'string'
+    ) return { code: value.code, message: value.msg };
+  } catch {
+    // 网络层或网关可能返回非 JSON 响应。
+  }
+  return null;
+});
 const displayedBody = computed(() => {
   const result = props.response;
   if (!result) return '';
@@ -58,11 +79,20 @@ async function copyBody() {
     <template v-else-if="response">
       <div class="response-panel__meta">
         <Tag :color="response.statusCode < 400 ? 'success' : 'error'">
-          {{ response.statusCode }} {{ response.statusText }}
-</Tag><span>{{ response.durationMs }} ms</span><span>{{ response.bodyBytes }} B</span><span class="response-panel__url" :title="response.url">{{
+          HTTP {{ response.statusCode }} {{ response.statusText }}
+        </Tag>
+        <Tag v-if="businessResult?.code === 0" color="success">业务成功</Tag>
+        <span>{{ response.durationMs }} ms</span><span>{{ response.bodyBytes }} B</span><span class="response-panel__url" :title="response.url">{{
           response.url
         }}</span>
       </div>
+      <Alert
+        v-if="businessResult && businessResult.code !== 0"
+        :message="`业务失败（${businessResult.code}） ${businessResult.message}`"
+        type="error"
+        show-icon
+        class="mb-2"
+      />
       <Alert
         v-if="response.truncated"
         message="响应内容超过大小限制，已截断展示"

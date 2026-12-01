@@ -270,11 +270,27 @@ describe('调用记录独立详情页面', () => {
     expect(host.querySelector('[data-field]')).toBeNull();
   });
 
-  it('请求失败不显示提示条，保留返回入口', async () => {
-    vi.mocked(getApiLog).mockRejectedValue(new Error('private upstream error'));
+  it('读取失败后可重试，连续点击只读取一次，成功后显示原记录', async () => {
+    const retry = deferred<SupplyApiLogApi.ApiLog>();
+    vi.mocked(getApiLog)
+      .mockRejectedValueOnce(new Error('private upstream error'))
+      .mockReturnValueOnce(retry.promise);
     await open();
-    expect(host.querySelector('[role="alert"]')).toBeNull();
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('调用记录详情加载失败，请重试');
     expect(host.textContent).not.toContain('private upstream error');
+    const button = alert!.querySelector('button')!;
+    expect(button.textContent).toBe('重试');
+    button.click();
+    button.click();
+    await flush();
+    expect(getApiLog).toHaveBeenCalledTimes(2);
+    expect(getApiLog).toHaveBeenNthCalledWith(2, initialId);
+    expect(host.querySelector('[role="status"]')).not.toBeNull();
+    retry.resolve(detail);
+    await flush();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('h1')?.textContent).toBe(detail.apiName);
     await back();
     expect(harness.closeCurrentTab).toHaveBeenCalledOnce();
   });

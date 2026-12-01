@@ -39,7 +39,7 @@ public interface ErrorCodeConstants {
     ErrorCode DATA_API_PERMISSION_SUBJECT_INVALID = new ErrorCode(1_500_040_016, "授权主体不合法");
     // 1_500_040_017 原为“签名协议不允许”，签名统一为单一 HMAC-SM3 协议后退役，不得复用。
     ErrorCode DATA_API_REQUEST_INVALID = new ErrorCode(1_500_040_018, "请求内容不合法：{}");
-    ErrorCode DATA_API_PUBLISH_CONFLICT = new ErrorCode(1_500_040_019, "发布冲突，请刷新后重试");
+    ErrorCode DATA_API_PUBLISH_CONFLICT = new ErrorCode(1_500_040_019, "API 配置版本已变更，请重新打开并核对最新内容");
     ErrorCode DATA_API_RELEASE_NOT_EXISTS = new ErrorCode(1_500_040_020, "发布快照不存在");
     ErrorCode DATA_API_CONTRACT_MISMATCH = new ErrorCode(1_500_040_021, "授权合同与当前发布不一致");
     ErrorCode DATA_API_ROLLBACK_DENIED = new ErrorCode(1_500_040_022, "不能回滚到该发布：{}");

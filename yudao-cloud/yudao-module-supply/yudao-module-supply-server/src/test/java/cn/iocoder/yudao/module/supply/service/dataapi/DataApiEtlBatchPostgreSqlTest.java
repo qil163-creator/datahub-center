@@ -2,6 +2,8 @@ package cn.iocoder.yudao.module.supply.service.dataapi;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiSaveReqVO;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
 import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
 import cn.iocoder.yudao.module.dataforge.api.etl.EtlTargetBatchApi;
@@ -29,6 +31,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_NOT_EXISTS;
+import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_PATH_DUPLICATE;
+import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_PUBLISH_CONFLICT;
 import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_RELEASED_CANNOT_MODIFY;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -56,6 +60,7 @@ class DataApiEtlBatchPostgreSqlTest extends cn.iocoder.yudao.module.supply.servi
              owner_user_id bigint,active_release_id bigint,draft_revision int,draft_json jsonb,contract_hash text,row_version int,
              max_concurrency int,timeout_seconds int,indicator_config_json text,
              creator text,updater text,create_time timestamp default now(),update_time timestamp default now(),deleted smallint default 0);
+            CREATE UNIQUE INDEX uk_dh_supply_api_path_version ON dh_supply_api (path, version) WHERE deleted=0;
             CREATE SEQUENCE dh_supply_api_release_seq;
             CREATE TABLE dh_supply_api_release(id bigint PRIMARY KEY,api_id bigint,revision int,api_version text,
              config_json jsonb,config_hash text,contract_hash text,test_evidence_hash text,publisher text,publish_time timestamp,
@@ -103,7 +108,7 @@ class DataApiEtlBatchPostgreSqlTest extends cn.iocoder.yudao.module.supply.servi
             }
             return CommonResult.success(description());
         });
-        Long release=service.publishDataApi(1L,0); assertNotNull(release);
+        Long release=service.publishDataApi(1L,0, 0); assertNotNull(release);
         assertEquals("a".repeat(64),scalarText("SELECT etl_batch_hash FROM dh_supply_api WHERE id=1"));
         assertEquals("10",scalarText("SELECT config_json->>'etlBatchId' FROM dh_supply_api_release"));
         assertEquals("dwd",scalarText("SELECT config_json->>'etlSchemaName' FROM dh_supply_api_release"));
@@ -113,20 +118,20 @@ class DataApiEtlBatchPostgreSqlTest extends cn.iocoder.yudao.module.supply.servi
 
     @Test void batchChangedDuringPreflightCannotBePublishedUnderOldEvidence() throws Exception {
         when(remote.describe(any())).thenAnswer(call->{ sql("UPDATE dh_supply_api SET etl_batch_id=11 WHERE id=1"); return CommonResult.success(description()); });
-        assertThrows(RuntimeException.class,()->service.publishDataApi(1L,0));
+        assertThrows(RuntimeException.class,()->service.publishDataApi(1L,0, 0));
         assertEquals("0",scalarText("SELECT count(*) FROM dh_supply_api_release"));
         assertEquals("0",scalarText("SELECT status FROM dh_supply_api WHERE id=1"));
     }
 
     @Test void unavailableBatchCannotBeActivatedOrRolledBackAndOldReleaseRemainsImmutable() throws Exception {
         when(remote.describe(any())).thenReturn(CommonResult.success(description()));
-        var release=service.publishDataApi(1L,0);
+        var release=service.publishDataApi(1L,0, 0);
         var before=scalarText("SELECT config_json::text FROM dh_supply_api_release");
-        service.updateDataApiStatus(1L,0,1);
+        service.updateDataApiStatus(1L,0,1, 0);
         var unavailable=description(); unavailable.setAvailable(false);
         when(remote.describe(any())).thenReturn(CommonResult.success(unavailable));
-        assertThrows(RuntimeException.class,()->service.updateDataApiStatus(1L,1,2));
-        assertThrows(RuntimeException.class,()->service.rollbackDataApi(1L,release,2));
+        assertThrows(RuntimeException.class,()->service.updateDataApiStatus(1L,1,2, 0));
+        assertThrows(RuntimeException.class,()->service.rollbackDataApi(1L,release,2, 0));
         assertEquals(before,scalarText("SELECT config_json::text FROM dh_supply_api_release"));
         assertEquals("0",scalarText("SELECT status FROM dh_supply_api WHERE id=1"));
     }
@@ -139,7 +144,7 @@ class DataApiEtlBatchPostgreSqlTest extends cn.iocoder.yudao.module.supply.servi
             else sql("UPDATE dh_supply_api SET draft_revision=1, draft_json=jsonb_build_object('name','new draft') WHERE id=1");
             return CommonResult.success(description());
         });
-        assertThrows(RuntimeException.class, () -> service.publishDataApi(1L, 0));
+        assertThrows(RuntimeException.class, () -> service.publishDataApi(1L, 0, 0));
         assertEquals("0", scalarText("SELECT count(*) FROM dh_supply_api_release"));
         assertEquals("0", scalarText("SELECT status FROM dh_supply_api WHERE id=1"));
         if (whitelist) assertEquals("127.0.0.1", scalarText("SELECT ip_whitelist FROM dh_supply_api WHERE id=1"));
@@ -188,9 +193,82 @@ class DataApiEtlBatchPostgreSqlTest extends cn.iocoder.yudao.module.supply.servi
                 """));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void onlyOneEditorCanSaveTheSameDraftRevision(boolean published) throws Exception {
+        sql("UPDATE dh_supply_api SET config_type='TABLE', database_id=3, table_name='orders' WHERE id=1");
+        Long releaseId = published ? service.publishDataApi(1L, 0, 0) : null;
+        var original = service.getDataApi(1L);
+        var first = BeanUtils.toBean(original, DataApiSaveReqVO.class);
+        var second = BeanUtils.toBean(original, DataApiSaveReqVO.class);
+        first.setName("编辑者一");
+        second.setName("编辑者二");
+        var start = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var one = workers.submit(() -> saveAfter(start, first));
+            var two = workers.submit(() -> saveAfter(start, second));
+            start.countDown();
+            boolean firstWon = one.get(8, TimeUnit.SECONDS);
+            assertNotEquals(firstWon, two.get(8, TimeUnit.SECONDS));
+            var saved = service.getDataApi(1L);
+            assertEquals(firstWon ? first.getName() : second.getName(), saved.getName());
+            assertEquals(1, saved.getDraftRevision());
+            assertEquals(original.getRowVersion(), saved.getRowVersion());
+            assertEquals(releaseId, saved.getActiveReleaseId());
+        }
+        if (published) {
+            assertEquals("batch", service.getDataApiDocument(1L).getName());
+            assertEquals(DATA_API_PUBLISH_CONFLICT.getCode(), assertThrows(ServiceException.class,
+                    () -> service.rollbackDataApi(1L, releaseId, original.getRowVersion(), 0)).getCode());
+        }
+        assertEquals(DATA_API_PUBLISH_CONFLICT.getCode(), assertThrows(ServiceException.class,
+                () -> service.publishDataApi(1L, original.getRowVersion(), 0)).getCode());
+        assertEquals(DATA_API_PUBLISH_CONFLICT.getCode(), assertThrows(ServiceException.class,
+                () -> service.updateDataApiStatus(1L, 1, original.getRowVersion(), null)).getCode());
+        assertEquals(1, service.getDataApi(1L).getDraftRevision());
+        assertEquals(releaseId, service.getDataApi(1L).getActiveReleaseId());
+    }
+
+    @Test
+    void duplicateRouteDuringPublishOrRollbackKeepsActiveReleaseAndDraft() throws Exception {
+        sql("UPDATE dh_supply_api SET config_type='TABLE', database_id=3, table_name='orders' WHERE id=1");
+        Long first = service.publishDataApi(1L, 0, 0);
+        var edit = BeanUtils.toBean(service.getDataApi(1L), DataApiSaveReqVO.class);
+        edit.setPath("/second");
+        service.updateDataApi(edit);
+        Long active = service.publishDataApi(1L, 1, 1);
+        sql("INSERT INTO dh_supply_api (id, path, version) VALUES (2, '/batch', 'v1')");
+        edit = BeanUtils.toBean(service.getDataApi(1L), DataApiSaveReqVO.class);
+        edit.setPath("/batch");
+        service.updateDataApi(edit);
+
+        assertEquals(DATA_API_PATH_DUPLICATE.getCode(), assertThrows(ServiceException.class,
+                () -> service.publishDataApi(1L, 2, 2)).getCode());
+        assertEquals(DATA_API_PATH_DUPLICATE.getCode(), assertThrows(ServiceException.class,
+                () -> service.rollbackDataApi(1L, first, 2, 2)).getCode());
+        var preserved = service.getDataApi(1L);
+        assertEquals(active, preserved.getActiveReleaseId());
+        assertEquals(2, preserved.getDraftRevision());
+        assertEquals(2, preserved.getRowVersion());
+        assertEquals("/batch", preserved.getPath());
+        assertEquals("/second", service.getDataApiDocument(1L).getPath());
+        assertEquals("2", scalarText("SELECT count(*) FROM dh_supply_api_release WHERE api_id=1"));
+    }
+
+    private boolean saveAfter(CountDownLatch start, DataApiSaveReqVO request) throws InterruptedException {
+        assertTrue(start.await(8, TimeUnit.SECONDS));
+        try {
+            service.updateDataApi(request);
+            return true;
+        } catch (ServiceException ex) {
+            assertEquals(DATA_API_PUBLISH_CONFLICT.getCode(), ex.getCode());
+            return false;
+        }
+    }
+
     private void applyLifecycleOperation(boolean publish) {
         if (publish) {
-            service.publishDataApi(1L, 0);
+            service.publishDataApi(1L, 0, 0);
         } else {
             service.deleteDataApi(1L);
         }

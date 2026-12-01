@@ -1,4 +1,4 @@
--- Included migrations through: 0310
+-- Included migrations through: 0313
 -- 0128 仅为首次统一前显式开启的测试数据清空；新库安装不执行清空，其结构与数据不受影响。
 -- 仅用于全新数据库，禁止在已有环境重复导入；已有库必须按编号执行增量迁移。
 -- 此基线供统一模型新版应用使用；旧版应用不兼容 0127 删除业务过程与业务对象后的结构。
@@ -69264,3 +69264,49 @@ WHERE deleted = 0 AND (enabled = 0 OR schedule_enabled = 0) AND next_run_time IS
 
 COMMIT;
 -- END MIGRATION BASELINE SYNC 0310_governance_metadata-collection-consistency.sql
+
+-- 敏感字段标签精确回写与扫描恢复（0311）
+BEGIN;
+SET LOCAL search_path TO "datahub-center", pg_catalog;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE dh_governance_safety_field_tag
+    ADD COLUMN IF NOT EXISTS schema_name varchar(256),
+    ADD COLUMN IF NOT EXISTS metadata_written_at timestamp;
+COMMENT ON COLUMN dh_governance_safety_field_tag.schema_name IS '物理表所属命名空间；历史空值须唯一匹配';
+COMMENT ON COLUMN dh_governance_safety_field_tag.metadata_written_at IS '成功回写当前元数据的时间；空值表示尚未核实';
+DROP INDEX IF EXISTS uk_safety_field_tag_column;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_safety_field_tag_schema_column
+    ON dh_governance_safety_field_tag(database_id, COALESCE(schema_name,''), table_name, column_name) WHERE deleted = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_safety_scan_run_active
+    ON dh_governance_safety_scan_run(database_id) WHERE deleted = 0 AND run_status = 2;
+COMMIT;
+
+-- 敏感访问审计按业务访问计数
+BEGIN;
+SET LOCAL search_path TO "datahub-center", pg_catalog;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE dh_governance_safety_access_log ADD COLUMN IF NOT EXISTS access_request_id varchar(36);
+COMMENT ON COLUMN dh_governance_safety_access_log.access_request_id IS '同一次业务访问的关联号，多个预览样本共享';
+COMMENT ON COLUMN dh_governance_safety_access_log.masked_flag IS '实际返回状态：1 已脱敏，0 明文';
+COMMIT;
+
+BEGIN;
+SET LOCAL search_path TO "datahub-center", pg_catalog;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE dh_governance_safety_static_task ADD COLUMN IF NOT EXISTS schedule_cursor timestamp NOT NULL DEFAULT LOCALTIMESTAMP;
+ALTER TABLE dh_governance_safety_static_task_log ADD COLUMN IF NOT EXISTS scheduled_for timestamp;
+COMMENT ON COLUMN dh_governance_safety_static_task.schedule_cursor IS '本轮上线或调整计划后，最后受理的计划时点';
+COMMENT ON COLUMN dh_governance_safety_static_task_log.scheduled_for IS '此次调度的计划时点，手动或历史执行为空';
+CREATE UNIQUE INDEX IF NOT EXISTS uk_safety_static_task_schedule_slot
+    ON dh_governance_safety_static_task_log(task_id, scheduled_for) WHERE scheduled_for IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION dh_reset_static_task_schedule() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status IS DISTINCT FROM OLD.status OR NEW.cron_expression IS DISTINCT FROM OLD.cron_expression THEN
+        NEW.schedule_cursor := LOCALTIMESTAMP;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER reset_static_task_schedule BEFORE UPDATE OF status, cron_expression
+    ON dh_governance_safety_static_task FOR EACH ROW EXECUTE FUNCTION dh_reset_static_task_schedule();
+COMMIT;

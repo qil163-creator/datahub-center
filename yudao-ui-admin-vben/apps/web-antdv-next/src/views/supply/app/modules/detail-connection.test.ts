@@ -5,6 +5,7 @@ import type { ExtendedDrawerApi } from '../../../../../../../packages/@core/ui-k
 import type { ExtendedModalApi } from '../../../../../../../packages/@core/ui-kit/popup-ui/src/modal/modal';
 
 import type { SupplyAppApi } from '#/api/supply/app';
+import type { ActionItem } from '#/components/table-action/typing';
 
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
@@ -13,7 +14,11 @@ import { useAccessStore } from '@vben/stores';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getAppApiList, getSupplyApp } from '#/api/supply/app';
+import {
+  getAppApiList,
+  getSupplyApp,
+  updateSupplyAppStatus,
+} from '#/api/supply/app';
 import { getDataApiSimpleList } from '#/api/supply/dataapi';
 
 import DetailPage from '../detail.vue';
@@ -21,7 +26,8 @@ import AppList from '../index.vue';
 
 const harness = vi.hoisted(() => ({
   closeCurrentTab: vi.fn(),
-  row: { id: '9007199254740993', name: '测试应用' },
+  row: { id: '9007199254740993', name: '测试应用', appStatus: 1 },
+  query: vi.fn(),
   state: {
     accessCodes: ['supply:app:query', 'supply:app:grant'],
     accessToken: '1',
@@ -221,16 +227,36 @@ vi.mock('#/adapter/vxe-table', () => ({
   TableAction: defineComponent({
     props: {
       actions: {
-        type: Array as PropType<{ label: string; onClick: () => void }[]>,
+        type: Array as PropType<ActionItem[]>,
+        default: () => [],
+      },
+      dropDownActions: {
+        type: Array as PropType<ActionItem[]>,
         default: () => [],
       },
     },
     setup: (props) => () =>
       h(
         'div',
-        props.actions.map((action) =>
-          h('button', { onClick: action.onClick }, action.label),
-        ),
+        [...props.actions, ...props.dropDownActions]
+          .filter(
+            (action) =>
+              action.ifShow !== false &&
+              (!action.auth?.length ||
+                action.auth.some((code) =>
+                  useAccessStore().accessCodes.includes(code),
+                )),
+          )
+          .map((action) =>
+            h(
+              'button',
+              {
+                onClick: action.popConfirm?.confirm ?? action.onClick,
+                disabled: action.disabled,
+              },
+              action.label,
+            ),
+          ),
       ),
   }),
   useVbenVxeGrid: () => [
@@ -240,7 +266,7 @@ vi.mock('#/adapter/vxe-table', () => ({
         () =>
           h('div', slots.actions?.({ row: harness.row })),
     }),
-    { query: vi.fn() },
+    { query: harness.query },
   ],
 }));
 vi.mock('#/api/supply/app', () => ({
@@ -254,6 +280,7 @@ vi.mock('#/api/supply/app', () => ({
   revokeAdminGrant: vi.fn(),
   setGrantControl: vi.fn(),
   updateAppApi: vi.fn(),
+  updateSupplyAppStatus: vi.fn(),
 }));
 vi.mock('#/api/supply/dataapi', () => ({ getDataApiSimpleList: vi.fn() }));
 vi.mock('#/utils', () => ({ getRangePickerDefaultProps: () => ({}) }));
@@ -303,6 +330,7 @@ async function click(label: string) {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  harness.row = reactive({ ...harness.row, appStatus: 1 });
   Object.assign(useAccessStore(), {
     accessCodes: ['supply:app:query', 'supply:app:grant'],
     accessToken: '1',
@@ -311,6 +339,7 @@ beforeEach(async () => {
   });
   vi.mocked(getSupplyApp).mockImplementation(async (id) => ({
     id,
+    appStatus: 1,
     name: '测试应用',
     appKey: 'app-key',
     description: '应用描述',
@@ -347,6 +376,24 @@ afterEach(() => {
 });
 
 describe('应用详情父子连接', () => {
+  it('有修改权限时可暂停并恢复应用，撤销后隐藏入口', async () => {
+    expect(host.textContent).not.toContain('暂停应用');
+    useAccessStore().accessCodes = ['supply:app:query', 'supply:app:update'];
+    vi.mocked(updateSupplyAppStatus).mockImplementation(async (_, status) => {
+      harness.row.appStatus = status;
+      return true;
+    });
+    await flush();
+    await click('暂停应用');
+    expect(updateSupplyAppStatus).toHaveBeenNthCalledWith(1, harness.row.id, 0);
+    await click('恢复应用');
+    expect(updateSupplyAppStatus).toHaveBeenNthCalledWith(2, harness.row.id, 1);
+    expect(harness.query).toHaveBeenCalledTimes(2);
+    harness.row.appStatus = 2;
+    await flush();
+    expect(host.textContent).not.toContain('恢复应用');
+    expect(host.textContent).not.toContain('暂停应用');
+  });
   it('列表通过无损路由打开独立详情，新增授权弹窗关闭后可返回列表再打开', async () => {
     await click('详情');
     await expect

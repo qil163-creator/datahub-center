@@ -49,6 +49,9 @@ public class SafetyStaticTaskLogDO extends BaseDO {
      */
     private Long taskId;
 
+    /** 调度计划时点。 */
+    private LocalDateTime scheduledFor;
+
     /**
      * 触发方式：1-自动调度 2-手动执行
      */

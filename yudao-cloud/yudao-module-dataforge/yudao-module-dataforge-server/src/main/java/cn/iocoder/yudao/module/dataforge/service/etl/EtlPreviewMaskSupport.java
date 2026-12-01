@@ -18,7 +18,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
+import static cn.iocoder.yudao.module.governance.api.security.dto.SafetyDynamicMaskReqDTO.MAX_SOURCES;
+import static cn.iocoder.yudao.module.governance.api.security.dto.SafetyDynamicMaskReqDTO.MAX_CANDIDATES;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.ETL_PREVIEW_MASK_FAILED;
 
 /**
@@ -33,8 +36,6 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.ETL_PRE
 public class EtlPreviewMaskSupport {
 
     static final String SCENE = "ETL_PREVIEW";
-    private static final int MAX_SOURCES = 50;
-    private static final int MAX_CANDIDATES = 20;
 
     @Resource
     private EtlGraphLineageExtractor extractor;
@@ -55,16 +56,17 @@ public class EtlPreviewMaskSupport {
             return result;
         }
         EtlGraphLineageExtractor.FieldTrace trace = trace(nodes, edges);
+        UUID accessRequestId = UUID.randomUUID();
         String resource = "ETL 预览：" + target;
         List<EtlPreviewEngine.MaskedField> markers = new ArrayList<>();
 
-        var targetOutcome = maskSupport.maskColumns(SCENE, actor, resource,
+        var targetOutcome = maskSupport.maskColumns(accessRequestId, SCENE, actor, resource,
                 columns(trace, target, names(result.columns(), result.rows())), result.rows(), ETL_PREVIEW_MASK_FAILED);
         targetOutcome.maskedColumns().forEach(column -> markers.add(marker(null, column)));
 
         List<EtlPreviewEngine.InputSample> samples = new ArrayList<>(result.inputSamples().size());
         for (EtlPreviewEngine.InputSample sample : result.inputSamples()) {
-            var outcome = maskSupport.maskColumns(SCENE, actor, resource,
+            var outcome = maskSupport.maskColumns(accessRequestId, SCENE, actor, resource,
                     columns(trace, sample.sourceNodeNo(), names(sample.columns(), sample.rows())), sample.rows(),
                     ETL_PREVIEW_MASK_FAILED);
             outcome.maskedColumns().forEach(column -> markers.add(marker(sample.sourceNodeNo(), column)));
@@ -110,7 +112,7 @@ public class EtlPreviewMaskSupport {
      */
     private static List<SafetyDynamicMaskReqDTO.Column> columns(EtlGraphLineageExtractor.FieldTrace trace,
                                                                String nodeNo, List<String> names) {
-        List<SafetyDynamicMaskReqDTO.Source> candidates = trace.tables().stream().limit(MAX_CANDIDATES)
+        List<SafetyDynamicMaskReqDTO.Source> candidates = trace.tables().size() > MAX_CANDIDATES ? List.of() : trace.tables().stream()
                 .map(EtlPreviewMaskSupport::table).toList();
         List<SafetyDynamicMaskReqDTO.Column> columns = new ArrayList<>(names.size());
         for (String name : names) {
@@ -123,9 +125,14 @@ public class EtlPreviewMaskSupport {
                 column.setCandidateTables(candidates);
             } else {
                 // 经过哈希、计数等变换的来源不再暴露原值。
-                column.setSources(traced.sources().stream().filter(source -> !source.masking()).limit(MAX_SOURCES)
+                var sources = traced.sources().stream().filter(source -> !source.masking()).limit(MAX_SOURCES + 1L)
                         .map(source -> SafetyDynamicMaskReqDTO.Source.of(source.datasourceId(), source.schemaName(),
-                                source.tableName(), source.column())).toList());
+                                source.tableName(), source.column())).toList();
+                if (sources.size() > MAX_SOURCES) {
+                    column.setTraceable(false);
+                } else {
+                    column.setSources(sources);
+                }
             }
             columns.add(column);
         }

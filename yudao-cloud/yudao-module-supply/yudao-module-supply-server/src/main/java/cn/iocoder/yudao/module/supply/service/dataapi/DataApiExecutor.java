@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.module.governance.api.permission.SafetyOperationApi;
+import cn.iocoder.yudao.module.governance.api.permission.dto.SafetyOperation;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONArray;
@@ -73,6 +75,9 @@ public class DataApiExecutor {
 
     @jakarta.annotation.Resource
     private DataApiIndicatorQueryService indicatorQueries;
+
+    @Resource
+    private SafetyOperationApi accessPolicy;
 
     @Resource
     private PublishedWriteClaims writeClaims;
@@ -247,13 +252,13 @@ public class DataApiExecutor {
                 }
             }
             // 结果缓存按调用主体隔离；应用批准列受限或带额度来源时仍禁止缓存。
-            boolean cacheable = canUseResultCache(api, executeMode, grantSnapshot);
+            boolean cacheable = canUseResultCache(api, executeMode, grantSnapshot) && permitsCachedRead(api);
             String cacheKey = cacheable
                     ? buildCacheKey(api, params, pageNo, pageSize, appId, permissionUserId, skipMask, grantRevision)
                     : null;
             if (cacheKey != null) {
                 DataApiExecuteRespVO cached = readCachedResult(cacheKey);
-                if (cached != null) {
+                if (cached != null && permitsCachedRead(api)) {
                     DataApiExecuteRespVO result = copyResult(cached);
                     // 缓存只复用数据结果，命中后仍须验证当前应用授权。
                     if (grantSnapshot != null) {
@@ -317,7 +322,8 @@ public class DataApiExecutor {
                         throw exception(DATA_API_NOT_AUTHORIZED);
                     }
                     String operationKey = DataApiOperationService.key(params);
-                    prepare = () -> preparePublishedWrite(api, appId, operationKey, businessParams);
+                    Long actor = permissionUserId;
+                    prepare = () -> preparePublishedWrite(api, appId, operationKey, businessParams, actor);
                 } else if (DataApiDO.CONFIG_TYPE_FORWARD.equals(api.getConfigType())) {
                     var effective = resolveParams(api, businessParams);
                     validateForwardUrl(api.getForwardUrl(), dataApiProperties);
@@ -545,7 +551,10 @@ public class DataApiExecutor {
             }
             scope = new PublishedQueryApi.Projection(binding.schemaName(), binding.tableName(), snapshot.approvedColumns());
         }
-        var request = new PublishedQueryApi.Query(api.getDatabaseId(), sql.sql(),
+        var operation = SafetyOperation.query(permissionCtx == null ? null : permissionCtx.userId(),
+                api.getDatabaseId(), sql.sql());
+        var policy = accessPolicy.checkedPlan(operation);
+        var request = new PublishedQueryApi.Query(api.getDatabaseId(), policy.sql(),
                 sql.binds().stream().map(PublishedQueryApi.Bind::from).toList(),
                 bound[0], limit, Math.min(300, queryTimeoutSeconds(api)), scope);
         var response = publishedQueryApi.query(request);
@@ -567,7 +576,7 @@ public class DataApiExecutor {
             throw exception(DATA_API_EXECUTE_FAILED, "数据源查询未完成");
         }
         var result = new DataApiExecuteRespVO();
-        result.setRows(response.getData().getList());
+        result.setRows(accessPolicy.applyPlan(operation, policy, response.getData().getList()));
         result.setTotal(response.getData().getTotal());
         return result;
     }
@@ -816,11 +825,12 @@ public class DataApiExecutor {
         if (api.getDatabaseId() == null || StrUtil.isBlank(script)) {
             throw exception(DATA_API_CONFIG_INVALID, "请配置数据源与 SQL 脚本");
         }
-        return prepareWrite(api, script, params, multi, databaseResolver.resolve(api.getDatabaseId()));
+        return prepareWrite(api, script, params, multi, databaseResolver.resolve(api.getDatabaseId()),
+                permissionCtx == null ? null : permissionCtx.userId());
     }
 
     private PreparedWrite prepareWrite(DataApiDO api, String script, Map<String, Object> params, boolean multi,
-            SupplyDatabaseResolver.ConnectionInfo conn) {
+            SupplyDatabaseResolver.ConnectionInfo conn, Long actor) {
         PreparedSql prepared = prepareSql(script, params);
         var plan = cn.iocoder.yudao.framework.dbswitch.core.service.SqlScriptPlan.parse(conn.getProductType(),
                 prepared.sql);
@@ -843,6 +853,7 @@ public class DataApiExecutor {
         }
         List<String> statements = new ArrayList<>();
         List<cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedDmlTarget> targets = new ArrayList<>();
+        int offset = 0;
         for (var step : plan.steps()) {
             var shape = cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedDmlAuthorization.inspect(
                     conn.getProductType(), step.sql(), conn.getSchema());
@@ -852,8 +863,13 @@ public class DataApiExecutor {
             if (!Objects.equals(conn.getSchema(), shape.schemaName())) {
                 throw exception(DATA_API_CONFIG_INVALID, "写入对象必须位于数据源配置的数据库模式内");
             }
+            var values = prepared.binds.subList(offset, offset + step.parameterCount()).stream()
+                    .map(value -> value == null ? null : value.toString()).toList();
+            offset += step.parameterCount();
+            String granted = accessPolicy.checkedPlan(new SafetyOperation(actor, api.getDatabaseId(),
+                    SafetyOperation.Kind.DML, null, null, step.sql(), values)).sql();
             var bound = cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedDmlGuard.bindAuthorizedTable(
-                    dbSwitchRuntime.products().metadata(conn.getProductType()), step.sql(), shape.schemaName(),
+                    dbSwitchRuntime.products().metadata(conn.getProductType()), granted, shape.schemaName(),
                     shape.tableName());
             statements.add(bound.getNormalizedSql());
             targets.add(new cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedDmlTarget(
@@ -867,7 +883,7 @@ public class DataApiExecutor {
     }
 
     private DataApiOperationService.WriteAction preparePublishedWrite(DataApiDO api, Long appId, String operationKey,
-            Map<String, Object> businessParams) {
+            Map<String, Object> businessParams, Long actor) {
         var effective = resolveParams(api, businessParams);
         var profile = publishedQueryApi.writeProfile(new PublishedQueryApi.Source(api.getDatabaseId())).getCheckedData();
         var connection = new SupplyDatabaseResolver.ConnectionInfo();
@@ -876,7 +892,7 @@ public class DataApiExecutor {
         connection.setSchema(profile.schema());
         connection.setConfigurationRevision(profile.revision());
         boolean multi = DataApiDO.API_TYPE_MULTI.equalsIgnoreCase(api.getApiType());
-        var prepared = prepareWrite(api, processDynamicTags(api.getSqlText(), effective), effective, multi, connection);
+        var prepared = prepareWrite(api, processDynamicTags(api.getSqlText(), effective), effective, multi, connection, actor);
         var binds = prepared.binds().stream().map(PublishedWriteClaimApi.Bind::from).toList();
         return () -> executeClaimedWrite(api, appId, operationKey, prepared, binds);
     }
@@ -1259,16 +1275,19 @@ public class DataApiExecutor {
         int limit = permissionCtx != null && permissionCtx.quotaLimit() != null ? Math.min(bound[1],
                 permissionCtx.quotaLimit()) : bound[1];
         IMetaDataByJdbcService metaDataService = dbSwitchRuntime.jdbcMetadata(conn.getProductType());
+        var operation = SafetyOperation.query(permissionCtx == null ? null : permissionCtx.userId(),
+                api.getDatabaseId(), sql);
+        var policy = accessPolicy.checkedPlan(operation);
         JdbcSelectResult jdbc = metaDataService.pageDataBySql(
                 conn.getJdbcUrl(), conn.getUsername(), conn.getPassword(),
-                sql, binds, page, limit, null, queryTimeoutSeconds(api));
+                policy.sql(), binds, page, limit, null, queryTimeoutSeconds(api));
         if (jdbc == null || Boolean.FALSE.equals(jdbc.getSuccess())) {
             throw exception(DATA_API_EXECUTE_FAILED,
                     jdbc == null ? "分页查询失败" : StrUtil.blankToDefault(jdbc.getErrorMsg(), "分页查询失败"));
         }
         DataApiExecuteRespVO result = new DataApiExecuteRespVO();
         List<Map<String, Object>> rows = jdbc.getList() != null ? jdbc.getList() : jdbc.getRowData();
-        result.setRows(canonicalizeRowValues(rows));
+        result.setRows(accessPolicy.applyPlan(operation, policy, canonicalizeRowValues(rows)));
         result.setTotal(jdbc.getTotal());
         return result;
     }
@@ -1595,6 +1614,10 @@ public class DataApiExecutor {
      * @param snapshot 快照
      * @return 判断结果
      */
+    private boolean permitsCachedRead(DataApiDO api) {
+        return api.getDatabaseId() == null || Boolean.FALSE.equals(accessPolicy.configured(api.getDatabaseId()).getCheckedData());
+    }
+
     private boolean canUseResultCache(DataApiDO api, DataApiExecuteMode mode, EffectiveGrantSnapshot snapshot) {
         if (DataApiDO.CONFIG_TYPE_ETL_BATCH.equals(api.getConfigType())) {
             return false;

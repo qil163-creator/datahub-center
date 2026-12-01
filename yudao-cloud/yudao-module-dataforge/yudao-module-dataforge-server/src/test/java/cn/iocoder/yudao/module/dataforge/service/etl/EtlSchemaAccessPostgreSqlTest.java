@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.etl;
 
+import cn.iocoder.yudao.module.dataforge.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
@@ -44,7 +45,7 @@ class EtlSchemaAccessPostgreSqlTest {
     }
     @AfterAll static void stop() { if (container != null) container.stop(); }
     private final EtlPipelineServiceImpl service = new EtlPipelineServiceImpl();
-    private final EtlNodeAccessService access = new EtlNodeAccessService();
+    private final EtlNodeAccessService access = UnconfiguredPolicy.on(new EtlNodeAccessService());
     private final ExecutionAccessService databases = mock(ExecutionAccessService.class);
     private final EtlConnectionResolverAdapter connections = mock(EtlConnectionResolverAdapter.class);
     private final EtlEnvironmentService environments = mock(EtlEnvironmentService.class);

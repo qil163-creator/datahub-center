@@ -8,6 +8,7 @@ import cn.iocoder.yudao.module.governance.dal.dataobject.statictask.SafetyStatic
 import cn.iocoder.yudao.module.governance.dal.dataobject.statictask.SafetyStaticTaskLogDO;
 import jakarta.validation.Valid;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -78,11 +79,13 @@ public interface SafetyStaticTaskService {
     void executeTask(Long id);
 
     /**
-     * 调度触发执行任务（异步，运行中则跳过）
+     * 受理并执行一个到期时点，忙时保留进度
      *
      * @param id 任务编号
      */
-    void executeTaskBySchedule(Long id);
+    ScheduleResult executeTaskBySchedule(Long id, LocalDateTime until);
+
+    enum ScheduleResult { SUCCESS, FAILED, BUSY, NOT_DUE }
 
     /**
      * 获得任务执行记录分页

@@ -90,6 +90,7 @@ class DataApiSecurityBoundaryTest {
         reqVO.setResultFormat(DataApiDO.RESULT_FORMAT_LIST);
         reqVO.setConfigType(DataApiDO.CONFIG_TYPE_TABLE);
         reqVO.setStatus(DataApiDO.STATUS_OFFLINE);
+        reqVO.setDraftRevision(2);
 
         service.updateDataApi(reqVO);
 
@@ -113,7 +114,7 @@ class DataApiSecurityBoundaryTest {
                 .build());
         DataApiServiceImpl service = newDataApiService(dataApiMapper);
 
-        assertThatThrownBy(() -> service.publishDataApi(7L, 0))
+        assertThatThrownBy(() -> service.publishDataApi(7L, 0, 0))
                 .isInstanceOf(ServiceException.class)
                 .hasMessageContaining("写入或转发接口不能使用 NONE 认证");
         verify(dataApiMapper, never()).updateById(any(DataApiDO.class));

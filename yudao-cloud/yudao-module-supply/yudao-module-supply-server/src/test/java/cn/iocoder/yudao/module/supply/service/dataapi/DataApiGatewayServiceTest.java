@@ -22,6 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
@@ -88,6 +89,8 @@ class DataApiGatewayServiceTest {
             org.mockito.Mockito.verify(logs).insert(logged.capture());
             assertThat(logged.getValue().getRejectStage()).isEqualTo("AUTH");
             assertThat(logged.getValue().getAppId()).isNull();
+            assertThat(logged.getValue().getCallTime().atZone(ZoneId.systemDefault()).toInstant())
+                    .isEqualTo(Instant.ofEpochMilli(fixture.now));
         }
     }
 

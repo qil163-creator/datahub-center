@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { requestClient } from '#/api/request';
-import { publishDataApi, updateDataApiStatus } from '#/api/supply/dataapi';
+import { publishDataApi, rollbackDataApi, updateDataApiStatus } from '#/api/supply/dataapi';
 
 import { getWriteOperations, resolveWriteOperation } from './index';
 
@@ -9,10 +9,14 @@ vi.mock('#/api/request', () => ({ requestClient: { get: vi.fn(), post: vi.fn(), 
 
 describe('写操作与发布的无损契约', () => {
   beforeEach(() => vi.clearAllMocks());
-  it('发布和下线都携带看到的控制版本及无损ID', async () => {
+  it('发布和回滚校验列表显示的两个版本，下线仅需控制版本', async () => {
     const id = '9223372036854775806';
-    await publishDataApi(id, 7);
-    expect(requestClient.post).toHaveBeenCalledWith('/supply/data-api/publish', { id, expectedRowVersion: 7 });
+    await publishDataApi(id, 7, 3);
+    expect(requestClient.post).toHaveBeenCalledWith('/supply/data-api/publish', { id, expectedRowVersion: 7, expectedDraftRevision: 3 });
+    await rollbackDataApi(id, '9007199254740993', 7, 3);
+    expect(requestClient.post).toHaveBeenCalledWith('/supply/data-api/rollback', {
+      id, releaseId: '9007199254740993', expectedRowVersion: 7, expectedDraftRevision: 3,
+    });
     await updateDataApiStatus(id, 0, 7);
     expect(requestClient.put).toHaveBeenCalledWith('/supply/data-api/update-status', { id, status: 0, expectedRowVersion: 7 });
   });

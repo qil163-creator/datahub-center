@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.module.supply.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
@@ -147,7 +148,7 @@ class DataApiSourceScopeTest {
 
     @BeforeEach
     void setUp() {
-        executor = new DataApiExecutor();
+        executor = UnconfiguredPolicy.on(new DataApiExecutor());
         grantReadService = mock(SupplyGrantReadService.class);
         redisStore = mock(SupplyApiRedisStore.class);
         appApiMapper = mock(AppApiMapper.class);

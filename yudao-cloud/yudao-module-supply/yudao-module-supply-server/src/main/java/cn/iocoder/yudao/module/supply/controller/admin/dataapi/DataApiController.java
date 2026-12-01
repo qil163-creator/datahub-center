@@ -86,7 +86,8 @@ public class DataApiController {
                 auditBefore == null || auditBefore.getName() == null || auditBefore.getName().isBlank()
                         ? "编号" + reqVO.getId() : auditBefore.getName());
 
-        dataApiService.updateDataApiStatus(reqVO.getId(), reqVO.getStatus(), reqVO.getExpectedRowVersion());
+        dataApiService.updateDataApiStatus(reqVO.getId(), reqVO.getStatus(), reqVO.getExpectedRowVersion(),
+                reqVO.getExpectedDraftRevision());
         return success(true);
     }
 
@@ -270,7 +271,8 @@ public class DataApiController {
                 auditBefore == null || auditBefore.getName() == null || auditBefore.getName().isBlank()
                         ? "编号" + reqVO.getId() : auditBefore.getName());
 
-        return success(dataApiService.publishDataApi(reqVO.getId(), reqVO.getExpectedRowVersion()));
+        return success(dataApiService.publishDataApi(reqVO.getId(), reqVO.getExpectedRowVersion(),
+                reqVO.getExpectedDraftRevision()));
     }
 
     /**
@@ -291,7 +293,8 @@ public class DataApiController {
                 auditBefore == null || auditBefore.getName() == null || auditBefore.getName().isBlank()
                         ? "编号" + reqVO.getId() : auditBefore.getName());
 
-        dataApiService.rollbackDataApi(reqVO.getId(), reqVO.getReleaseId(), reqVO.getExpectedRowVersion());
+        dataApiService.rollbackDataApi(reqVO.getId(), reqVO.getReleaseId(), reqVO.getExpectedRowVersion(),
+                reqVO.getExpectedDraftRevision());
         return success(true);
     }
 

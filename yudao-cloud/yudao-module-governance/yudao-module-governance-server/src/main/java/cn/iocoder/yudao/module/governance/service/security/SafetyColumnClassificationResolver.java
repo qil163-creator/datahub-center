@@ -26,7 +26,7 @@ import java.util.TreeSet;
  * 来源优先级：
  * <ol>
  *   <li>已确认的敏感字段打标（{@code dh_governance_safety_field_tag}，状态 CONFIRMED 且有分类）；
- *       打标按"数据源 + 表 + 列"记录、不含 schema，因此同名表的打标会合并，只会多脱敏而不会少。</li>
+ *       新打标包含物理命名空间；历史打标和未提供命名空间的查询保留保守匹配。</li>
  *   <li>元数据字段的敏感标记（{@code sensitive_flag = 1}）：有标记但没有任何已确认分类的列视为"未分类敏感"，
  *       由调用方失败关闭。</li>
  * </ol>
@@ -126,7 +126,7 @@ public class SafetyColumnClassificationResolver {
         loadMetadataFlags(allTables, sensitive, sensitiveTables);
         Map<ColumnKey, ColumnClass> result = new HashMap<>();
         for (ColumnKey column : columns) {
-            // 打标不含 schema：同一数据源同名表同名列的打标也适用。
+            // 旧标签或来源缺少命名空间时保留同名表的保护。
             ColumnKey schemaLess = new ColumnKey(column.datasourceId(), null, column.tableName(), column.columnName());
             Set<Long> ids = new TreeSet<>(categories.getOrDefault(column, Set.of()));
             ids.addAll(categories.getOrDefault(schemaLess, Set.of()));
@@ -163,12 +163,19 @@ public class SafetyColumnClassificationResolver {
                 if (StrUtil.isBlank(tag.getTableName()) || StrUtil.isBlank(tag.getColumnName())) {
                     continue;
                 }
-                ColumnKey key = ColumnKey.of(tag.getDatabaseId(), null, tag.getTableName(), tag.getColumnName());
-                sensitiveTables.add(new TableKey(tag.getDatabaseId(), null, lower(tag.getTableName())));
-                if (tag.getCategoryId() != null) {
-                    categories.computeIfAbsent(key, ignored -> new HashSet<>()).add(tag.getCategoryId());
-                } else {
-                    sensitive.add(key);
+                for (TableKey table : tables) {
+                    if (!table.datasourceId().equals(tag.getDatabaseId()) || !table.tableName().equals(lower(tag.getTableName()))
+                            || (table.schemaName() != null && StrUtil.isNotBlank(tag.getSchemaName())
+                            && !table.schemaName().equals(lower(tag.getSchemaName())))) {
+                        continue;
+                    }
+                    ColumnKey key = ColumnKey.of(table.datasourceId(), table.schemaName(), table.tableName(), tag.getColumnName());
+                    sensitiveTables.add(table);
+                    if (tag.getCategoryId() != null) {
+                        categories.computeIfAbsent(key, ignored -> new HashSet<>()).add(tag.getCategoryId());
+                    } else {
+                        sensitive.add(key);
+                    }
                 }
             }
         }

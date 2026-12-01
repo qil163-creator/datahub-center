@@ -1,7 +1,9 @@
 package cn.iocoder.yudao.module.governance.dal.dataobject.permission;
 
 import cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.KeySequence;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.AllArgsConstructor;
@@ -57,12 +59,14 @@ public class SafetyFieldPermissionDO extends BaseDO {
     private Long roleId;
 
     /** 数据分级编号 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long securityLevelId;
 
     /** 字段权限：0-禁止访问 1-明文访问 2-脱敏访问 */
     private Integer permissionType;
 
     /** 脱敏规则编号 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long maskingRuleId;
 
     /** 状态：0-开启 1-关闭 */

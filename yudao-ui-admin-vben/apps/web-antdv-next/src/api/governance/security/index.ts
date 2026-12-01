@@ -6,6 +6,7 @@ export namespace SafetySecurityApi {
   /** 敏感数据访问审计日志 */
   export interface AccessLog {
     id: number | string;
+    accessRequestId?: string;
     userId?: number | string;
     userName?: string;
     appId?: number | string;
@@ -15,7 +16,7 @@ export namespace SafetySecurityApi {
     tableName?: string;
     sensitiveColumns?: string;
     columnCount?: number;
-    maskedFlag?: number; // 1 已脱敏 0 明文豁免
+    maskedFlag?: number; // 1 已脱敏 0 明文
     whitelistId?: number | string;
     callerIp?: string;
     accessTime?: number | string;

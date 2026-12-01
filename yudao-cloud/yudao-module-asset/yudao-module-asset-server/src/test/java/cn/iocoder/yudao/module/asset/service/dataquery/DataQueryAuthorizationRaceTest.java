@@ -13,7 +13,6 @@ import cn.iocoder.yudao.module.asset.service.security.AssetAccessGuard;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabasePreviewRespDTO;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.RestrictedSelectRespDTO;
-import cn.iocoder.yudao.module.governance.api.security.SafetySecurityApi;
 import cn.iocoder.yudao.module.system.api.permission.PermissionApi;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,7 +78,6 @@ class DataQueryAuthorizationRaceTest {
         when(database.executeQuery(any())).thenReturn(CommonResult.success(new DatabasePreviewRespDTO()));
         ReflectionTestUtils.setField(service, "databaseApi", database);
 
-        ReflectionTestUtils.setField(service, "safetySecurityApi", mock(SafetySecurityApi.class));
     }
 
     @AfterEach

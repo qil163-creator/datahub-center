@@ -13,6 +13,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -95,8 +96,8 @@ class SafetyStaticTaskContextTest {
         doAnswer(call -> {
             submissions.add(context());
             if (Long.valueOf(1L).equals(call.getArgument(0))) throw new IllegalStateException("测试单项提交失败");
-            return null;
-        }).when(service).executeTaskBySchedule(anyLong());
+            return SafetyStaticTaskService.ScheduleResult.NOT_DUE;
+        }).when(service).executeTaskBySchedule(anyLong(), any());
         var job = new SafetyStaticTaskJob();
         ReflectionTestUtils.setField(job, "taskMapper", tasks);
         ReflectionTestUtils.setField(job, "taskService", service);
@@ -105,7 +106,28 @@ class SafetyStaticTaskContextTest {
                 new WorkerContext(null, false, null), new WorkerContext(null, false, null));
         assertThat(TenantContextHolder.getTenantId()).isNull();
         assertThat(TenantContextHolder.isIgnore()).isFalse();
-        verify(service).executeTaskBySchedule(3L);
+        verify(service).executeTaskBySchedule(eq(3L), any());
+    }
+
+    @Test
+    void aDelayedPollConsumesEachCronSlotOnceAndDoesNotSkipAhead() {
+        var tasks = mock(SafetyStaticTaskMapper.class);
+        var logs = mock(SafetyStaticTaskLogMapper.class);
+        var schedule = new SafetyStaticTaskSchedule(tasks, logs);
+        var start = LocalDateTime.of(2026, 12, 1, 9, 0);
+        var task = SafetyStaticTaskDO.builder().id(7L).cronExpression("0 * * * * *")
+                .status(SafetyStaticTaskDO.STATUS_ENABLE).scheduleCursor(start).build();
+        when(tasks.selectOneForUpdate(any(), eq(7L))).thenReturn(task);
+        when(tasks.advanceSchedule(eq(7L), any())).thenAnswer(call -> {
+            task.setScheduleCursor(call.getArgument(1));
+            return 1;
+        });
+
+        var pollTime = start.plusMinutes(2).plusSeconds(15);
+        assertThat(schedule.reserve(7L, pollTime).log().getScheduledFor()).isEqualTo(start.plusMinutes(1));
+        assertThat(schedule.reserve(7L, pollTime).log().getScheduledFor()).isEqualTo(start.plusMinutes(2));
+        assertThat(schedule.reserve(7L, pollTime)).isNull();
+        verify(logs, times(2)).insert(any(SafetyStaticTaskLogDO.class));
     }
 
     private static SafetyStaticTaskDO task(long id) {

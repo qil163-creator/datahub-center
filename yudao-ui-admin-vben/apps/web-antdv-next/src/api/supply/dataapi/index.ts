@@ -203,11 +203,13 @@ export function updateDataApiStatus(
   id: SupplyDataApiApi.Id,
   status: number,
   expectedRowVersion: number,
+  expectedDraftRevision?: number,
 ) {
   return requestClient.put('/supply/data-api/update-status', {
     id,
     status,
     expectedRowVersion,
+    expectedDraftRevision,
   });
 }
 
@@ -261,9 +263,11 @@ export function testDataApi(data: {
 export function publishDataApi(
   id: SupplyDataApiApi.Id,
   expectedRowVersion: number,
+  expectedDraftRevision: number,
 ) {
   return requestClient.post<SupplyDataApiApi.Id>('/supply/data-api/publish', {
     expectedRowVersion,
+    expectedDraftRevision,
     id,
   });
 }
@@ -272,9 +276,11 @@ export function rollbackDataApi(
   id: SupplyDataApiApi.Id,
   releaseId: SupplyDataApiApi.Id,
   expectedRowVersion: number,
+  expectedDraftRevision: number,
 ) {
   return requestClient.post('/supply/data-api/rollback', {
     expectedRowVersion,
+    expectedDraftRevision,
     id,
     releaseId,
   });

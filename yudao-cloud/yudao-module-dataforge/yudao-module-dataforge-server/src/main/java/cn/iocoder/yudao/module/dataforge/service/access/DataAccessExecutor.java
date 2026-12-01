@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.dataforge.service.access;
 
+import cn.iocoder.yudao.module.governance.api.permission.dto.SafetyOperation;
+import cn.iocoder.yudao.module.governance.api.permission.SafetyOperationApi;
 import cn.iocoder.yudao.framework.common.util.concurrent.ThreadPoolUtils;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.date.LocalDateTimeUtil;
@@ -92,6 +94,9 @@ public class DataAccessExecutor {
      * Seatunnel 作业状态轮询间隔
      */
     private static final long SEATUNNEL_POLL_INTERVAL_MS = 3000;
+
+    @Resource
+    private SafetyOperationApi accessPolicy;
 
     @Resource
     private DbSwitchRuntime dbSwitchRuntime;
@@ -1108,6 +1113,8 @@ public class DataAccessExecutor {
                 throw new IllegalStateException("当前同步路径不支持生命周期写入脚本");
             }
             String sql = databaseQuerySupport.normalizeSelect(databaseId, step.sql());
+            sql = accessPolicy.checkedPlan(new SafetyOperation(userId, databaseId, SafetyOperation.Kind.RAW_QUERY,
+                    null, null, sql, null)).sql();
             if (StrUtil.isBlank(sql)) {
                 throw new IllegalStateException("脚本只读查询规范化结果为空");
             }

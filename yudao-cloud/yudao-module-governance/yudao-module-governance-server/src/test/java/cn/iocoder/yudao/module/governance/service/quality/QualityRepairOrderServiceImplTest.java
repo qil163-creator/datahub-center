@@ -4,6 +4,7 @@ import cn.hutool.crypto.digest.DigestUtil;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.repair.QualityRepairOrderSaveReqVO;
@@ -14,6 +15,9 @@ import cn.iocoder.yudao.module.governance.dal.mysql.quality.QualityRepairOrderMa
 import cn.iocoder.yudao.module.governance.service.master.MasterDatabaseResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -140,6 +144,38 @@ class QualityRepairOrderServiceImplTest {
                 .extracting("code")
                 .isEqualTo(QUALITY_REPAIR_STATUS_INVALID.getCode());
         verify(repairOrderMapper, never()).completeIfTokenMatches(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void reorderedJsonbSnapshotStillBindsTheSameTarget() {
+        String sql = "UPDATE orders SET status = 'A' WHERE id = 1";
+        var order = approvedOrder(sql);
+        order.setApprovedSnapshot(JsonUtils.toJsonPrettyString(new TreeMap<>(JsonUtils.parseMap(order.getApprovedSnapshot()))));
+        when(repairOrderMapper.selectById(8L)).thenReturn(order);
+        when(checkObjectMapper.selectById(3L)).thenReturn(object());
+        mockProduct();
+        when(transactionManager.getTransaction(any())).thenReturn(org.mockito.Mockito.mock(TransactionStatus.class));
+        when(repairOrderMapper.selectForUpdate(8L)).thenReturn(approvedOrder(sql));
+        when(checkObjectMapper.selectOne(any())).thenReturn(object());
+
+        assertThatThrownBy(() -> service.executeRepairOrder(8L)).isInstanceOf(ServiceException.class)
+                .extracting("code").isEqualTo(QUALITY_REPAIR_STATUS_INVALID.getCode());
+        verify(repairOrderMapper).claimExecution(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"null", "[]", "broken", "{} {}", "{\"objectId\":3,\"objectId\":3}"})
+    void malformedApprovalSnapshotCannotClaimExecution(String json) {
+        var order = approvedOrder("UPDATE orders SET status = 'A' WHERE id = 1");
+        order.setApprovedSnapshot(json);
+        when(repairOrderMapper.selectById(8L)).thenReturn(order);
+        when(checkObjectMapper.selectById(3L)).thenReturn(object());
+        mockProduct();
+
+        assertThatThrownBy(() -> service.executeRepairOrder(8L)).isInstanceOf(ServiceException.class)
+                .extracting("code").isEqualTo(QUALITY_REPAIR_APPROVAL_CONTENT_MISMATCH.getCode());
+        verify(repairOrderMapper, never()).claimExecution(any(), any(), any(), any());
     }
 
     @Test

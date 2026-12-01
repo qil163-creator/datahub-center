@@ -3,6 +3,16 @@ import type { PageParam, PageResult } from '@vben/request';
 import { requestClient } from '#/api/request';
 
 export namespace SafetyIdentifyApi {
+  export type Id = number | string;
+  export interface Option {
+    key: Id;
+    value: string;
+  }
+  export interface Column {
+    columnName: string;
+    typeName?: string;
+  }
+
   /** 敏感数据识别规则 */
   export interface IdentifyRule {
     id?: number | string;
@@ -39,23 +49,25 @@ export namespace SafetyIdentifyApi {
 
   /** 敏感字段打标 */
   export interface FieldTag {
-    id?: number;
-    databaseId?: number;
+    id?: Id;
+    databaseId?: Id;
     tableName?: string;
+    schemaName?: string;
+    metadataWrittenAt?: number;
     columnName?: string;
-    categoryId?: number;
+    categoryId?: Id;
     categoryName?: string;
-    levelId?: number;
+    levelId?: Id;
     levelName?: string;
     levelColor?: string;
-    identifyRuleId?: number;
-    scanRunId?: number;
+    identifyRuleId?: Id;
+    scanRunId?: Id;
     source?: string; // AUTO / MANUAL
     tagStatus?: string; // PENDING / CONFIRMED / REJECTED
     hitDesc?: string;
-    confirmTime?: string;
+    confirmTime?: number | string;
     remark?: string;
-    createTime?: string;
+    createTime?: number | string;
   }
 }
 
@@ -97,7 +109,7 @@ export function deleteIdentifyRule(id: number | string) {
 
 /** 触发一次敏感数据扫描（异步） */
 export function triggerSafetyScan(data: {
-  databaseId: number;
+  databaseId: SafetyIdentifyApi.Id;
   tableNames?: string[];
 }) {
   return requestClient.post<number>('/governance/safety-field-tag/scan', data);
@@ -127,16 +139,46 @@ export function createFieldTag(data: SafetyIdentifyApi.FieldTag) {
 }
 
 /** 批量确认打标 */
-export function confirmFieldTags(ids: number[]) {
+export function confirmFieldTags(ids: SafetyIdentifyApi.Id[]) {
   return requestClient.put('/governance/safety-field-tag/confirm', ids);
 }
 
 /** 批量驳回打标 */
-export function rejectFieldTags(ids: number[]) {
+export function rejectFieldTags(ids: SafetyIdentifyApi.Id[]) {
   return requestClient.put('/governance/safety-field-tag/reject', ids);
 }
 
 /** 删除打标记录 */
-export function deleteFieldTag(id: number) {
+export function deleteFieldTag(id: SafetyIdentifyApi.Id) {
   return requestClient.delete(`/governance/safety-field-tag/delete?id=${id}`);
+}
+
+export function getTagSources() {
+  return requestClient.get<SafetyIdentifyApi.Option[]>(
+    '/governance/safety-field-tag/source-options',
+  );
+}
+
+export function getTagTables(databaseId: SafetyIdentifyApi.Id) {
+  return requestClient.get<string[]>(
+    '/governance/safety-field-tag/table-options',
+    { params: { databaseId } },
+  );
+}
+
+export function getTagColumns(
+  databaseId: SafetyIdentifyApi.Id,
+  tableName: string,
+) {
+  return requestClient.get<SafetyIdentifyApi.Column[]>(
+    '/governance/safety-field-tag/column-options',
+    { params: { databaseId, tableName } },
+  );
+}
+
+export function getTagClassifications() {
+  return requestClient.get<{
+    categories: SafetyIdentifyApi.Option[];
+    levels: SafetyIdentifyApi.Option[];
+  }>('/governance/safety-field-tag/classification-options');
 }

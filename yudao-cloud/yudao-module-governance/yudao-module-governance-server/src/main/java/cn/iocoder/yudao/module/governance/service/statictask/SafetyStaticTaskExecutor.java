@@ -9,6 +9,8 @@ import cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedDmlTarget;
 import cn.iocoder.yudao.framework.dbswitch.core.service.SqlScriptPlan;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import org.redisson.api.RedissonClient;
 import cn.iocoder.yudao.framework.dbswitch.dbcommon.database.IDatabaseOperator;
 import cn.iocoder.yudao.framework.dbswitch.dbcommon.domain.StatementResultSet;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
@@ -106,6 +108,37 @@ public class SafetyStaticTaskExecutor {
 
     private ExecutorService executor;
 
+    @Resource
+    private RedissonClient redissonClient;
+    @Resource
+    private SafetyStaticTaskSchedule schedule;
+    @Resource
+    private SafetyStaticTaskAuthorization authorization;
+
+    public SafetyStaticTaskService.ScheduleResult runScheduled(Long taskId, LocalDateTime until) {
+        if (runningTasks.putIfAbsent(taskId, Boolean.TRUE) != null) {
+            return SafetyStaticTaskService.ScheduleResult.BUSY;
+        }
+        try {
+            var lock = redissonClient.getLock("governance:safety:static-task:" + taskId);
+            if (!lock.tryLock()) {
+                return SafetyStaticTaskService.ScheduleResult.BUSY;
+            }
+            try {
+                var run = schedule.reserve(taskId, until);
+                if (run == null) {
+                    return SafetyStaticTaskService.ScheduleResult.NOT_DUE;
+                }
+                return executeReserved(run.task(), run.log()) ? SafetyStaticTaskService.ScheduleResult.SUCCESS
+                        : SafetyStaticTaskService.ScheduleResult.FAILED;
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            runningTasks.remove(taskId);
+        }
+    }
+
     /**
      * 运行中的任务注册表，key 为任务 id（单实例部署内有效）
      */
@@ -182,25 +215,37 @@ public class SafetyStaticTaskExecutor {
             log.warn("[execute][静态脱敏任务({}) 不存在，跳过执行]", taskId);
             return;
         }
-        List<SafetyStaticTaskFieldRuleVO> fieldRules = parseFieldRules(task.getFieldRulesJson());
         SafetyStaticTaskLogDO logDO = SafetyStaticTaskLogDO.builder()
                 .taskId(taskId)
                 .runType(runType)
                 .runStatus(SafetyStaticTaskLogDO.RUN_STATUS_RUNNING)
                 .startTime(LocalDateTime.now())
                 .dataCount(0L)
-                .maskedColumnCount(fieldRules.size())
+                .maskedColumnCount(0)
                 .build();
         logMapper.insert(logDO);
+        executeReserved(task, logDO);
+    }
+
+    private boolean executeReserved(SafetyStaticTaskDO task, SafetyStaticTaskLogDO logDO) {
         try {
-            long dataCount = doExecute(task, fieldRules);
+            var fieldRules = parseFieldRules(task.getFieldRulesJson());
+            logDO.setMaskedColumnCount(fieldRules.size());
+            long dataCount = SafetyStaticTaskLogDO.RUN_TYPE_SCHEDULE.equals(logDO.getRunType())
+                    ? authorization.asScheduledOwner(task, () -> doExecute(task, fieldRules))
+                    : doExecute(task, fieldRules);
             logDO.setRunStatus(SafetyStaticTaskLogDO.RUN_STATUS_SUCCESS);
             logDO.setDataCount(dataCount);
             recordAccessLog(task, fieldRules, dataCount);
+            return true;
         } catch (Throwable ex) {
-            log.error("[execute][静态脱敏任务({}) 执行失败，异常类型={}]", taskId, ex.getClass().getSimpleName());
+            String code = ex instanceof ServiceException failure ? String.valueOf(failure.getCode()) : ex.getClass().getSimpleName();
+            log.error("[execute][静态脱敏任务({}) 执行失败，错误={}，位置={}]", task.getId(), code,
+                    java.util.Arrays.stream(ex.getStackTrace()).filter(frame -> frame.getClassName()
+                            .startsWith("cn.iocoder.yudao.module.governance")).findFirst().orElse(null));
             logDO.setRunStatus(SafetyStaticTaskLogDO.RUN_STATUS_FAILED);
-            logDO.setErrorInfo("静态脱敏执行失败，请核查任务目标、脱敏规则和连接状态；不会自动重放未知写结果");
+            logDO.setErrorInfo("静态脱敏执行失败，请核查任务目标、脱敏规则和连接状态；不会自动重放未知写结果（" + code + "）");
+            return false;
         } finally {
             logDO.setEndTime(LocalDateTime.now());
             logMapper.updateById(logDO);
@@ -247,6 +292,7 @@ public class SafetyStaticTaskExecutor {
                 || targetConn.getProductType() != ProductTypeEnum.POSTGRESQL) {
             throw exception(STATIC_TASK_CONFIG_INVALID, "安全写入仅开放已验证物理身份与事务回滚的 PostgreSQL 源和目标");
         }
+        authorization.requireTables(task, sourceConn.getSchema(), targetConn.getSchema());
         // 2. 源表字段列表
         List<DatabaseColumnRespDTO> columns = databaseApi.getTableColumnList(
                 task.getSourceDatabaseId(), task.getSourceTableName()).getCheckedData();

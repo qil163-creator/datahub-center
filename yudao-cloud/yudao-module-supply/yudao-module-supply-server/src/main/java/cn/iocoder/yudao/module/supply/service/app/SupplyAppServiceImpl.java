@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.invalidParamException;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertMap;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertSet;
 import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.*;
@@ -616,6 +617,10 @@ public class SupplyAppServiceImpl implements SupplyAppService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateAppStatus(Long id, Integer appStatus) {
+        if (appStatus == null || appStatus < SupplyGrantValidity.APP_PAUSED
+                || appStatus > SupplyGrantValidity.APP_REVOKED) {
+            throw invalidParamException("应用状态必须为暂停（0）、启用（1）或撤销（2）");
+        }
         // 与来源协调器保持应用父行 -> 授权聚合的锁顺序，覆盖并发首次授权。
         SupplyAppDO app = appMapper.selectGrantParentForUpdate(id);
         if (app == null || Boolean.TRUE.equals(app.getDeleted())) {

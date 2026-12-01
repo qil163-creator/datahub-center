@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.access;
 
+import cn.iocoder.yudao.module.dataforge.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.service.ManagedSchemaScriptPlan;
 import cn.iocoder.yudao.module.dataforge.service.security.ExecutionAccessService;
@@ -14,7 +15,7 @@ import static org.mockito.Mockito.*;
 
 /** 去除治理策略后仍保留任务权限、连接修订及实际目标计划约束。 */
 class AccessMigrationAuthorizationTest {
-    final AccessMigrationAuthorization authorization = new AccessMigrationAuthorization();
+    final AccessMigrationAuthorization authorization = UnconfiguredPolicy.on(new AccessMigrationAuthorization());
     final ExecutionAccessService access = mock(ExecutionAccessService.class);
     final AccessDatabaseResolver resolver = mock(AccessDatabaseResolver.class);
     final AccessDatabaseResolver.ConnectionInfo route = route();

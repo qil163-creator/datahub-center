@@ -17,7 +17,7 @@ export const ACCESS_TYPE_OPTIONS = [
 /** 脱敏结果 */
 export const MASKED_FLAG_OPTIONS = [
   { label: '已脱敏', value: 1, color: 'success' },
-  { label: '明文（白名单豁免）', value: 0, color: 'error' },
+  { label: '明文', value: 0, color: 'error' },
 ];
 
 export function optionLabel(

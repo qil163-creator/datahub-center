@@ -270,7 +270,8 @@ public class AssetOperationServiceImpl implements AssetOperationService {
         report.setUnpublishedCount(count(rows, row -> Integer.valueOf(DataAssetDO.STATUS_UNPUBLISHED).equals(row.getAssetStatus())));
         report.setOfflineCount(count(rows, row -> Integer.valueOf(DataAssetDO.STATUS_OFFLINE).equals(row.getAssetStatus())));
         report.setUsedCount(count(rows, row -> nz(row.getUsageCount()) + nz(row.getApplyCount()) + nz(row.getApiCallCount()) > 0));
-        Long activeUsers = sourceMapper.selectActiveUserCount(statDate.minusDays(WINDOW_DAYS - 1L).atStartOfDay());
+        Long activeUsers = sourceMapper.selectActiveUserCount(statDate.minusDays(WINDOW_DAYS - 1L).atStartOfDay(),
+                statDate.plusDays(1).atStartOfDay());
         report.setActiveUserCount(nz(activeUsers));
         report.setBrowseTotal(sum(rows, AssetOperationMetricDO::getBrowseCount));
         report.setUsageTotal(sum(rows, AssetOperationMetricDO::getUsageCount));

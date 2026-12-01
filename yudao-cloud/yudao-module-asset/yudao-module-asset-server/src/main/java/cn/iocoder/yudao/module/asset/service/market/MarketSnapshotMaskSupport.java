@@ -17,6 +17,8 @@ import java.util.Map;
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.asset.enums.ErrorCodeConstants.MARKET_PREVIEW_MASK_FAILED;
 
+import java.util.UUID;
+
 /**
  * 迁入申请的快照预览动态脱敏。
  * <p>
@@ -62,6 +64,7 @@ public class MarketSnapshotMaskSupport {
             columns.add(item);
         }
         SafetyDynamicMaskReqDTO req = new SafetyDynamicMaskReqDTO();
+        req.setAccessRequestId(UUID.randomUUID());
         req.setUserId(viewer);
         req.setScene(SCENE);
         req.setResourceName(StrUtil.maxLength(asset == null ? "迁入申请快照"

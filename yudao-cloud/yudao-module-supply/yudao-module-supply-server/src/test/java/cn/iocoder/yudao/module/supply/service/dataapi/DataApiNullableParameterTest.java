@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.module.supply.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class DataApiNullableParameterTest {
-    private final DataApiExecutor executor = new DataApiExecutor();
+    private final DataApiExecutor executor = UnconfiguredPolicy.on(new DataApiExecutor());
     private final PublishedQueryApi rpc = mock(PublishedQueryApi.class);
     private final DataApiDO api = DataApiDO.builder().databaseId(10L).configType("SQL").apiType("QUERY")
             .authType("NONE").resultFormat("PAGE").build();

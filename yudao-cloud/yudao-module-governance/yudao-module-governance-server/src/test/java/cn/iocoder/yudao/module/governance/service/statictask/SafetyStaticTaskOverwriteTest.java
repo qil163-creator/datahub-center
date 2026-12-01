@@ -61,6 +61,7 @@ class SafetyStaticTaskOverwriteTest {
 
     @BeforeEach
     void configure() throws Exception {
+        ReflectionTestUtils.setField(executor, "authorization", mock(SafetyStaticTaskAuthorization.class));
         ReflectionTestUtils.setField(executor, "databaseResolver", resolver);
         ReflectionTestUtils.setField(executor, "dbSwitchRuntime", runtime);
         when(resolver.resolve(eq(1L), any())).thenReturn(sourceInfo);

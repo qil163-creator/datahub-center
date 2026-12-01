@@ -13,6 +13,9 @@ import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -20,10 +23,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SupplyAppGrantSubjectTest {
 
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = { -1, 3 })
+    void invalidApplicationStatusCannotChangeApplicationOrGrants(Integer status) {
+        SupplyAppMapper appMapper = mock(SupplyAppMapper.class);
+        AppApiMapper grants = mock(AppApiMapper.class);
+        SupplyAppServiceImpl service = new SupplyAppServiceImpl();
+        ReflectionTestUtils.setField(service, "appMapper", appMapper);
+        ReflectionTestUtils.setField(service, "appApiMapper", grants);
+
+        assertThatThrownBy(() -> service.updateAppStatus(1L, status))
+                .isInstanceOfSatisfying(ServiceException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        verifyNoInteractions(appMapper, grants);
+    }
 
     @Test
     void adminCreateIgnoresClientPermissionUserId() {

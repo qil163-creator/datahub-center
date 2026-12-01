@@ -53,6 +53,8 @@ class DataApiPublishServiceTest {
         DataApiServiceImpl service = newService(mapper, mock(DataApiReleaseMapper.class));
         DataApiSaveReqVO request = new DataApiSaveReqVO();
         request.setId(1L);
+        request.setRowVersion(4);
+        request.setDraftRevision(0);
         request.setName("下线后编辑");
         request.setCategoryId(42L);
         request.setDescription("新描述");
@@ -94,9 +96,28 @@ class DataApiPublishServiceTest {
         when(dataApiMapper.selectByIdForUpdate(1L)).thenReturn(onlineApi(3));
         DataApiServiceImpl service = newService(dataApiMapper, mock(DataApiReleaseMapper.class));
 
-        assertThatThrownBy(() -> service.publishDataApi(1L, 2))
+        assertThatThrownBy(() -> service.publishDataApi(1L, 2, 0))
                 .isInstanceOf(ServiceException.class)
                 .satisfies(ex -> assertThat(((ServiceException) ex).getCode()).isEqualTo(1_500_040_019));
+    }
+
+    @Test
+    void editorMustStillMatchBothVersionsUnderLock() {
+        var mapper = mock(DataApiMapper.class);
+        var stored = onlineApi(3);
+        stored.setDraftRevision(2);
+        when(mapper.selectByIdForUpdate(1L)).thenReturn(stored);
+        var service = newService(mapper, mock(DataApiReleaseMapper.class));
+        var request = new DataApiSaveReqVO();
+        request.setId(1L);
+        request.setRowVersion(3);
+        assertThatThrownBy(() -> service.updateDataApi(request)).isInstanceOf(ServiceException.class);
+        request.setDraftRevision(1);
+        assertThatThrownBy(() -> service.updateDataApi(request)).isInstanceOf(ServiceException.class);
+        request.setDraftRevision(2);
+        request.setRowVersion(2);
+        assertThatThrownBy(() -> service.updateDataApi(request)).isInstanceOf(ServiceException.class);
+        verify(mapper, org.mockito.Mockito.never()).updateById(org.mockito.ArgumentMatchers.any(DataApiDO.class));
     }
 
     @Test
@@ -109,7 +130,7 @@ class DataApiPublishServiceTest {
         when(releaseMapper.selectMaxRevision(1L)).thenReturn(1);
         DataApiServiceImpl service = newService(dataApiMapper, releaseMapper);
 
-        service.publishDataApi(1L, 0);
+        service.publishDataApi(1L, 0, 0);
 
         ArgumentCaptor<DataApiReleaseDO> captor = ArgumentCaptor.forClass(DataApiReleaseDO.class);
         verify(releaseMapper).insert(captor.capture());
@@ -128,7 +149,7 @@ class DataApiPublishServiceTest {
         when(dataApiMapper.selectByIdForUpdate(1L)).thenReturn(locked);
         DataApiServiceImpl service = newService(dataApiMapper, mock(DataApiReleaseMapper.class));
 
-        service.updateDataApiStatus(1L, DataApiDO.STATUS_ONLINE, 3);
+        service.updateDataApiStatus(1L, DataApiDO.STATUS_ONLINE, 3, 0);
 
         ArgumentCaptor<DataApiDO> published = ArgumentCaptor.forClass(DataApiDO.class);
         verify(dataApiMapper).updateById(published.capture());
@@ -141,8 +162,8 @@ class DataApiPublishServiceTest {
         DataApiMapper mapper = mock(DataApiMapper.class);
         when(mapper.selectByIdForUpdate(1L)).thenReturn(onlineApi(3));
         DataApiServiceImpl service = newService(mapper, mock(DataApiReleaseMapper.class));
-        assertThatThrownBy(() -> service.publishDataApi(1L, null)).isInstanceOf(ServiceException.class);
-        assertThatThrownBy(() -> service.updateDataApiStatus(1L, 0, 2)).isInstanceOf(ServiceException.class);
+        assertThatThrownBy(() -> service.publishDataApi(1L, null, 0)).isInstanceOf(ServiceException.class);
+        assertThatThrownBy(() -> service.updateDataApiStatus(1L, 0, 2, 0)).isInstanceOf(ServiceException.class);
         org.mockito.Mockito.verify(mapper, org.mockito.Mockito.never()).updateById(org.mockito.ArgumentMatchers.any(DataApiDO.class));
     }
 
@@ -154,7 +175,7 @@ class DataApiPublishServiceTest {
                 .isEqualTo("@ss.hasPermission('supply:data-api:publish')");
         DataApiMapper mapper = mock(DataApiMapper.class);
         when(mapper.selectByIdForUpdate(1L)).thenReturn(onlineApi(3));
-        newService(mapper, mock(DataApiReleaseMapper.class)).updateDataApiStatus(1L, 0, 3);
+        newService(mapper, mock(DataApiReleaseMapper.class)).updateDataApiStatus(1L, 0, 3, 0);
         var change = ArgumentCaptor.forClass(DataApiDO.class);
         verify(mapper).updateById(change.capture());
         assertThat(change.getValue().getStatus()).isZero();
@@ -171,7 +192,7 @@ class DataApiPublishServiceTest {
                         DataApiContract.snapshot(onlineApi(1)))).contractHash("original").build());
         DataApiServiceImpl service = newService(dataApiMapper, releaseMapper);
 
-        service.rollbackDataApi(1L, 9L, 3);
+        service.rollbackDataApi(1L, 9L, 3, 0);
 
         ArgumentCaptor<DataApiDO> published = ArgumentCaptor.forClass(DataApiDO.class);
         verify(dataApiMapper).updateById(published.capture());
@@ -188,7 +209,7 @@ class DataApiPublishServiceTest {
                 .id(9L).apiId(2L).configJson("{\"configType\":\"TABLE\"}").build());
         DataApiServiceImpl service = newService(dataApiMapper, releaseMapper);
 
-        assertThatThrownBy(() -> service.rollbackDataApi(1L, 9L, 0))
+        assertThatThrownBy(() -> service.rollbackDataApi(1L, 9L, 0, 0))
                 .isInstanceOf(ServiceException.class)
                 .satisfies(ex -> assertThat(((ServiceException) ex).getCode()).isEqualTo(1_500_040_020));
     }

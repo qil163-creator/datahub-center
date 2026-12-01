@@ -7,6 +7,8 @@ import cn.iocoder.yudao.module.governance.controller.admin.accesslog.vo.SafetyAc
 import cn.iocoder.yudao.module.governance.dal.dataobject.accesslog.SafetyAccessLogDO;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Param;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -38,19 +40,14 @@ public interface SafetyAccessLogMapper extends BaseMapperX<SafetyAccessLogDO> {
     /**
      * 查询安全访问日志数量起始时间。
      */
-    default Long selectCountSince(LocalDateTime since) {
-        return selectCount(new LambdaQueryWrapperX<SafetyAccessLogDO>()
-                .ge(SafetyAccessLogDO::getAccessTime, since));
-    }
+    @Select("SELECT COUNT(DISTINCT COALESCE(access_request_id, id::text)) FROM dh_governance_safety_access_log "
+            + "WHERE deleted = 0 AND column_count > 0 AND access_time >= #{since}")
+    Long selectCountSince(@Param("since") LocalDateTime since);
 
-    /**
-     * 查询豁免数量起始时间。
-     */
-    default Long selectExemptCountSince(LocalDateTime since) {
-        return selectCount(new LambdaQueryWrapperX<SafetyAccessLogDO>()
-                .ge(SafetyAccessLogDO::getAccessTime, since)
-                .eq(SafetyAccessLogDO::getMaskedFlag, SafetyAccessLogDO.MASKED_NO));
-    }
+    /** 查询明文访问次数。 */
+    @Select("SELECT COUNT(DISTINCT COALESCE(access_request_id, id::text)) FROM dh_governance_safety_access_log "
+            + "WHERE deleted = 0 AND column_count > 0 AND masked_flag = 0 AND access_time >= #{since}")
+    Long selectExemptCountSince(@Param("since") LocalDateTime since);
 
     /**
      * 按天统计访问趋势（PostgreSQL to_char）
@@ -58,8 +55,9 @@ public interface SafetyAccessLogMapper extends BaseMapperX<SafetyAccessLogDO> {
     default List<Map<String, Object>> selectTrendSince(LocalDateTime since) {
         return selectMaps(new QueryWrapper<SafetyAccessLogDO>()
                 .select("to_char(access_time, 'YYYY-MM-DD') AS day",
-                        "COUNT(*) AS total",
-                        "SUM(CASE WHEN masked_flag = 0 THEN 1 ELSE 0 END) AS exempt")
+                        "COUNT(DISTINCT COALESCE(access_request_id, id::text)) AS total",
+                        "COUNT(DISTINCT COALESCE(access_request_id, id::text)) FILTER (WHERE masked_flag = 0) AS exempt")
+                .gt("column_count", 0)
                 .ge("access_time", since)
                 .groupBy("to_char(access_time, 'YYYY-MM-DD')")
                 .orderByAsc("to_char(access_time, 'YYYY-MM-DD')"));
@@ -71,7 +69,8 @@ public interface SafetyAccessLogMapper extends BaseMapperX<SafetyAccessLogDO> {
     default List<Map<String, Object>> selectTableAccessStats(LocalDateTime since) {
         return selectMaps(new QueryWrapper<SafetyAccessLogDO>()
                 .select("database_id AS databaseId", "table_name AS tableName",
-                        "COUNT(*) AS cnt", "MAX(access_time) AS lastAccess")
+                        "COUNT(DISTINCT COALESCE(access_request_id, id::text)) AS cnt", "MAX(access_time) AS lastAccess")
+                .gt("column_count", 0)
                 .ge("access_time", since)
                 .isNotNull("table_name")
                 .ne("table_name", "")

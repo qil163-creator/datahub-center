@@ -21,14 +21,14 @@ public interface DataApiService {
     Long createDataApi(DataApiSaveReqVO createReqVO);
 
     /**
-     * 更新 API 服务（上线状态不可修改）
+     * 保存 API 草稿，校验打开时的控制版本及草稿修订号
      */
     void updateDataApi(DataApiSaveReqVO updateReqVO);
 
     /**
      * 上线/下线 API 服务
      */
-    void updateDataApiStatus(Long id, Integer status, Integer expectedRowVersion);
+    void updateDataApiStatus(Long id, Integer status, Integer expectedRowVersion, Integer expectedDraftRevision);
 
     /**
      * 删除 API 服务（上线中或已被应用授权不可删除）
@@ -101,12 +101,12 @@ public interface DataApiService {
     /**
      * 把当前草稿或在线配置发布为不可变快照并切换生效指针。
      */
-    Long publishDataApi(Long id, Integer expectedRowVersion);
+    Long publishDataApi(Long id, Integer expectedRowVersion, Integer expectedDraftRevision);
 
     /**
      * 在当前合同范围内回滚到既有快照。
      */
-    void rollbackDataApi(Long id, Long releaseId, Integer expectedRowVersion);
+    void rollbackDataApi(Long id, Long releaseId, Integer expectedRowVersion, Integer expectedDraftRevision);
 
     /**
      * 发布历史

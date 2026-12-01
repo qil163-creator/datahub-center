@@ -47,6 +47,7 @@ import { createLatestWins, parseResourceId } from '#/utils/resource-id';
 import DetailFieldForm from '#/views/modeling/modelcommon/detail-field-form.vue';
 
 import {
+  formatSupplyAppStatus,
   formatSupplyDate,
   formatSupplyDateTime,
   formatSupplyDateTimeRange,
@@ -63,6 +64,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ back: [] }>();
 const detail = ref<SupplyAppApi.App>({});
+const appEnabled = computed(() => detail.value.appStatus === 1);
 const detailLoading = ref(false);
 const activeTab = ref('auth');
 const authList = ref<SupplyAppApi.AppApi[]>([]);
@@ -148,6 +150,11 @@ const headerFields = computed<DetailFieldItem[]>(() => {
   return [
     { key: 'name', label: '应用名称', value: row.name },
     { key: 'appType', label: '应用类型', value: row.appType },
+    {
+      key: 'appStatus',
+      label: '应用状态',
+      value: formatSupplyAppStatus(row.appStatus),
+    },
     { key: 'appKey', label: 'AppKey', value: row.appKey, span: 2 },
     {
       key: 'secretHint',
@@ -367,13 +374,16 @@ const [AuthFormModal, authFormModalApi] = useVbenModal({
 });
 
 function openAuthForm() {
-  if (!readyContext() || !canManage.value || mutationBusy.value) return;
+  if (
+    !readyContext() || !appEnabled.value || !canManage.value || mutationBusy.value
+  ) return;
   editingGrant.value = undefined;
   authFormModalApi.open();
 }
 
 function canEditGrant(row: SupplyAppApi.AppApi) {
   return (
+    appEnabled.value &&
     row.protocolVersion === 0 &&
     row.sourceType === 'ADMIN' &&
     !isClosedAdminGrant(row)
@@ -478,6 +488,7 @@ async function handleAuthSubmit() {
   const current = readyContext();
   if (
     !current ||
+    !appEnabled.value ||
     !formOpened.value ||
     !canManage.value ||
     mutationBusy.value ||
@@ -596,6 +607,7 @@ async function handleControl(
   const current = readyContext();
   if (
     !current ||
+    (disabled === false && !appEnabled.value) ||
     !canManage.value ||
     mutationBusy.value ||
     isClosedAdminGrant(row) ||
@@ -826,6 +838,9 @@ function grantValidityText(row: SupplyAppApi.AppApi) {
         <DescriptionsItem label="应用类型">
           <Tag color="blue">{{ detail.appType || '-' }}</Tag>
         </DescriptionsItem>
+        <DescriptionsItem label="应用状态">
+          {{ formatSupplyAppStatus(detail.appStatus) }}
+        </DescriptionsItem>
         <DescriptionsItem label="描述" span="filled">
           {{ detail.description || '-' }}
         </DescriptionsItem>
@@ -851,7 +866,10 @@ function grantValidityText(row: SupplyAppApi.AppApi) {
           <div class="app-profile__toolbar">
             <Button
               v-if="canManage && canQuery"
-              :disabled="mutationBusy || !detail.id"
+              :disabled="mutationBusy || !detail.id || !appEnabled"
+              :title="
+                !appEnabled && detail.id ? '请先启用应用，再新增授权' : undefined
+              "
               size="small"
               :type="embedded ? 'default' : 'primary'"
               @click="openAuthForm"
@@ -928,7 +946,12 @@ function grantValidityText(row: SupplyAppApi.AppApi) {
                 >
                   <Switch
                     :checked="!authRecord(record).aggregateDisabled"
-                    :disabled="!canManage || mutationBusy || !canQuery"
+                    :disabled="
+                      !canManage ||
+                      mutationBusy ||
+                      !canQuery ||
+                      (!appEnabled && !!authRecord(record).aggregateDisabled)
+                    "
                     :loading="mutationBusy"
                     :aria-label="
                       authRecord(record).aggregateDisabled

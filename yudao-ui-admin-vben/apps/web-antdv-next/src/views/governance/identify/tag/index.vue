@@ -1,6 +1,5 @@
 <script lang="ts" setup>
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
-import type { FoundationDatabaseApi } from '#/api/dataforge/database';
 import type { SafetyIdentifyApi } from '#/api/governance/identify';
 
 import { onMounted, ref } from 'vue';
@@ -10,12 +9,16 @@ import { isEmpty } from '@vben/utils';
 
 import { message, Tag } from 'antdv-next';
 
-import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
-import { getDatabaseSimpleList } from '#/api/dataforge/database';
+import {
+  ACTION_ICON,
+  TableAction,
+  useVbenVxeGrid,
+} from '#/adapter/business-vxe-table';
 import {
   confirmFieldTags,
   deleteFieldTag,
   getFieldTagPage,
+  getTagSources,
   rejectFieldTags,
 } from '#/api/governance/identify';
 import { $t } from '#/locales';
@@ -55,13 +58,16 @@ const [DetailModal, detailModalApi] = useVbenModal({
   destroyOnClose: true,
 });
 
-const databases = ref<FoundationDatabaseApi.DatabaseSimple[]>([]);
+const databases = ref<SafetyIdentifyApi.Option[]>([]);
 
-function databaseName(id?: number) {
+function databaseName(id?: SafetyIdentifyApi.Id) {
   if (id === undefined || id === null) {
     return '';
   }
-  return databases.value.find((item) => item.id === id)?.name ?? String(id);
+  return (
+    databases.value.find((item) => String(item.key) === String(id))?.value ??
+    String(id)
+  );
 }
 
 function handleRefresh() {
@@ -86,7 +92,7 @@ function handleDetail(row: SafetyIdentifyApi.FieldTag) {
 
 async function handleConfirm(row: SafetyIdentifyApi.FieldTag) {
   await confirmFieldTags([row.id!]);
-  message.success('已确认打标，并回写元数据分级与敏感标记');
+  message.success('已处理，请查看列表中的元数据回写状态');
   handleRefresh();
 }
 
@@ -102,12 +108,16 @@ async function handleDelete(row: SafetyIdentifyApi.FieldTag) {
   handleRefresh();
 }
 
-const checkedIds = ref<number[]>([]);
+const checkedIds = ref<SafetyIdentifyApi.Id[]>([]);
+const hasConfirmedSelection = ref(false);
 function handleRowCheckboxChange({
   records,
 }: {
   records: SafetyIdentifyApi.FieldTag[];
 }) {
+  hasConfirmedSelection.value = records.some(
+    (record) => record.tagStatus === 'CONFIRMED',
+  );
   checkedIds.value = records.map((item) => item.id!);
 }
 
@@ -165,7 +175,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
 });
 
 onMounted(async () => {
-  databases.value = (await getDatabaseSimpleList()) ?? [];
+  databases.value = (await getTagSources()) ?? [];
 });
 </script>
 
@@ -214,7 +224,7 @@ onMounted(async () => {
               type: 'primary',
               danger: true,
               auth: ['governance:safety-identify:confirm'],
-              disabled: isEmpty(checkedIds),
+              disabled: isEmpty(checkedIds) || hasConfirmedSelection,
               onClick: handleRejectBatch,
             },
           ]"
@@ -222,9 +232,9 @@ onMounted(async () => {
       </template>
       <template #column="{ row }">
         <span class="font-mono text-xs">
-          {{ databaseName(row.databaseId) }}.{{ row.tableName }}.{{
-            row.columnName
-          }}
+          {{ databaseName(row.databaseId) }}.{{
+            row.schemaName ? `${row.schemaName}.` : ''
+          }}{{ row.tableName }}.{{ row.columnName }}
         </span>
       </template>
       <template #level="{ row }">
@@ -241,6 +251,9 @@ onMounted(async () => {
       <template #tagStatus="{ row }">
         <Tag :color="optionColor(TAG_STATUS_OPTIONS, row.tagStatus)">
           {{ optionLabel(TAG_STATUS_OPTIONS, row.tagStatus) }}
+          <template v-if="row.tagStatus === 'CONFIRMED'">
+            · {{ row.metadataWrittenAt ? '已回写' : '待回写' }}
+          </template>
         </Tag>
       </template>
       <template #actions="{ row }">
@@ -256,10 +269,12 @@ onMounted(async () => {
           ]"
           :drop-down-actions="[
             {
-              label: '确认',
+              label: row.tagStatus === 'CONFIRMED' ? '重试回写' : '确认',
               type: 'link',
               icon: 'lucide:check',
-              ifShow: row.tagStatus === 'PENDING',
+              ifShow:
+                row.tagStatus === 'PENDING' ||
+                (row.tagStatus === 'CONFIRMED' && !row.metadataWrittenAt),
               auth: ['governance:safety-identify:confirm'],
               popConfirm: {
                 title: `确认「${row.columnName}」为敏感字段吗？确认后将回写元数据。`,

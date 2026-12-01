@@ -2,6 +2,7 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { SupplyAppApi } from '#/api/supply/app';
 
+import { reactive } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { confirm, Page, useVbenModal } from '@vben/common-ui';
@@ -13,6 +14,7 @@ import {
   deleteSupplyApp,
   getSupplyAppPage,
   resetSupplyAppSecret,
+  updateSupplyAppStatus,
 } from '#/api/supply/app';
 import { $t } from '#/locales';
 import { parseResourceId } from '#/utils/resource-id';
@@ -24,6 +26,7 @@ import Form from './modules/form.vue';
 defineOptions({ name: 'SupplyApp' });
 
 const router = useRouter();
+const pendingStatus = reactive(new Set<string>());
 const [FormModal, formModalApi] = useVbenModal({
   connectedComponent: Form,
   destroyOnClose: true,
@@ -83,6 +86,23 @@ async function handleResetSecret(row: SupplyAppApi.App) {
     })
     .open();
   handleRefresh();
+}
+
+async function changeAppStatus(row: SupplyAppApi.App, next: 0 | 1) {
+  const id = parseResourceId(row.id);
+  if (!id) {
+    message.warning('应用编号无效，请刷新列表后重试');
+    return;
+  }
+  if (pendingStatus.has(id)) return;
+  pendingStatus.add(id);
+  try {
+    await updateSupplyAppStatus(id, next);
+    message.success(next === 0 ? '应用已暂停' : '应用已恢复');
+    await gridApi.query();
+  } finally {
+    pendingStatus.delete(id);
+  }
 }
 
 async function handleDelete(row: SupplyAppApi.App) {
@@ -167,6 +187,19 @@ const [Grid, gridApi] = useVbenVxeGrid({
             },
           ]"
           :drop-down-actions="[
+            {
+              label: row.appStatus === 1 ? '暂停应用' : '恢复应用',
+              icon: row.appStatus === 1 ? 'lucide:pause' : 'lucide:play',
+              auth: ['supply:app:update'],
+              ifShow: row.appStatus === 0 || row.appStatus === 1,
+              disabled: pendingStatus.has(String(row.id)),
+              popConfirm: {
+                title: row.appStatus === 1
+                  ? `确认暂停“${row.name}”吗？暂停后，该应用的 API 授权立即停用。`
+                  : `确认恢复“${row.name}”吗？恢复后，仍在有效期内的授权可继续使用。`,
+                confirm: changeAppStatus.bind(null, row, row.appStatus === 1 ? 0 : 1),
+              },
+            },
             {
               label: '重置秘钥',
               type: 'link',

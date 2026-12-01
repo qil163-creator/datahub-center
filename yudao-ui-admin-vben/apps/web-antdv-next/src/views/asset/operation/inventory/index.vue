@@ -3,7 +3,7 @@ import type { MetricCardItem } from '../../../dashboard/shared/data';
 
 import type { AssetOperationApi } from '#/api/asset/operation';
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
@@ -47,7 +47,9 @@ const canRefresh = computed(() =>
 );
 const canExport = computed(() => hasAccessByCodes(['asset:operation:export']));
 
-const loading = ref(false);
+const loading = ref(true);
+const loadFailed = ref(false);
+let loadSequence = 0;
 const refreshing = ref(false);
 const exporting = ref(false);
 const report = ref<AssetOperationApi.Inventory>();
@@ -89,11 +91,19 @@ const idleColumns = [
 ];
 
 async function load() {
+  const sequence = ++loadSequence;
   loading.value = true;
+  loadFailed.value = false;
   try {
-    report.value = await getAssetInventory();
+    const result = await getAssetInventory();
+    if (sequence === loadSequence) report.value = result;
+  } catch {
+    if (sequence === loadSequence) {
+      report.value = undefined;
+      loadFailed.value = true;
+    }
   } finally {
-    loading.value = false;
+    if (sequence === loadSequence) loading.value = false;
   }
 }
 
@@ -127,6 +137,7 @@ async function exportList() {
 }
 
 onMounted(load);
+onBeforeUnmount(() => { loadSequence++; });
 </script>
 
 <template>
@@ -135,7 +146,7 @@ onMounted(load);
     :description="
       hasData
         ? `统计日期 ${report?.statDate}，使用类指标为近 ${report?.windowDays} 天；资产构成：${typeSummary}`
-        : '尚未生成运营指标'
+        : loading || loadFailed ? '' : '尚未生成运营指标'
     "
   >
     <template #extra>
@@ -157,9 +168,15 @@ onMounted(load);
       </Button>
     </template>
 
-    <Card v-if="!loading && !hasData">
+    <Alert v-if="loadFailed" type="error" show-icon message="盘点报告读取失败">
+      <template #action>
+        <Button size="small" @click="load">重新加载</Button>
+      </template>
+    </Alert>
+
+    <Card v-else-if="!loading && !hasData">
       <Empty
-        description="尚未生成运营指标。每日凌晨自动计算，也可点击“刷新指标”立即生成。"
+        :description="canRefresh ? '尚未生成运营指标。每日凌晨自动计算，也可点击“刷新指标”立即生成。' : '尚未生成运营指标。每日凌晨自动计算。'"
       />
     </Card>
 

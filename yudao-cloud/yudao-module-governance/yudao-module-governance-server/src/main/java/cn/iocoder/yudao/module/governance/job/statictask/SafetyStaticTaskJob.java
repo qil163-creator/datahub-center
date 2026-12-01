@@ -1,6 +1,5 @@
 package cn.iocoder.yudao.module.governance.job.statictask;
 
-import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.module.governance.dal.dataobject.statictask.SafetyStaticTaskDO;
 import cn.iocoder.yudao.module.governance.dal.mysql.statictask.SafetyStaticTaskMapper;
 import cn.iocoder.yudao.module.governance.service.statictask.SafetyStaticTaskService;
@@ -8,7 +7,6 @@ import com.xxl.job.core.context.XxlJobHelper;
 import com.xxl.job.core.handler.annotation.XxlJob;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
@@ -38,31 +36,36 @@ public class SafetyStaticTaskJob {
     @XxlJob("governanceSafetyStaticTaskJob")
     public void execute() {
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime windowStart = now.minusMinutes(1);
         List<SafetyStaticTaskDO> tasks = taskMapper.selectTimerOnlineList();
-        int triggered = 0;
+        int succeeded = 0;
+        int failed = 0;
+        int busy = 0;
         for (SafetyStaticTaskDO task : tasks) {
-            if (!isDue(task.getCronExpression(), windowStart, now)) {
-                continue;
-            }
             try {
-                // 全局扫描发现工作项，由领域服务处理互斥和执行状态。
-                taskService.executeTaskBySchedule(task.getId());
-                triggered++;
+                // 每轮最多追赶八个时点，其余进度留给后续扫描。
+                for (int i = 0; i < 8; i++) {
+                    var result = taskService.executeTaskBySchedule(task.getId(), now);
+                    if (result == SafetyStaticTaskService.ScheduleResult.SUCCESS) {
+                        succeeded++;
+                        continue;
+                    }
+                    if (result == SafetyStaticTaskService.ScheduleResult.BUSY) {
+                        busy++;
+                    } else if (result == SafetyStaticTaskService.ScheduleResult.FAILED) {
+                        failed++;
+                    }
+                    break;
+                }
             } catch (Exception ex) {
-                log.warn("[execute][静态脱敏任务({}) 调度触发失败：{}]", task.getId(), ex.getMessage());
+                failed++;
+                log.warn("[execute][静态脱敏任务({}) 调度异常]", task.getId(), ex);
             }
         }
-        XxlJobHelper.handleSuccess(String.format("扫描到 %s 个定时任务，触发 %s 个", tasks.size(), triggered));
-    }
-
-    /** cron 的下一次触发时间落在 (windowStart, now] 区间内则视为到期 */
-    private boolean isDue(String cron, LocalDateTime windowStart, LocalDateTime now) {
-        if (StrUtil.isBlank(cron) || !CronExpression.isValidExpression(cron)) {
-            return false;
+        String summary = String.format("扫描 %d 个任务，执行成功 %d 次，失败 %d 次，忙碌 %d 次", tasks.size(), succeeded, failed, busy);
+        if (failed == 0) {
+            XxlJobHelper.handleSuccess(summary);
+        } else {
+            XxlJobHelper.handleFail(summary);
         }
-        LocalDateTime next = CronExpression.parse(cron).next(windowStart);
-        return next != null && !next.isAfter(now);
     }
-
 }

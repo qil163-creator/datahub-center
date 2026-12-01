@@ -19,6 +19,11 @@ import java.util.List;
 @Mapper
 public interface StandardTermMapper extends BaseMapperX<StandardTermDO> {
 
+    default List<StandardTermDO> selectForDeletion(List<Long> ids) {
+        return selectList(new LambdaQueryWrapperX<StandardTermDO>()
+                .in(StandardTermDO::getId, ids).orderByAsc(StandardTermDO::getId).last("FOR UPDATE"));
+    }
+
     /**
      * 查询标准术语分页。
      */

@@ -51,6 +51,7 @@ interface TestTab {
   requestTab: string;
   loading: boolean;
   sending: boolean;
+  detailError: string;
   error: string;
   response?: SupplyApiTestApi.Response;
   collapsed: boolean;
@@ -114,6 +115,7 @@ function addTab(draft = createDraft()) {
     requestTab: 'params',
     loading: false,
     sending: false,
+    detailError: '',
     error: '',
     collapsed: false,
     responseRatio: 0.35,
@@ -182,20 +184,23 @@ async function selectApi(rawId: string) {
   const existing = tabs.value.find((tab) => String(tab.draft.apiId) === apiId);
   if (existing) {
     selectedId.value = existing.draft.id;
-    return;
+    if (!existing.detailError) return;
   }
   const item = catalog.value?.apis.find((api) => String(api.id) === apiId);
-  const tab = addTab(
-    createDraft({
-      mode: 'REGISTERED',
-      apiId,
-      title: item?.name ?? 'API 测试',
-      method: item?.method ?? 'GET',
-    }),
-  );
+  const tab =
+    existing ??
+    addTab(
+      createDraft({
+        mode: 'REGISTERED',
+        apiId,
+        title: item?.name ?? 'API 测试',
+        method: item?.method ?? 'GET',
+      }),
+    );
   const id = tab.draft.id;
   const controller = new AbortController();
   details.set(id, controller);
+  tab.detailError = '';
   tab.loading = true;
   const generation = epoch;
   try {
@@ -206,8 +211,14 @@ async function selectApi(rawId: string) {
       !tabs.value.includes(tab)
     )
       return;
-    if (parseResourceId(detail.id) !== apiId)
-      throw new Error('API 定义身份不一致');
+    if (parseResourceId(detail.id) !== apiId) {
+      tab.detailError = '返回的接口定义与所选 API 不匹配';
+      return;
+    }
+    if (!detail.publicUrl?.trim()) {
+      tab.detailError = '接口定义缺少访问地址';
+      return;
+    }
     tab.draft.title = detail.name;
     tab.draft.method = detail.method;
     tab.draft.url = detail.publicUrl;
@@ -235,7 +246,8 @@ async function selectApi(rawId: string) {
     if (detail.authType === 'APPKEY')
       tab.draft.auth = { ...tab.draft.auth, type: 'apikey', key: 'X-AppKey' };
   } catch {
-    // 定义未就绪时仍由发送前校验阻止执行。
+    if (!controller.signal.aborted && generation === epoch)
+      tab.detailError = '加载接口定义失败';
   } finally {
     if (details.get(id) === controller && generation === epoch) {
       details.delete(id);
@@ -253,10 +265,8 @@ function cancel(tab: TestTab) {
 async function send() {
   const tab = current.value;
   if (!tab || tab.sending || tab.loading || !active || !canInvoke.value) return;
-  if (tab.draft.mode === 'REGISTERED' && !tab.draft.url) {
-    message.warning('请等待 API 定义加载完成');
+  if (tab.draft.mode === 'REGISTERED' && (tab.detailError || !tab.draft.url))
     return;
-  }
   let payload: SupplyApiTestApi.SendRequest;
   try {
     payload = buildSendRequest(tab.draft);
@@ -481,7 +491,11 @@ onBeforeUnmount(() => {
 </Button><Button
                 v-else
                 type="primary"
-                :disabled="current.loading"
+                :disabled="
+                  current.loading ||
+                  (current.draft.mode === 'REGISTERED' && !current.draft.url) ||
+                  !!current.detailError
+                "
                 @click="send"
               >
                 <template #icon><IconifyIcon icon="lucide:send" /></template>
@@ -504,6 +518,12 @@ onBeforeUnmount(() => {
             >
               <div v-if="current.loading" class="api-workbench__loading">
                 正在加载 API 定义…
+              </div>
+              <div v-else-if="current.detailError" class="api-workbench__loading">
+                <span role="alert">{{ current.detailError }}</span>
+                <Button type="link" @click="selectApi(String(current.draft.apiId))">
+                  重试加载接口定义
+                </Button>
               </div>
               <KeyValueEditor
                 v-else-if="current.requestTab === 'params'"
@@ -646,6 +666,7 @@ onBeforeUnmount(() => {
             <ResponsePanel
               v-show="!current.collapsed"
               :key="current.draft.id"
+              :registered-api="current.draft.mode === 'REGISTERED'"
               :response="current.response"
               :sending="current.sending"
               :error="current.error"

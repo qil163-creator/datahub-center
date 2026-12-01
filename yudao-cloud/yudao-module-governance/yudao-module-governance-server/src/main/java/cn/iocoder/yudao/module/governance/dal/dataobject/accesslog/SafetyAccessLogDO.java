@@ -35,7 +35,7 @@ public class SafetyAccessLogDO extends BaseDO {
     /** 已脱敏 */
     public static final Integer MASKED_YES = 1;
 
-    /** 明文（白名单豁免） */
+    /** 明文 */
     public static final Integer MASKED_NO = 0;
 
     /**
@@ -43,6 +43,9 @@ public class SafetyAccessLogDO extends BaseDO {
      */
     @TableId
     private Long id;
+
+    /** 同一次业务访问的关联号。 */
+    private String accessRequestId;
 
     /**
      * 访问用户编号（管理端用户，网关应用调用时为空）
@@ -90,7 +93,7 @@ public class SafetyAccessLogDO extends BaseDO {
     private Integer columnCount;
 
     /**
-     * 是否已脱敏：1-已脱敏 0-明文（白名单豁免）
+     * 是否已脱敏：1-已脱敏 0-明文
      */
     private Integer maskedFlag;
 

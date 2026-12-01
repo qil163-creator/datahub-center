@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.module.supply.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
@@ -53,7 +54,7 @@ class DataApiQueryExecutionTest {
     }
 
     @Test void anonymousGatewayUsesServiceQueryWithoutRequestingConnectionCredentials() {
-        var executor = new DataApiExecutor();
+        var executor = UnconfiguredPolicy.on(new DataApiExecutor());
         var rpc = mock(PublishedQueryApi.class);
         var credentials = mock(SupplyDatabaseResolver.class);
         ReflectionTestUtils.setField(executor, "publishedQueryApi", rpc);
@@ -74,7 +75,7 @@ class DataApiQueryExecutionTest {
     }
 
     @Test void publishedTablePassesOnlyApprovedProjectionAndReservedQuota() {
-        var executor = new DataApiExecutor();
+        var executor = UnconfiguredPolicy.on(new DataApiExecutor());
         var rpc = mock(PublishedQueryApi.class);
         var credentials = mock(SupplyDatabaseResolver.class);
         ReflectionTestUtils.setField(executor, "publishedQueryApi", rpc);
@@ -96,7 +97,7 @@ class DataApiQueryExecutionTest {
     }
 
     @Test void queryKeepsSqlBindingsAndRowsWhileApplyingApplicationQuota() throws Exception {
-        var executor = new DataApiExecutor();
+        var executor = UnconfiguredPolicy.on(new DataApiExecutor());
         ReflectionTestUtils.setField(executor, "dataApiProperties", new SupplyDataApiProperties());
         var resolver = mock(SupplyDatabaseResolver.class);
         var runtime = mock(DbSwitchRuntime.class);
@@ -128,7 +129,7 @@ class DataApiQueryExecutionTest {
         connection.setPassword("");
         var resolver = mock(SupplyDatabaseResolver.class);
         when(resolver.resolve(10L)).thenReturn(connection);
-        var executor = new DataApiExecutor();
+        var executor = UnconfiguredPolicy.on(new DataApiExecutor());
         ReflectionTestUtils.setField(executor, "databaseResolver", resolver);
         ReflectionTestUtils.setField(executor, "dbSwitchRuntime", runtime);
         ReflectionTestUtils.setField(executor, "dataApiProperties", new SupplyDataApiProperties());

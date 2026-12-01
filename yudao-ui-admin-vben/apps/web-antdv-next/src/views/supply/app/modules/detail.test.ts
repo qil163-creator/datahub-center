@@ -447,6 +447,7 @@ beforeEach(() => {
   });
   vi.mocked(getSupplyApp).mockImplementation(async (id) => ({
     id,
+    appStatus: 1,
     name: `app-${id}`,
   }));
   vi.mocked(getAppApiList).mockResolvedValue([row()]);
@@ -467,6 +468,18 @@ afterEach(() => {
 });
 
 describe('supply detail regression reproducers', () => {
+  it.each([0, 2])('应用状态 %i 时禁止新增、编辑及重新启用授权', async (appStatus) => {
+    vi.mocked(getSupplyApp).mockResolvedValueOnce({ id: '1', appStatus });
+    vi.mocked(getAppApiList).mockResolvedValueOnce([
+      editableGrant({ aggregateDisabled: true, authStatus: 0 }),
+    ]);
+    await open();
+    await click('新增');
+    await click('重新启用');
+    expect(getDataApiSimpleList).not.toHaveBeenCalled();
+    expect(setGrantControl).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain('修改');
+  });
   it('does not submit a control confirmed after an identity change', async () => {
     const pending = deferred<undefined>();
     vi.mocked(confirm).mockReturnValueOnce(pending.promise);

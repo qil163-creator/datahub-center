@@ -20,6 +20,8 @@ import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiReleaseMapper;
 import cn.iocoder.yudao.module.supply.framework.config.SupplyDataApiProperties;
 import jakarta.annotation.Resource;
+import org.postgresql.util.PSQLException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
@@ -107,19 +109,24 @@ public class DataApiServiceImpl implements DataApiService {
     @Transactional(rollbackFor = Exception.class)
     public void updateDataApi(DataApiSaveReqVO updateReqVO) {
         DataApiDO old = validateDataApiExistsForUpdate(updateReqVO.getId());
+        assertRowVersion(old, Objects.requireNonNullElse(updateReqVO.getRowVersion(), 0));
+        assertDraftRevision(old, updateReqVO.getDraftRevision());
+        int nextRevision = Objects.requireNonNullElse(old.getDraftRevision(), 0) + 1;
         if (Integer.valueOf(DataApiDO.STATUS_ONLINE).equals(old.getStatus())
                 || old.getActiveReleaseId() != null || StrUtil.isNotBlank(old.getDraftJson())) {
             DataApiDO draft = convertToDO(updateReqVO);
             DataApiDO update = new DataApiDO();
             update.setId(old.getId());
             update.setDraftJson(JsonUtils.toJsonString(DataApiContract.snapshot(draft)));
-            update.setDraftRevision((old.getDraftRevision() == null ? 0 : old.getDraftRevision()) + 1);
+            update.setDraftRevision(nextRevision);
             dataApiMapper.updateById(update);
             return;
         }
         validatePathUnique(updateReqVO.getId(), updateReqVO.getPath(), updateReqVO.getVersion());
         DataApiDO update = convertToDO(updateReqVO);
         update.setStatus(null);
+        update.setRowVersion(null);
+        update.setDraftRevision(nextRevision);
         if (update.getProviderDeptId() == null) {
             update.setProviderDeptId(SecurityFrameworkUtils.getLoginUserDeptId());
         }
@@ -132,14 +139,16 @@ public class DataApiServiceImpl implements DataApiService {
      * @param id 记录编号
      * @param status 目标状态
      * @param expectedRowVersion 预期行版本
+     * @param expectedDraftRevision 操作时看到的草稿修订号
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void updateDataApiStatus(Long id, Integer status, Integer expectedRowVersion) {
+    public void updateDataApiStatus(Long id, Integer status, Integer expectedRowVersion, Integer expectedDraftRevision) {
         var prepared = Integer.valueOf(DataApiDO.STATUS_ONLINE).equals(status) ? prepareEtl(id, null) : null;
         DataApiDO dataApi = validateDataApiExistsForUpdate(id);
         assertRowVersion(dataApi, expectedRowVersion);
         if (Integer.valueOf(DataApiDO.STATUS_ONLINE).equals(status)) {
+            assertDraftRevision(dataApi, expectedDraftRevision);
             publishLocked(dataApi, prepared);
             return;
         }
@@ -256,7 +265,7 @@ public class DataApiServiceImpl implements DataApiService {
         vo.setPath(dataApi.getPath());
         vo.setProviderDeptId(dataApi.getProviderDeptId());
         vo.setActiveReleaseId(dataApi.getActiveReleaseId());
-        vo.setDraftRevision(dataApi.getDraftRevision());
+        vo.setDraftRevision(Objects.requireNonNullElse(dataApi.getDraftRevision(), 0));
         vo.setUnpublishedDraft(StrUtil.isNotBlank(dataApi.getDraftJson()));
         return vo;
     }
@@ -361,7 +370,7 @@ public class DataApiServiceImpl implements DataApiService {
         vo.setActiveReleaseId(dataApi.getActiveReleaseId());
         vo.setRowVersion(dataApi.getRowVersion() == null ? 0 : dataApi.getRowVersion());
         vo.setContractHash(dataApi.getContractHash());
-        vo.setDraftRevision(dataApi.getDraftRevision());
+        vo.setDraftRevision(Objects.requireNonNullElse(dataApi.getDraftRevision(), 0));
         return vo;
     }
 
@@ -628,14 +637,16 @@ public class DataApiServiceImpl implements DataApiService {
      *
      * @param id 记录编号
      * @param expectedRowVersion 预期行版本
+     * @param expectedDraftRevision 操作时看到的草稿修订号
      * @return 生成或保存的记录编号
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public Long publishDataApi(Long id, Integer expectedRowVersion) {
+    public Long publishDataApi(Long id, Integer expectedRowVersion, Integer expectedDraftRevision) {
         var prepared = prepareEtl(id, null);
         DataApiDO locked = validateDataApiExistsForUpdate(id);
         assertRowVersion(locked, expectedRowVersion);
+        assertDraftRevision(locked, expectedDraftRevision);
         return publishLocked(locked, prepared);
     }
 
@@ -645,13 +656,15 @@ public class DataApiServiceImpl implements DataApiService {
      * @param id 记录编号
      * @param releaseId 发布编号
      * @param expectedRowVersion 预期行版本
+     * @param expectedDraftRevision 操作时看到的草稿修订号
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void rollbackDataApi(Long id, Long releaseId, Integer expectedRowVersion) {
+    public void rollbackDataApi(Long id, Long releaseId, Integer expectedRowVersion, Integer expectedDraftRevision) {
         var prepared = prepareEtl(id, releaseId);
         DataApiDO locked = validateDataApiExistsForUpdate(id);
         assertRowVersion(locked, expectedRowVersion);
+        assertDraftRevision(locked, expectedDraftRevision);
         DataApiReleaseDO release = dataApiReleaseMapper.selectById(releaseId);
         if (release == null || !id.equals(release.getApiId())) {
             throw exception(DATA_API_RELEASE_NOT_EXISTS);
@@ -767,8 +780,25 @@ public class DataApiServiceImpl implements DataApiService {
         if (locked.getOwnerUserId() == null) {
             update.setOwnerUserId(SecurityFrameworkUtils.getLoginUserId());
         }
-        dataApiMapper.updateById(update);
+        try {
+            dataApiMapper.updateById(update);
+        } catch (DuplicateKeyException conflict) {
+            if (conflict.getMostSpecificCause() instanceof PSQLException postgres
+                    && postgres.getServerErrorMessage() != null
+                    && "uk_dh_supply_api_path_version".equals(postgres.getServerErrorMessage().getConstraint())) {
+                throw exception(DATA_API_PATH_DUPLICATE);
+            }
+            throw conflict;
+        }
         dataApiMapper.clearDraftJson(locked.getId());
+    }
+
+    /** 旧客户端缺少草稿修订号时只接受尚未被编辑的初始版本。 */
+    private void assertDraftRevision(DataApiDO locked, Integer expectedDraftRevision) {
+        if (!Objects.requireNonNullElse(locked.getDraftRevision(), 0)
+                .equals(Objects.requireNonNullElse(expectedDraftRevision, 0))) {
+            throw exception(DATA_API_PUBLISH_CONFLICT);
+        }
     }
 
     /**

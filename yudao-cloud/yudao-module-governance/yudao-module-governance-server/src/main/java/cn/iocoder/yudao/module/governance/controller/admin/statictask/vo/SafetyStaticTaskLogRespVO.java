@@ -20,6 +20,9 @@ public class SafetyStaticTaskLogRespVO {
     @Schema(description = "任务编号", requiredMode = Schema.RequiredMode.REQUIRED, example = "1024")
     private Long taskId;
 
+    @Schema(description = "调度计划时点")
+    private LocalDateTime scheduledFor;
+
     @Schema(description = "触发方式：1-自动调度 2-手动执行", example = "2")
     private Integer runType;
 

@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.etl;
 
+import cn.iocoder.yudao.module.dataforge.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.etl.core.connection.EtlConnectionInfo;
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class EtlNodeAccessServiceTest {
-    private final EtlNodeAccessService service = new EtlNodeAccessService();
+    private final EtlNodeAccessService service = UnconfiguredPolicy.on(new EtlNodeAccessService());
     private final DatabaseQuerySupport queries = mock(DatabaseQuerySupport.class);
     private final ExecutionAccessService access = mock(ExecutionAccessService.class);
     private final DatabaseApi database = mock(DatabaseApi.class);

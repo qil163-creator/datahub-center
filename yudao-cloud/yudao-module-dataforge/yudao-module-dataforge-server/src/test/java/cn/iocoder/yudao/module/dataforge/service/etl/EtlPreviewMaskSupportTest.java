@@ -89,6 +89,7 @@ public class EtlPreviewMaskSupportTest {
         ArgumentCaptor<SafetyDynamicMaskReqDTO> captor = ArgumentCaptor.forClass(SafetyDynamicMaskReqDTO.class);
         verify(api, times(2)).maskRows(captor.capture());
         SafetyDynamicMaskReqDTO target = captor.getAllValues().getFirst();
+        assertThat(target.getAccessRequestId()).isNotNull().isEqualTo(captor.getAllValues().getLast().getAccessRequestId());
         assertThat(target.getScene()).isEqualTo("ETL_PREVIEW");
         assertThat(target.getUserId()).isEqualTo(1L);
         Map<String, SafetyDynamicMaskReqDTO.Column> byName = new LinkedHashMap<>();
@@ -117,6 +118,25 @@ public class EtlPreviewMaskSupportTest {
         verify(api, times(2)).maskRows(captor.capture());
         assertThat(captor.getAllValues().getFirst().getColumns())
                 .allSatisfy(column -> assertThat(column.getTraceable()).isFalse());
+    }
+
+    @Test
+    void exceededSourceAndCandidateLimitsUseUnknownOrigin() {
+        var sources = java.util.stream.IntStream.rangeClosed(0, SafetyDynamicMaskReqDTO.MAX_SOURCES)
+                .mapToObj(i -> new PhysicalColumn(7L, "ods", "users", "f" + i, false)).toList();
+        var tables = java.util.stream.IntStream.rangeClosed(0, SafetyDynamicMaskReqDTO.MAX_CANDIDATES)
+                .mapToObj(i -> LineageNodeRefDTO.table(7L, "ods", "t" + i)).toList();
+        when(extractor.traceFields(anyList(), anyList())).thenReturn(new FieldTrace(
+                Map.of("out", Map.of("phone", new TracedField(sources, true))), tables));
+        when(api.maskRows(any())).thenAnswer(invocation -> mask(invocation.getArgument(0)));
+        support.mask(result(), List.of(), List.of(), "out", 1L);
+        var captured = ArgumentCaptor.forClass(SafetyDynamicMaskReqDTO.class);
+        verify(api, times(2)).maskRows(captured.capture());
+        assertThat(captured.getAllValues().getFirst().getColumns()).allSatisfy(column -> {
+            assertThat(column.getTraceable()).isFalse();
+            assertThat(column.getCandidateTables()).isEmpty();
+            assertThat(column.getSources()).isEmpty();
+        });
     }
 
     @Test

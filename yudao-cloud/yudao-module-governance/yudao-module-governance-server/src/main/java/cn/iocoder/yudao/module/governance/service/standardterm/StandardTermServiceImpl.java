@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.governance.service.standardterm;
 
 import cn.hutool.core.collection.CollUtil;
+import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.module.governance.controller.admin.standardterm.vo.StandardTermPageReqVO;
@@ -71,13 +72,17 @@ public class StandardTermServiceImpl implements StandardTermService {
         validateNameUnique(updateReqVO.getId(), updateReqVO.getName());
         validateRelations(updateReqVO);
         StandardTermDO update = BeanUtils.toBean(updateReqVO, StandardTermDO.class);
+        int changed;
         if (updateReqVO.isTermCategorySpecified()) {
             update.setTermCategoryId(null);
-            standardTermMapper.update(update, new LambdaUpdateWrapper<StandardTermDO>()
+            changed = standardTermMapper.update(update, new LambdaUpdateWrapper<StandardTermDO>()
                     .eq(StandardTermDO::getId, updateReqVO.getId())
                     .set(StandardTermDO::getTermCategoryId, updateReqVO.getTermCategoryId()));
         } else {
-            standardTermMapper.updateById(update);
+            changed = standardTermMapper.updateById(update);
+        }
+        if (changed == 0) {
+            throw exception(STANDARD_TERM_NOT_EXISTS);
         }
     }
 
@@ -85,20 +90,33 @@ public class StandardTermServiceImpl implements StandardTermService {
      * 删除业务术语
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void deleteStandardTerm(Long id) {
-        validateStandardTermExists(id);
-        standardTermMapper.deleteById(id);
+        if (deleteDisabledTerms(List.of(id)) == 0) {
+            throw exception(STANDARD_TERM_NOT_EXISTS);
+        }
     }
 
     /**
      * 批量删除业务术语
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void deleteStandardTermListByIds(List<Long> ids) {
         if (CollUtil.isEmpty(ids)) {
             return;
         }
-        standardTermMapper.deleteByIds(ids);
+        deleteDisabledTerms(ids);
+    }
+
+    private int deleteDisabledTerms(List<Long> ids) {
+        List<StandardTermDO> terms = standardTermMapper.selectForDeletion(ids);
+        for (StandardTermDO term : terms) {
+            if (!Objects.equals(term.getStatus(), CommonStatusEnum.DISABLE.getStatus().shortValue())) {
+                throw exception(STANDARD_TERM_ENABLED_CANNOT_DELETE, term.getName());
+            }
+        }
+        return terms.isEmpty() ? 0 : standardTermMapper.deleteByIds(terms.stream().map(StandardTermDO::getId).toList());
     }
 
     /**

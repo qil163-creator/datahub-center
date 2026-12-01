@@ -142,6 +142,7 @@ public interface ErrorCodeConstants {
     // ========== 数据标准--业务术语 1_900_000_400 ==========
     ErrorCode STANDARD_TERM_NOT_EXISTS = new ErrorCode(1_900_000_400, "业务术语不存在");
     ErrorCode STANDARD_TERM_NAME_DUPLICATE = new ErrorCode(1_900_000_401, "已存在同名业务术语");
+    ErrorCode STANDARD_TERM_ENABLED_CANNOT_DELETE = new ErrorCode(1_900_000_402, "请先停用业务术语【{}】再删除");
 
     // ========== 数据分类 类目管理 1_900_006_000 ==========
     ErrorCode CATEGORY_DATA_NOT_EXISTS = new ErrorCode(1_900_006_001, "数据分类 类目管理不存在");

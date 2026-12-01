@@ -226,6 +226,17 @@ class AssetOperationPostgreSqlTest {
     }
 
     @Test
+    void historicalInventoryCountsOnlyBrowsingAndUsageInItsWindow() throws Exception {
+        when(supply.listApiCallStatistics(any())).thenReturn(CommonResult.success(List.of()));
+        service.refresh(TODAY);
+        sql("INSERT INTO dh_asset_usage_log(asset_id,action,user_id,create_time) VALUES"
+                + " (1,1,21,'2026-10-11 00:00'),(1,3,21,'2026-11-09 23:59:59'),"
+                + " (1,3,22,'2026-10-10 23:59:59'),(1,1,23,'2026-11-10 00:00'),"
+                + " (1,2,24,'2026-11-08 10:00')");
+        assertEquals(4, service.getInventory(TODAY).getActiveUserCount());
+    }
+
+    @Test
     void trendFillsEveryDayAndKeepsSnapshotScores() {
         when(supply.listApiCallStatistics(any())).thenReturn(CommonResult.success(List.of()));
         service.refresh(TODAY);

@@ -41,7 +41,7 @@ function keyRef(
 
 describe('access alert and key ref page data', () => {
   it('labels known codes and echoes unknown ones', () => {
-    expect(ruleLabel('PLAINTEXT')).toBe('豁免明文访问过多');
+    expect(ruleLabel('PLAINTEXT')).toBe('明文访问过多');
     expect(ruleUnit('TABLE_SPREAD')).toBe('张表');
     expect(ruleLabel('NEW_RULE')).toBe('NEW_RULE');
     expect(statusView('OPEN').label).toBe('待处理');

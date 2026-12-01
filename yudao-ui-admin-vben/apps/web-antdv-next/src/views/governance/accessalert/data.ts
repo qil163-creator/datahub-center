@@ -10,7 +10,7 @@ export const ACCESS_ALERT_HANDLE = 'governance:access-alert:handle';
 /** 异常访问规则与状态文案（与后端 SafetyAccessAlertDO 一致）。 */
 export const ALERT_RULE_OPTIONS = [
   { label: '敏感访问过多', value: 'VOLUME', unit: '次' },
-  { label: '豁免明文访问过多', value: 'PLAINTEXT', unit: '次' },
+  { label: '明文访问过多', value: 'PLAINTEXT', unit: '次' },
   { label: '非工作时段访问', value: 'OFF_HOURS', unit: '次' },
   { label: '访问表过多', value: 'TABLE_SPREAD', unit: '张表' },
 ] as const;

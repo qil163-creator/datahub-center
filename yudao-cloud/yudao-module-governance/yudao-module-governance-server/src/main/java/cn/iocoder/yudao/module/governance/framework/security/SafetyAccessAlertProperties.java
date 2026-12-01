@@ -16,7 +16,7 @@ public class SafetyAccessAlertProperties {
     private int windowMinutes = 60;
     /** 窗口内敏感数据访问次数上限。 */
     private int volumeThreshold = 200;
-    /** 窗口内因白名单豁免看到原值的次数上限。 */
+    /** 窗口内看到敏感原值的次数上限。 */
     private int plaintextThreshold = 50;
     /** 窗口内在非工作时段访问敏感数据的次数上限。 */
     private int offHoursThreshold = 10;

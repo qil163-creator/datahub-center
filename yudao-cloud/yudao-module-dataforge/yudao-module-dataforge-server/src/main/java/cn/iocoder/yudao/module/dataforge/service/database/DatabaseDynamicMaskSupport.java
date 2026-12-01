@@ -25,7 +25,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
+import static cn.iocoder.yudao.module.governance.api.security.dto.SafetyDynamicMaskReqDTO.MAX_SOURCES;
+import static cn.iocoder.yudao.module.governance.api.security.dto.SafetyDynamicMaskReqDTO.MAX_CANDIDATES;
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 
 /**
@@ -42,8 +45,6 @@ public class DatabaseDynamicMaskSupport {
     public static final String SCENE_DATA_QUERY = "DATA_QUERY";
     /** 仅供 governance 敏感识别采样的内部场景，不做脱敏。 */
     public static final String SCENE_SENSITIVE_SCAN = "SENSITIVE_SCAN";
-    private static final int MAX_SOURCES = 50;
-    private static final int MAX_CANDIDATES = 20;
 
     @Resource
     private SafetySecurityApi safetySecurityApi;
@@ -114,14 +115,19 @@ public class DatabaseDynamicMaskSupport {
                 List<SafetyDynamicMaskReqDTO.Source> sources = new ArrayList<>();
                 // 经过计数、哈希等不暴露原值的变换后，该来源不再需要脱敏。
                 for (LineageColumnSource source : traced.sources()) {
-                    if (!source.masking() && sources.size() < MAX_SOURCES) {
+                    if (!source.masking()) {
                         sources.add(source(databaseId, source.table(), source.column()));
+                        if (sources.size() > MAX_SOURCES) {
+                            break;
+                        }
                     }
                 }
                 // 归属不唯一或仍是未展开的 *，都不能当作确定来源。
                 boolean uncertain = traced.sources().stream()
                         .anyMatch(source -> source.ambiguous() || "*".equals(source.column()));
-                if (uncertain) {
+                if (sources.size() > MAX_SOURCES) {
+                    item.setTraceable(false);
+                } else if (uncertain) {
                     untraceable(item, databaseId, candidates);
                 } else {
                     item.setSources(sources);
@@ -146,7 +152,7 @@ public class DatabaseDynamicMaskSupport {
      */
     private DatabasePreviewRespDTO apply(String scene, String resourceName, List<SafetyDynamicMaskReqDTO.Column> columns,
                                          DatabasePreviewRespDTO resp, ErrorCode failure) {
-        Outcome outcome = maskColumns(scene, SecurityFrameworkUtils.getLoginUserId(), resourceName, columns,
+        Outcome outcome = maskColumns(UUID.randomUUID(), scene, SecurityFrameworkUtils.getLoginUserId(), resourceName, columns,
                 resp.getRows(), failure);
         resp.setRows(outcome.rows());
         resp.setMaskedColumns(outcome.maskedColumns());
@@ -166,13 +172,14 @@ public class DatabaseDynamicMaskSupport {
      * @param userId  查看结果的用户；为空时不享受任何豁免
      * @param columns 每个结果列的物理来源（见 SafetyDynamicMaskReqDTO.Column）
      */
-    public Outcome maskColumns(String scene, Long userId, String resourceName,
+    public Outcome maskColumns(UUID accessRequestId, String scene, Long userId, String resourceName,
                                List<SafetyDynamicMaskReqDTO.Column> columns, List<Map<String, Object>> rows,
                                ErrorCode failure) {
         if (rows == null || rows.isEmpty() || columns.isEmpty()) {
             return new Outcome(rows == null ? new ArrayList<>() : rows, new ArrayList<>());
         }
         SafetyDynamicMaskReqDTO req = new SafetyDynamicMaskReqDTO();
+        req.setAccessRequestId(accessRequestId);
         req.setUserId(userId);
         req.setScene(scene);
         req.setResourceName(StrUtil.maxLength(resourceName, 250));
@@ -204,8 +211,9 @@ public class DatabaseDynamicMaskSupport {
     private static void untraceable(SafetyDynamicMaskReqDTO.Column item, Long databaseId, Set<LineageTable> candidates) {
         item.setTraceable(false);
         item.setSources(List.of());
-        item.setCandidateTables(candidates.stream().limit(MAX_CANDIDATES)
-                .map(table -> source(databaseId, table, null)).toList());
+        if (candidates.size() <= MAX_CANDIDATES) {
+            item.setCandidateTables(candidates.stream().map(table -> source(databaseId, table, null)).toList());
+        }
     }
 
     /**

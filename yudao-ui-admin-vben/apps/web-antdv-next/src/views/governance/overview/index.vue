@@ -320,7 +320,7 @@ const safetyLevelExtra = computed(() => {
 const accessTrendExtra = computed(() => {
   const dashboard = safety.value;
   return dashboard
-    ? `访问 ${formatCount(dashboard.accessCount30d)} 次 · 明文豁免 ${formatCount(dashboard.exemptCount30d)} 次`
+    ? `访问 ${formatCount(dashboard.accessCount30d)} 次 · 明文访问 ${formatCount(dashboard.exemptCount30d)} 次`
     : '';
 });
 

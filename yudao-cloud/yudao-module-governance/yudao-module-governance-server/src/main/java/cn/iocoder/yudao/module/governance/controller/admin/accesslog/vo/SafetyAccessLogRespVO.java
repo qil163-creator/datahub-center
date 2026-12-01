@@ -12,6 +12,9 @@ public class SafetyAccessLogRespVO {
     @Schema(description = "日志编号", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")
     private Long id;
 
+    @Schema(description = "业务访问关联号")
+    private String accessRequestId;
+
     @Schema(description = "访问用户编号")
     private Long userId;
 
@@ -39,7 +42,7 @@ public class SafetyAccessLogRespVO {
     @Schema(description = "敏感字段数")
     private Integer columnCount;
 
-    @Schema(description = "是否已脱敏：1-已脱敏 0-明文豁免", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Schema(description = "是否已脱敏：1-已脱敏 0-明文", requiredMode = Schema.RequiredMode.REQUIRED)
     private Integer maskedFlag;
 
     @Schema(description = "命中的白名单编号")

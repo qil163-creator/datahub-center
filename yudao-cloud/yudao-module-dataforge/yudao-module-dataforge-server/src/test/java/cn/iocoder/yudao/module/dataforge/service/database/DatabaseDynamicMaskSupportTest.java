@@ -196,6 +196,20 @@ public class DatabaseDynamicMaskSupportTest {
                 .containsExactly("citizen");
     }
 
+    @Test
+    void tooManyPhysicalSourcesAreTreatedAsUnknownOrigin() {
+        passRows();
+        String expression = java.util.stream.IntStream.rangeClosed(0, SafetyDynamicMaskReqDTO.MAX_SOURCES)
+                .mapToObj(i -> "f" + i).collect(java.util.stream.Collectors.joining(", "));
+        support.maskQuery(7L, ProductTypeEnum.POSTGRESQL, "public", "SELECT COALESCE(" + expression
+                + ") AS combined FROM sample", null, null, null, preview(List.of("combined"), List.of("QA")),
+                DATABASE_QUERY_FAILED);
+        var output = captured().getColumns().getFirst();
+        assertThat(output.getTraceable()).isFalse();
+        assertThat(output.getSources()).isEmpty();
+        assertThat(output.getCandidateTables()).isEmpty();
+    }
+
     // ==================== 辅助 ====================
 
     /**

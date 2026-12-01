@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.exceptions.ExceptionUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.util.json.LogSanitizer;
+import cn.iocoder.yudao.framework.common.util.concurrent.ThreadPoolUtils;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseColumnRespDTO;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabasePreviewReqDTO;
@@ -13,17 +14,19 @@ import cn.iocoder.yudao.module.governance.dal.dataobject.identify.SafetyFieldTag
 import cn.iocoder.yudao.module.governance.dal.dataobject.identify.SafetyIdentifyRuleDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.identify.SafetyScanRunDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaColumnDO;
-import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaTableDO;
 import cn.iocoder.yudao.module.governance.dal.mysql.category.SafetyCategoryMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.identify.SafetyFieldTagMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.identify.SafetyScanRunMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaColumnMapper;
-import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaTableMapper;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.security.concurrent.DelegatingSecurityContextRunnable;
+import org.springframework.security.core.context.SecurityContextHolder;
+import java.util.concurrent.ScheduledExecutorService;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -68,7 +71,7 @@ public class SafetyScanExecutor {
     private SafetyCategoryMapper categoryMapper;
 
     @Resource
-    private MetaTableMapper metaTableMapper;
+    private SafetyTagMetadata tagMetadata;
 
     @Resource
     private MetaColumnMapper metaColumnMapper;
@@ -80,6 +83,7 @@ public class SafetyScanExecutor {
     private cn.iocoder.yudao.module.governance.service.accesslog.SafetyAccessLogService accessLogService;
 
     private ExecutorService executor;
+    private ScheduledExecutorService heartbeat;
 
     /**
      * 运行中的扫描注册表，key 为数据源 id（单实例部署内有效）
@@ -91,6 +95,14 @@ public class SafetyScanExecutor {
      */
     @PostConstruct
     public void init() {
+        heartbeat = ThreadPoolUtils.newDaemonScheduler(1, "safety-scan-heartbeat");
+        heartbeat.scheduleWithFixedDelay(() -> {
+            try {
+                runMapper.expireInterrupted();
+            } catch (RuntimeException failure) {
+                log.warn("恢复中断的敏感扫描失败", failure);
+            }
+        }, 30, 60, TimeUnit.SECONDS);
         executor = new ThreadPoolExecutor(0, MAX_CONCURRENT_SCANS, 60L, TimeUnit.SECONDS,
                 new SynchronousQueue<>(), Thread.ofPlatform().daemon().name("safety-scan-", 1).factory(),
                 new ThreadPoolExecutor.AbortPolicy());
@@ -102,6 +114,7 @@ public class SafetyScanExecutor {
     @PreDestroy
     public void destroy() {
         executor.shutdownNow();
+        heartbeat.shutdownNow();
     }
 
     /**
@@ -128,18 +141,34 @@ public class SafetyScanExecutor {
                 .startTime(LocalDateTime.now())
                 .build();
         try {
-            runMapper.insert(run);
+            runMapper.expireInterrupted();
+            try {
+                runMapper.insert(run);
+            } catch (DuplicateKeyException busy) {
+                runningDatabases.remove(databaseId);
+                return null;
+            }
 
             try {
-                executor.execute(() -> {
+                var context = SecurityContextHolder.createEmptyContext();
+                context.setAuthentication(SecurityContextHolder.getContext().getAuthentication());
+                executor.execute(new DelegatingSecurityContextRunnable(() -> {
+                    var renewal = heartbeat.scheduleWithFixedDelay(() -> {
+                        try {
+                            runMapper.heartbeat(run.getId());
+                        } catch (RuntimeException failure) {
+                            log.warn("敏感扫描 {} 续租失败", run.getId(), failure);
+                        }
+                    }, 30, 30, TimeUnit.SECONDS);
                     try {
                         execute(run.getId(), databaseId, tableNames, rules);
                     } finally {
+                        renewal.cancel(false);
                         runningDatabases.remove(databaseId);
                     }
-                });
+                }, context));
             } catch (RejectedExecutionException busy) {
-                runMapper.updateById(SafetyScanRunDO.builder().id(run.getId())
+                runMapper.finish(SafetyScanRunDO.builder().id(run.getId())
                         .runStatus(SafetyScanRunDO.RUN_STATUS_FAILED).endTime(LocalDateTime.now())
                         .errorInfo("扫描线程池未受理任务，请稍后重试").build());
                 throw exception(TOO_MANY_REQUESTS);
@@ -162,6 +191,7 @@ public class SafetyScanExecutor {
         int columnCount = 0;
         int hitCount = 0;
         try {
+            String schema = tagMetadata.schema(databaseId);
             // 1. 解析扫描表范围
             List<String> tables = CollUtil.isNotEmpty(tableNames) ? tableNames
                     : databaseApi.getTableNameList(databaseId).getCheckedData();
@@ -186,7 +216,7 @@ public class SafetyScanExecutor {
                 if (CollUtil.isEmpty(columns)) {
                     continue;
                 }
-                Map<String, String> commentMap = loadColumnComments(databaseId, tableName);
+                Map<String, String> commentMap = loadColumnComments(databaseId, schema, tableName);
                 List<Map<String, Object>> sampleRows = null;
                 if (sampleLimit > 0) {
                     sampleRows = previewRows(databaseId, tableName, sampleLimit);
@@ -198,7 +228,7 @@ public class SafetyScanExecutor {
                     columnCount++;
                     String columnName = column.getColumnName();
                     // 已有打标记录（含已确认/待确认/已驳回）的字段跳过，避免重复打扰
-                    if (tagMapper.selectByColumn(databaseId, tableName, columnName) != null) {
+                    if (tagMapper.selectByColumn(databaseId, schema, tableName, columnName) != null) {
                         continue;
                     }
                     for (SafetyIdentifyRuleDO rule : rules) {
@@ -207,8 +237,8 @@ public class SafetyScanExecutor {
                         if (hitDesc == null) {
                             continue;
                         }
-                        tagMapper.insert(SafetyFieldTagDO.builder()
-                                .databaseId(databaseId)
+                        hitCount += tagMapper.insertScanHit(SafetyFieldTagDO.builder()
+                                .databaseId(databaseId).schemaName(schema)
                                 .tableName(tableName)
                                 .columnName(columnName)
                                 .categoryId(rule.getCategoryId())
@@ -219,14 +249,13 @@ public class SafetyScanExecutor {
                                 .tagStatus(SafetyFieldTagDO.TAG_STATUS_PENDING)
                                 .hitDesc(hitDesc)
                                 .build());
-                        hitCount++;
                         break;
                     }
                 }
             }
             // 部分表读取失败也保留已取得的结果，扫描记录明确标记为不完整。
             boolean complete = failedReads == 0 && failedSamples == 0;
-            runMapper.updateById(SafetyScanRunDO.builder()
+            runMapper.finish(SafetyScanRunDO.builder()
                     .id(runId).runStatus(complete ? SafetyScanRunDO.RUN_STATUS_SUCCESS : SafetyScanRunDO.RUN_STATUS_FAILED)
                     .errorInfo(complete ? null : StrUtil.format("共 {} 张表，{} 张表字段读取失败，{} 张表数据采样失败",
                             tableCount, failedReads, failedSamples))
@@ -237,7 +266,7 @@ public class SafetyScanExecutor {
                     runId, tableCount, failedReads, columnCount, hitCount);
         } catch (Exception ex) {
             log.error("[execute][扫描({}) 执行失败]", runId, ex);
-            runMapper.updateById(SafetyScanRunDO.builder()
+            runMapper.finish(SafetyScanRunDO.builder()
                     .id(runId).runStatus(SafetyScanRunDO.RUN_STATUS_FAILED)
                     .tableCount(tableCount).columnCount(columnCount).hitCount(hitCount)
                     .endTime(LocalDateTime.now())
@@ -328,14 +357,14 @@ public class SafetyScanExecutor {
     /**
      * 从元数据中加载字段注释（优先自定义注释 → 业务名称 → 源注释）；元数据未采集时返回空 Map
      */
-    private Map<String, String> loadColumnComments(Long databaseId, String tableName) {
+    private Map<String, String> loadColumnComments(Long databaseId, String schema, String tableName) {
         try {
-            MetaTableDO metaTable = metaTableMapper.selectByDatasourceIdAndName(databaseId, tableName);
-            if (metaTable == null) {
+            Long tableId = tagMetadata.tableId(databaseId, schema, tableName);
+            if (tableId == null) {
                 return Map.of();
             }
             Map<String, String> comments = new HashMap<>();
-            for (MetaColumnDO column : metaColumnMapper.selectListByTableId(metaTable.getId())) {
+            for (MetaColumnDO column : metaColumnMapper.selectListByTableId(tableId)) {
                 String comment = StrUtil.firstNonBlank(column.getCustomComment(),
                         column.getBusinessName(), column.getSourceComment());
                 if (StrUtil.isNotBlank(comment)) {

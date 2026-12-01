@@ -586,6 +586,10 @@ class MasterDistributeRunPostgreSqlTest {
             // 本用例只组装运行表；菜单更新由完整迁移验证覆盖。
             String pushStructure=pushMigration.substring(0,pushMigration.indexOf("UPDATE system_menu")) + "COMMIT;";
             sql(pushStructure.replace("\"datahub-center\"",fresh));sql(pushStructure.replace("\"datahub-center\"",fresh));
+            // 0247 在运行表中追加类目列；与 0188 一样只组装真实迁移的表结构部分。
+            String categories=Files.readString(root.resolve("sql/postgresql/migrations/0247_governance_master-push-category.sql"));
+            String categoryStructure=categories.substring(0,categories.indexOf("LOCK TABLE system_menu")) + "COMMIT;";
+            sql(categoryStructure.replace("\"datahub-center\"",fresh));
             for(String table:List.of("dh_governance_master_distribute","dh_governance_master_distribute_log","dh_governance_master_distribute_checkpoint"))
                 assertEquals(columnDefinitions(schema,table),columnDefinitions(fresh,table));
             assertEquals(runtimeIndexes(schema),runtimeIndexes(fresh));

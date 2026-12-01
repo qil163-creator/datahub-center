@@ -11,6 +11,15 @@ vi.mock('#/api/request', () => ({
 beforeEach(() => vi.clearAllMocks());
 
 describe('supply grant control transport', () => {
+  it.each([0, 1] as const)('应用状态 %i 按原始编号提交', async (appStatus) => {
+    const id = '9007199254740993';
+    await api.updateSupplyAppStatus(id, appStatus);
+    expect(requestClient.put).toHaveBeenCalledExactlyOnceWith(
+      '/supply/app/update-status',
+      undefined,
+      { params: { appStatus, id } },
+    );
+  });
   it('closes an independent admin grant with its exact id and revision', async () => {
     const req = {
       id: '9223372036854775807',

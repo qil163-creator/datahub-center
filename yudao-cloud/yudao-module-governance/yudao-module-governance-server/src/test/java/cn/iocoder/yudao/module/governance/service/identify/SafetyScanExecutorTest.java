@@ -29,6 +29,7 @@ class SafetyScanExecutorTest extends BaseMockitoUnitTest {
 
     @InjectMocks private SafetyScanExecutor executor;
     @Mock private DatabaseApi databaseApi;
+    @Mock private SafetyTagMetadata tagMetadata;
     @Mock private SafetyScanRunMapper runs;
 
     @BeforeEach
@@ -62,6 +63,24 @@ class SafetyScanExecutorTest extends BaseMockitoUnitTest {
         executor.submit(1L, List.of("a"), List.of());
 
         assertThat(terminalUpdate().getRunStatus()).isEqualTo(SafetyScanRunDO.RUN_STATUS_SUCCESS);
+    }
+
+    @Test
+    void protectsSamplingWithTheSubmittingIdentity() {
+        var context = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        var user = new org.springframework.security.authentication.TestingAuthenticationToken("测试用户", null);
+        context.setAuthentication(user);
+        try {
+            when(databaseApi.getTableColumnList(1L, "a")).thenAnswer(call -> {
+                assertThat(org.springframework.security.core.context.SecurityContextHolder.getContext()
+                        .getAuthentication()).isSameAs(user);
+                return CommonResult.success(List.of());
+            });
+            executor.submit(1L, List.of("a"), List.of());
+            assertThat(terminalUpdate().getRunStatus()).isEqualTo(SafetyScanRunDO.RUN_STATUS_SUCCESS);
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
     }
 
     @Test
@@ -104,7 +123,7 @@ class SafetyScanExecutorTest extends BaseMockitoUnitTest {
 
     private SafetyScanRunDO terminalUpdate() {
         var update = ArgumentCaptor.forClass(SafetyScanRunDO.class);
-        verify(runs, timeout(5000)).updateById(update.capture());
+        verify(runs, timeout(5000)).finish(update.capture());
         return update.getValue();
     }
 }

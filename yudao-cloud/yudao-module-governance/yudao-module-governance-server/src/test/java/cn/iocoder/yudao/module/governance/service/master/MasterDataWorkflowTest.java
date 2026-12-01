@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.governance.service.master;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.dbswitch.core.service.GuardedMutationResult;
 import cn.iocoder.yudao.framework.security.core.LoginUser;
@@ -32,6 +33,9 @@ class MasterDataWorkflowTest {
     private MasterCodeRuleService codes;
     private BpmProcessInstanceApi bpm;
     private MasterChangeLogMapper logs;
+    private MasterModelMapper models;
+    private MasterColumnMapper columns;
+    private MasterDataChangeMapper mapper;
     private MasterModelDO model;
     private final Map<Long, MasterDataChangeDO> changes = new HashMap<>();
     private long nextId;
@@ -53,8 +57,9 @@ class MasterDataWorkflowTest {
         service = new MasterDataChangeService();
         data = mock(MasterDataService.class); codes = mock(MasterCodeRuleService.class);
         bpm = mock(BpmProcessInstanceApi.class); logs = mock(MasterChangeLogMapper.class);
-        var mapper = mock(MasterDataChangeMapper.class);
-        var models = mock(MasterModelMapper.class); var columns = mock(MasterColumnMapper.class);
+        mapper = mock(MasterDataChangeMapper.class);
+        models = mock(MasterModelMapper.class);
+        columns = mock(MasterColumnMapper.class);
         var modelService = mock(MasterModelService.class); var users = mock(AdminUserApi.class);
         model = MasterModelDO.builder().id(1L).domainId(10L).tableCn("人员").status(1)
                 .version(1).approvalEnabled(true).publishState("READY").build();
@@ -138,6 +143,54 @@ class MasterDataWorkflowTest {
 
     @AfterEach
     void cleanup() { TenantContextHolder.clear(); SecurityContextHolder.clearContext(); }
+
+    @Test
+    void approvalPageLoadsModelsAndPrimaryKeysOnceForRepeatedModels() {
+        var single = new MasterDataChangeDO();
+        single.setApplicantId(99L);
+        single.setModelId(1L);
+        single.setRowsJson("[{\"region\":\"东区\",\"id\":\"9007199254740993\"}]");
+        single.setBeforeJson("[]");
+        var batch = new MasterDataChangeDO();
+        batch.setApplicantId(99L);
+        batch.setModelId(2L);
+        batch.setRowsJson("[{},{}]");
+        batch.setBeforeJson("[]");
+        var req = new MasterApprovalPageReqVO();
+        when(mapper.selectPage(req)).thenReturn(new PageResult<>(List.of(single, single, batch), 12L));
+        when(models.selectByIds(Set.of(1L, 2L))).thenReturn(List.of(model));
+        when(columns.selectPrimaryByModelIds(Set.of(1L, 2L))).thenReturn(List.of(
+                MasterColumnDO.builder().masterModelId(1L).name("region").pk(1).build(),
+                MasterColumnDO.builder().masterModelId(1L).name("id").pk(1).build()));
+
+        var result = service.page(req);
+        assertEquals(12L, result.getTotal());
+        assertEquals(List.of("人员", "人员", "已删除模型"),
+                result.getList().stream().map(MasterApprovalRespVO::getModelName).toList());
+        assertEquals("{\"id\":\"9007199254740993\",\"region\":\"东区\"}", result.getList().getFirst().getDataId());
+        assertEquals("2条数据", result.getList().getLast().getDataId());
+        verify(models).selectByIds(Set.of(1L, 2L));
+        verify(columns).selectPrimaryByModelIds(Set.of(1L, 2L));
+        verifyNoMoreInteractions(models, columns);
+    }
+
+    @Test
+    void logPageLoadsModelsOnceAndEmptyPagesSkipLookups() {
+        var log = new MasterChangeLogDO();
+        log.setModelId(1L);
+        var req = new MasterChangeLogPageReqVO();
+        when(logs.selectPage(req)).thenReturn(new PageResult<>(List.of(log, log), 8L), PageResult.empty(8L));
+        when(models.selectByIds(Set.of(1L))).thenReturn(List.of(model));
+        assertEquals(List.of("人员", "人员"),
+                service.logs(req).getList().stream().map(MasterChangeLogRespVO::getModelName).toList());
+        assertEquals(8L, service.logs(req).getTotal());
+        var approvals = new MasterApprovalPageReqVO();
+        when(mapper.selectPage(approvals)).thenReturn(PageResult.empty(5L));
+        assertEquals(5L, service.page(approvals).getTotal());
+        verify(models).selectByIds(Set.of(1L));
+        verifyNoMoreInteractions(models);
+        verifyNoInteractions(columns);
+    }
 
     @Test
     void pendingSnapshotDoesNotWriteAndDuplicateDoesNotAllocateAgain() {

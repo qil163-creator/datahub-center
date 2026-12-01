@@ -21,6 +21,16 @@ const fields = computed<DetailFieldItem[]>(() => {
   return [
     { key: 'id', label: '编号', value: row?.id },
     { key: 'databaseId', label: '数据源编号', value: row?.databaseId },
+    { key: 'schemaName', label: '命名空间', value: row?.schemaName },
+    {
+      key: 'metadataWrittenAt',
+      label: '元数据回写',
+      value: row?.metadataWrittenAt
+        ? formatDateTime(row.metadataWrittenAt)
+        : row?.tagStatus === 'CONFIRMED'
+          ? '待回写'
+          : '—',
+    },
     { key: 'tableName', label: '表名', value: row?.tableName },
     { key: 'columnName', label: '字段名', value: row?.columnName },
     { key: 'categoryName', label: '数据分类', value: row?.categoryName },

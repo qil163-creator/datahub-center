@@ -73,7 +73,8 @@ public class ProfileSensitivityResolver {
                 .in(SafetyFieldTagDO::getTableName, names));
         Map<String, SafetyFieldTagDO> result = new HashMap<>();
         for (SafetyFieldTagDO tag : tags) {
-            if (tag.getColumnName() != null) {
+            if (tag.getColumnName() != null && (schemaName == null || tag.getSchemaName() == null
+                    || schemaName.equalsIgnoreCase(tag.getSchemaName()))) {
                 result.putIfAbsent(lower(tag.getColumnName()), tag);
             }
         }

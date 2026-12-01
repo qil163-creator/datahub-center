@@ -135,6 +135,7 @@ public class QualityRepairOrderDO extends BaseDO {
     private String approvedContentHash;
 
     /** 审批快照 JSON */
+    @TableField(typeHandler = JsonbTypeHandler.class)
     private String approvedSnapshot;
 
     /** 服务端确认的审批人 */

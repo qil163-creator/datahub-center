@@ -63,6 +63,9 @@ public class SafetyIdentifyServiceImpl implements SafetyIdentifyService {
     @Resource
     private SafetyScanExecutor scanExecutor;
 
+    @Resource
+    private SafetyTagMetadata tagMetadata;
+
     // ==================== 识别规则 ====================
 
     /**
@@ -169,8 +172,7 @@ public class SafetyIdentifyServiceImpl implements SafetyIdentifyService {
         if (CollUtil.isEmpty(rules)) {
             throw exception(SCAN_NO_ENABLED_RULE);
         }
-        if (scanExecutor.isRunning(reqVO.getDatabaseId())
-                || runMapper.selectRunningByDatabaseId(reqVO.getDatabaseId()) != null) {
+        if (scanExecutor.isRunning(reqVO.getDatabaseId())) {
             throw exception(SCAN_RUNNING);
         }
         Long runId = scanExecutor.submit(reqVO.getDatabaseId(), reqVO.getTableNames(), rules);
@@ -197,7 +199,8 @@ public class SafetyIdentifyServiceImpl implements SafetyIdentifyService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long createTag(SafetyFieldTagSaveReqVO createReqVO) {
-        if (tagMapper.selectByColumn(createReqVO.getDatabaseId(),
+        String schema = tagMetadata.schema(createReqVO.getDatabaseId());
+        if (tagMapper.selectByColumn(createReqVO.getDatabaseId(), schema,
                 createReqVO.getTableName(), createReqVO.getColumnName()) != null) {
             throw exception(FIELD_TAG_DUPLICATE);
         }
@@ -208,7 +211,7 @@ public class SafetyIdentifyServiceImpl implements SafetyIdentifyService {
         Long levelId = createReqVO.getLevelId() != null ? createReqVO.getLevelId()
                 : category.getDataLevelId() == null ? null : category.getDataLevelId().longValue();
         SafetyFieldTagDO tag = SafetyFieldTagDO.builder()
-                .databaseId(createReqVO.getDatabaseId())
+                .databaseId(createReqVO.getDatabaseId()).schemaName(schema)
                 .tableName(createReqVO.getTableName())
                 .columnName(createReqVO.getColumnName())
                 .categoryId(createReqVO.getCategoryId())
@@ -226,21 +229,19 @@ public class SafetyIdentifyServiceImpl implements SafetyIdentifyService {
 
     /**
      * 在同一事务内批量确认标签，并回写元数据字段的安全等级与敏感标记。
-     * 已确认标签直接跳过，其余标签记录本次确认时间。
+     * 确认记录可重试此前尚未完成的元数据回写。
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void confirmTags(List<Long> ids) {
-        for (Long id : ids) {
-            SafetyFieldTagDO tag = validateTagExists(id);
-            if (SafetyFieldTagDO.TAG_STATUS_CONFIRMED.equals(tag.getTagStatus())) {
-                continue;
+        for (SafetyFieldTagDO tag : lockedTags(ids)) {
+            if (!SafetyFieldTagDO.TAG_STATUS_CONFIRMED.equals(tag.getTagStatus())) {
+                tagMapper.updateById(SafetyFieldTagDO.builder().id(tag.getId())
+                        .tagStatus(SafetyFieldTagDO.TAG_STATUS_CONFIRMED).confirmTime(LocalDateTime.now()).build());
             }
-            tagMapper.updateById(SafetyFieldTagDO.builder()
-                    .id(id).tagStatus(SafetyFieldTagDO.TAG_STATUS_CONFIRMED)
-                    .confirmTime(LocalDateTime.now())
-                    .build());
-            writeBackMetaColumn(tag);
+            if (tag.getMetadataWrittenAt() == null) {
+                writeBackMetaColumn(tag);
+            }
         }
     }
 
@@ -248,14 +249,15 @@ public class SafetyIdentifyServiceImpl implements SafetyIdentifyService {
      * 逐条将待处理或已驳回标签置为驳回状态并记录时间，已确认标签禁止驳回。
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void rejectTags(List<Long> ids) {
-        for (Long id : ids) {
-            SafetyFieldTagDO tag = validateTagExists(id);
-            if (SafetyFieldTagDO.TAG_STATUS_CONFIRMED.equals(tag.getTagStatus())) {
-                throw exception(FIELD_TAG_STATUS_INVALID);
-            }
+        List<SafetyFieldTagDO> tags = lockedTags(ids);
+        if (tags.stream().anyMatch(tag -> SafetyFieldTagDO.TAG_STATUS_CONFIRMED.equals(tag.getTagStatus()))) {
+            throw exception(FIELD_TAG_STATUS_INVALID);
+        }
+        for (SafetyFieldTagDO tag : tags) {
             tagMapper.updateById(SafetyFieldTagDO.builder()
-                    .id(id).tagStatus(SafetyFieldTagDO.TAG_STATUS_REJECTED)
+                    .id(tag.getId()).tagStatus(SafetyFieldTagDO.TAG_STATUS_REJECTED)
                     .confirmTime(LocalDateTime.now())
                     .build());
         }
@@ -289,39 +291,30 @@ public class SafetyIdentifyServiceImpl implements SafetyIdentifyService {
         return tag;
     }
 
-    /**
-     * 回写字段安全等级及字段、表的敏感标记；未采集对应表或字段时跳过。
-     * 回写异常仅记录告警，调用方的标签处理继续执行。
-     */
-    private void writeBackMetaColumn(SafetyFieldTagDO tag) {
-        try {
-            MetaTableDO metaTable = metaTableMapper.selectByDatasourceIdAndName(
-                    tag.getDatabaseId(), tag.getTableName());
-            if (metaTable == null) {
-                return;
+    private List<SafetyFieldTagDO> lockedTags(List<Long> ids) {
+        return ids.stream().distinct().sorted().map(id -> {
+            SafetyFieldTagDO tag = tagMapper.lockById(id);
+            if (tag == null) {
+                throw exception(FIELD_TAG_NOT_EXISTS);
             }
-            MetaColumnDO metaColumn = metaColumnMapper.selectByTableIdAndName(
-                    metaTable.getId(), tag.getColumnName());
-            if (metaColumn == null) {
-                return;
-            }
-            MetaColumnDO update = new MetaColumnDO();
-            update.setId(metaColumn.getId());
-            update.setSensitiveFlag(1);
-            if (tag.getLevelId() != null) {
-                update.setSafetyLevelId(tag.getLevelId());
-            }
-            metaColumnMapper.updateById(update);
-            // 表级敏感标记一并点亮
-            if (metaTable.getSensitiveFlag() == null || metaTable.getSensitiveFlag() != 1) {
-                MetaTableDO tableUpdate = new MetaTableDO();
-                tableUpdate.setId(metaTable.getId());
-                tableUpdate.setSensitiveFlag(1);
-                metaTableMapper.updateById(tableUpdate);
-            }
-        } catch (Exception ex) {
-            log.warn("[writeBackMetaColumn][打标({}) 回写元数据失败：{}]", tag.getId(), ex.getMessage());
-        }
+            return tag;
+        }).toList();
     }
 
+    /** 已确认标签在元数据尚未采集时保持待回写，成功时在同一事务记录时间。 */
+    private void writeBackMetaColumn(SafetyFieldTagDO tag) {
+        Long tableId = tagMetadata.tableId(tag.getDatabaseId(), tag.getSchemaName(), tag.getTableName());
+        if (tableId == null || metaTableMapper.selectByIdForUpdate(tableId) == null) {
+            return;
+        }
+        MetaColumnDO column = metaColumnMapper.selectByTableIdAndName(tableId, tag.getColumnName());
+        if (column == null || metaColumnMapper.update(null, new LambdaUpdateWrapper<MetaColumnDO>()
+                .eq(MetaColumnDO::getId, column.getId()).set(MetaColumnDO::getSensitiveFlag, 1)
+                .set(tag.getLevelId() != null, MetaColumnDO::getSafetyLevelId, tag.getLevelId())) != 1) {
+            return;
+        }
+        metaTableMapper.update(null, new LambdaUpdateWrapper<MetaTableDO>()
+                .eq(MetaTableDO::getId, tableId).set(MetaTableDO::getSensitiveFlag, 1));
+        tagMapper.updateById(SafetyFieldTagDO.builder().id(tag.getId()).metadataWrittenAt(LocalDateTime.now()).build());
+    }
 }

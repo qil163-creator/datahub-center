@@ -16,6 +16,8 @@ import org.springframework.validation.annotation.Validated;
 
 import java.time.LocalDateTime;
 
+import java.util.UUID;
+
 /**
  * 敏感数据访问审计 Service 实现类
  *
@@ -54,10 +56,13 @@ public class SafetyAccessLogServiceImpl implements SafetyAccessLogService {
                 }
             }
             if (accessLog.getMaskedFlag() == null) {
-                accessLog.setMaskedFlag(SafetyAccessLogDO.MASKED_YES);
+                throw new IllegalArgumentException("审计缺少实际脱敏状态");
             }
             if (accessLog.getColumnCount() == null) {
                 accessLog.setColumnCount(0);
+            }
+            if (accessLog.getAccessRequestId() == null) {
+                accessLog.setAccessRequestId(UUID.randomUUID().toString());
             }
             accessLogMapper.insert(accessLog);
         } catch (Exception ex) {

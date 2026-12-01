@@ -14,6 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import java.util.UUID;
+
 /**
  * 动态脱敏请求：调用方已完成对象与字段读取授权，提交查询结果和每个输出列的物理来源。
  */
@@ -25,6 +27,13 @@ public class SafetyDynamicMaskReqDTO {
     public static final int MAX_ROWS = 1000;
     /** 单次最多的输出列数。 */
     public static final int MAX_COLUMNS = 500;
+
+    /** 单列物理来源与候选表的传输上限，超出时整列按来源未知处理。 */
+    public static final int MAX_SOURCES = 50;
+    public static final int MAX_CANDIDATES = 20;
+
+    @Schema(description = "同一次业务访问的关联号，多个预览样本共享")
+    private UUID accessRequestId;
 
     @Schema(description = "数据接收人用户编号；系统调用可为空，此时一律按无豁免处理")
     @Positive(message = "用户编号必须为正数")
@@ -61,7 +70,7 @@ public class SafetyDynamicMaskReqDTO {
         private String outputName;
 
         @Schema(description = "来源物理列；空列表表示常量或已不暴露原值的计算结果（如 COUNT、哈希）")
-        @Size(max = 50, message = "单列来源不能超过 50 个")
+        @Size(max = MAX_SOURCES, message = "单列来源不能超过 50 个")
         @Valid
         private List<Source> sources = new ArrayList<>();
 
@@ -69,7 +78,7 @@ public class SafetyDynamicMaskReqDTO {
         private Boolean traceable = true;
 
         @Schema(description = "来源无法追溯时，该列可能来自的表（用于判定是否失败关闭）")
-        @Size(max = 20, message = "候选表不能超过 20 个")
+        @Size(max = MAX_CANDIDATES, message = "候选表不能超过 20 个")
         @Valid
         private List<Source> candidateTables = new ArrayList<>();
     }

@@ -430,7 +430,8 @@ public class SafetyPermissionServiceImpl implements SafetyPermissionService {
                 entity.setFieldName(field.getFieldName());
             }
             entity.setPermissionType(field.getPermissionType());
-            entity.setMaskingRuleId(field.getMaskingRuleId());
+            entity.setMaskingRuleId(Objects.equals(field.getPermissionType(), SafetyFieldPermissionDO.TYPE_MASK)
+                    ? field.getMaskingRuleId() : null);
             entity.setSecurityLevelId(field.getSecurityLevelId());
             entity.setStatus(0);
             entity.setBindingActorId(actor);
@@ -547,9 +548,6 @@ public class SafetyPermissionServiceImpl implements SafetyPermissionService {
             return false;
         }
         if (!Objects.equals(field.getPermissionType(), SafetyFieldPermissionDO.TYPE_PLAIN)) {
-            return true;
-        }
-        if (field.getMaskingRuleId() != null && field.getMaskingRuleId() > 0) {
             return true;
         }
         return field.getSecurityLevelId() != null;

@@ -22,13 +22,13 @@ public interface SafetyAccessAlertMapper extends BaseMapperX<SafetyAccessAlertDO
     /**
      * 按用户汇总窗口内的敏感访问审计。系统任务（无用户）与敏感识别采样不计入。
      */
-    @Select("SELECT user_id AS userId, MAX(user_name) AS userName, COUNT(*) AS total, "
-            + "COUNT(*) FILTER (WHERE masked_flag = 0) AS plaintext, "
-            + "COUNT(DISTINCT COALESCE(database_id::text, '') || ':' || COALESCE(table_name, '')) AS tables, "
-            + "COUNT(*) FILTER (WHERE EXTRACT(HOUR FROM access_time) >= #{offStart} "
+    @Select("SELECT user_id AS userId, MAX(user_name) AS userName, COUNT(DISTINCT COALESCE(access_request_id, id::text)) AS total, "
+            + "COUNT(DISTINCT COALESCE(access_request_id, id::text)) FILTER (WHERE masked_flag = 0) AS plaintext, "
+            + "COUNT(DISTINCT COALESCE(database_id::text, '') || ':' || COALESCE(table_name, '')) FILTER (WHERE table_name IS NOT NULL) AS tables, "
+            + "COUNT(DISTINCT COALESCE(access_request_id, id::text)) FILTER (WHERE EXTRACT(HOUR FROM access_time) >= #{offStart} "
             + "OR EXTRACT(HOUR FROM access_time) < #{offEnd}) AS offHours "
             + "FROM dh_governance_safety_access_log "
-            + "WHERE deleted = 0 AND user_id IS NOT NULL AND access_type <> 'SCAN' "
+            + "WHERE deleted = 0 AND user_id IS NOT NULL AND access_type <> 'SCAN' AND column_count > 0 "
             + "AND access_time >= #{from} AND access_time < #{to} "
             + "GROUP BY user_id")
     List<SafetyAccessUserStat> selectUserStats(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to,

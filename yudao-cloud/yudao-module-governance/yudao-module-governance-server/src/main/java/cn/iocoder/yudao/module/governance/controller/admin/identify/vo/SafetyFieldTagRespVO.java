@@ -15,6 +15,12 @@ public class SafetyFieldTagRespVO {
     @Schema(description = "数据源编号", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long databaseId;
 
+    /** 采样或人工打标时的物理命名空间。 */
+    private String schemaName;
+
+    /** 元数据回写成功时间。 */
+    private LocalDateTime metadataWrittenAt;
+
     @Schema(description = "表名", requiredMode = Schema.RequiredMode.REQUIRED)
     private String tableName;
 

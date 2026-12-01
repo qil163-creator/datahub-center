@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.module.supply.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
@@ -38,7 +39,7 @@ class DataApiCachePolicyTest {
     private final Map<String, Object> cache = new HashMap<>();
     private final SupplyApiRedisStore redis = mock(SupplyApiRedisStore.class);
     private final ApiLogMapper logs = mock(ApiLogMapper.class);
-    private final ProbeExecutor executor = new ProbeExecutor();
+    private final ProbeExecutor executor = UnconfiguredPolicy.on(new ProbeExecutor());
     private MockedStatic<SecurityFrameworkUtils> security;
 
     @BeforeEach

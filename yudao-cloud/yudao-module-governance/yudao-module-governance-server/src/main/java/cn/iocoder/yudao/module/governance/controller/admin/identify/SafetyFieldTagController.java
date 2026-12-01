@@ -22,6 +22,9 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import cn.iocoder.yudao.framework.common.core.KeyValue;
+import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseColumnRespDTO;
+import cn.iocoder.yudao.module.governance.service.identify.SafetyTagMetadata;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertList;
@@ -42,6 +45,41 @@ public class SafetyFieldTagController {
 
     @Resource
     private SafetyClassificationReferenceService classificationService;
+
+    @Resource
+    private SafetyTagMetadata tagMetadata;
+
+    @GetMapping("/source-options")
+    @Operation(summary = "获得打标或扫描可选择的数据源名称")
+    @PreAuthorize("@ss.hasAnyPermissions('governance:safety-identify:query','governance:safety-identify:confirm','governance:safety-identify:scan')")
+    public CommonResult<List<KeyValue<Long, String>>> sources() {
+        return success(tagMetadata.sources());
+    }
+
+    @GetMapping("/table-options")
+    @Operation(summary = "获得打标或扫描可选择的表名")
+    @PreAuthorize("@ss.hasAnyPermissions('governance:safety-identify:confirm','governance:safety-identify:scan')")
+    public CommonResult<List<String>> tables(@RequestParam Long databaseId) {
+        return success(tagMetadata.tables(databaseId));
+    }
+
+    @GetMapping("/column-options")
+    @Operation(summary = "获得打标可选择的字段名及类型")
+    @PreAuthorize("@ss.hasPermission('governance:safety-identify:confirm')")
+    public CommonResult<List<DatabaseColumnRespDTO>> columns(@RequestParam Long databaseId, @RequestParam String tableName) {
+        return success(tagMetadata.columns(databaseId, tableName));
+    }
+
+    @GetMapping("/classification-options")
+    @Operation(summary = "获得打标可引用的分类与分级名称")
+    @PreAuthorize("@ss.hasPermission('governance:safety-identify:confirm')")
+    public CommonResult<Map<String, List<KeyValue<Long, String>>>> classifications() {
+        var categories = classificationService.list().stream().filter(item -> item.getCategoryId() != null)
+                .map(item -> new KeyValue<>(item.getCategoryId(), item.getName())).toList();
+        var levels = classificationService.getLevelMap().values().stream()
+                .map(item -> new KeyValue<>(item.getId(), item.getSafetyName())).toList();
+        return success(Map.of("categories", categories, "levels", levels));
+    }
 
     // ==================== 扫描执行 ====================
 
@@ -89,7 +127,7 @@ public class SafetyFieldTagController {
      */
     @PutMapping("/confirm")
     @LogRecord(type = "数据治理-敏感字段打标", subType = "批量确认打标（回写元数据分级与敏感标记）",
-            bizNo = "{{(#ids) ?: 0}}", success = "确认了敏感字段标记【{getSafetyFieldTagName{#ids}}】，并将分级与敏感标记回写元数据",
+            bizNo = "{{(#ids) ?: 0}}", success = "确认了敏感字段标记【{getSafetyFieldTagName{#ids}}】，可在列表查看元数据回写结果",
             extra = "BUSINESS_OPERATION", successCondition = "{{#_ret.code == 0 && #_ret.data != false}}")
     @Operation(summary = "批量确认打标（回写元数据分级与敏感标记）")
     @PreAuthorize("@ss.hasPermission('governance:safety-identify:confirm')")

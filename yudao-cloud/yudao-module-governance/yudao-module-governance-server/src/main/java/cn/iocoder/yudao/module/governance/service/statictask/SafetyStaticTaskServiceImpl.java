@@ -14,6 +14,7 @@ import cn.iocoder.yudao.module.governance.dal.dataobject.statictask.SafetyStatic
 import cn.iocoder.yudao.module.governance.dal.mysql.statictask.SafetyStaticTaskLogMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.statictask.SafetyStaticTaskMapper;
 import cn.iocoder.yudao.module.governance.service.rule.SafetyRuleService;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.support.CronExpression;
@@ -22,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
 import java.util.HashSet;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -79,7 +81,9 @@ public class SafetyStaticTaskServiceImpl implements SafetyStaticTaskService {
         validateTaskNameUnique(updateReqVO.getId(), updateReqVO.getTaskName());
         SafetyStaticTaskDO task = BeanUtils.toBean(updateReqVO, SafetyStaticTaskDO.class);
         task.setFieldRulesJson(JsonUtils.toJsonString(updateReqVO.getFieldRules()));
-        taskMapper.updateById(task);
+        taskMapper.update(task, new LambdaUpdateWrapper<SafetyStaticTaskDO>()
+                .eq(SafetyStaticTaskDO::getId, task.getId())
+                .set(task.getCronExpression() == null, SafetyStaticTaskDO::getCronExpression, null));
     }
 
     /**
@@ -169,15 +173,13 @@ public class SafetyStaticTaskServiceImpl implements SafetyStaticTaskService {
     }
 
     /**
-     * 调度触发执行任务（异步，运行中则跳过）
+     * 受理并执行一个到期时点，忙时保留进度
      *
      *  @param id 任务编号
      */
     @Override
-    public void executeTaskBySchedule(Long id) {
-        if (!taskExecutor.submit(id, SafetyStaticTaskLogDO.RUN_TYPE_SCHEDULE)) {
-            log.info("[executeTaskBySchedule][静态脱敏任务({}) 正在执行中，本次调度跳过]", id);
-        }
+    public ScheduleResult executeTaskBySchedule(Long id, LocalDateTime until) {
+        return taskExecutor.runScheduled(id, until);
     }
 
     /**

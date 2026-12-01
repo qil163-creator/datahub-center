@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
+import cn.iocoder.yudao.module.supply.support.UnconfiguredPolicy;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.model.JdbcSelectResult;
 import cn.iocoder.yudao.framework.dbswitch.core.service.SqlScriptPlan;
@@ -123,7 +124,7 @@ class DataApiScriptPlanTest {
         result.setResults(List.of(statement, statement)); return result;
     }
     private static final class Fixture {
-        final DataApiExecutor executor = new DataApiExecutor();
+        final DataApiExecutor executor = UnconfiguredPolicy.on(new DataApiExecutor());
         final DbSwitchRuntime runtime = mock(DbSwitchRuntime.class);
         final MetaDataByJdbcServiceImpl metadata = mock(MetaDataByJdbcServiceImpl.class);
         final DataApiDO api = DataApiDO.builder().databaseId(42L).build();

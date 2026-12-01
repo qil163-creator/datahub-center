@@ -16,6 +16,13 @@ import java.util.List;
 @Mapper
 public interface SafetyTablePermissionMapper extends BaseMapperX<SafetyTablePermissionDO> {
 
+    default boolean hasActive(Long db, Collection<Long> roles) {
+        return exists(new LambdaQueryWrapperX<SafetyTablePermissionDO>()
+                .eq(SafetyTablePermissionDO::getDatabaseId, db)
+                .eq(SafetyTablePermissionDO::getStatus, 0)
+                .in(roles != null, SafetyTablePermissionDO::getRoleId, roles));
+    }
+
     /**
      * 按表角色查询安全表权限。
      */

@@ -158,6 +158,37 @@ class StandardTermLookupPostgreSqlTest {
     }
 
     @Test
+    void onlyDisabledTermsCanBeDeletedAndMixedSelectionIsAtomic() {
+        insert(13L, "启用的验收术语", null, 0, 0);
+        insert(14L, "停用的验收术语", null, 1, 0);
+        var single = assertThrows(ServiceException.class,
+                () -> transaction.executeWithoutResult(tx -> service.deleteStandardTerm(13L)));
+        assertTrue(single.getMessage().contains("启用的验收术语"));
+        assertThrows(ServiceException.class, () ->
+                transaction.executeWithoutResult(tx -> service.deleteStandardTermListByIds(List.of(14L, 13L))));
+        assertEquals(Set.of(13L, 14L), ids(service.getStandardTermList(List.of(13L, 14L))));
+        transaction.executeWithoutResult(tx -> service.deleteStandardTermListByIds(List.of(14L, 14L)));
+        assertEquals(Set.of(13L), ids(service.getStandardTermList(List.of(13L, 14L))));
+    }
+
+    @Test
+    void deletionWaitsForConcurrentActivationAndRechecksStatus() throws Exception {
+        insert(13L, "并发启用", null, 1, 0);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var deletion = transaction.execute(tx -> {
+                jdbc.update("UPDATE dh_governance_standard_term SET status=0 WHERE id=13");
+                var pending = executor.submit(() -> transaction.executeWithoutResult(other -> service.deleteStandardTerm(13L)));
+                assertThrows(TimeoutException.class, () -> pending.get(300, TimeUnit.MILLISECONDS));
+                return pending;
+            });
+            assertNotNull(deletion);
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class, () -> deletion.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(ServiceException.class, failure.getCause());
+        }
+        assertEquals(Set.of(13L), ids(service.getEnabledStandardTermList("并发启用")));
+    }
+
+    @Test
     void selectionMatchesNameOrAliasAndExcludesDisabledAndDeletedTerms() {
         insert(1L, "客户编号", "顾客代码", 0, 0);
         insert(2L, "账户编号", "客户标识,cust_id", 0, 0);

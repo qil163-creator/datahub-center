@@ -39,6 +39,7 @@ export namespace SafetyStaticTaskApi {
     taskId: Id;
     runType?: number;
     runStatus?: number;
+    scheduledFor?: number;
     startTime?: number;
     endTime?: number;
     dataCount?: number;

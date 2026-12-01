@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.dataforge.service.dev;
 
+import cn.iocoder.yudao.module.governance.api.permission.dto.SafetyOperation;
+import cn.iocoder.yudao.module.governance.api.permission.SafetyOperationApi;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.service.*;
@@ -20,6 +22,9 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
 /** 保存与实际投递共用的薄授权适配；脚本语法、参数与 schema 机制全部委托 DB Switch。 */
 @Component
 public class DevScriptAuthorizationSupport {
+
+    @Resource
+    private SafetyOperationApi accessPolicy;
 
     @Resource
     private ExecutionAccessService executionAccessService;
@@ -109,6 +114,8 @@ public class DevScriptAuthorizationSupport {
     private List<AuthorizedStep> authorizeSchema(DevTaskDO task, AccessDatabaseResolver.ConnectionInfo route,
             List<NamedSqlBindings> bindings) {
         requireWrite(task);
+        accessPolicy.checkedPlan(new SafetyOperation(task.getExecutionUserId(), task.getDatabaseId(),
+                SafetyOperation.Kind.SCRIPT, null, null, null, null));
         var authorized = ManagedSchemaScriptPlan.parse(route.getProductType(), route.getSchema(),
                 bindings.stream().map(NamedSqlBindings::sql).toList());
         var result = new ArrayList<AuthorizedStep>();
@@ -151,6 +158,8 @@ public class DevScriptAuthorizationSupport {
             if (classification.readOnlyQuery()) {
                 String sql = RestrictedSelectGuard.parseBound(route.getProductType(), binding.sql(),
                         route.getSchema()).getNormalizedSql();
+                sql = accessPolicy.checkedPlan(new SafetyOperation(task.getExecutionUserId(), task.getDatabaseId(),
+                        SafetyOperation.Kind.RAW_QUERY, null, null, sql, null)).sql();
                 result.add(new AuthorizedStep(
                         summarize(route.getProductType(), binding.restore(route.getProductType(), sql)), true));
             } else if (classification.kind() == SqlStatementClassifier.Kind.DML && classification.statementCount() == 1) {
@@ -161,8 +170,10 @@ public class DevScriptAuthorizationSupport {
                         || shape.parameterCount() != binding.parameterNames().size()) {
                     throw rejected();
                 }
+                String granted = accessPolicy.checkedPlan(new SafetyOperation(task.getExecutionUserId(),
+                        task.getDatabaseId(), SafetyOperation.Kind.DML, null, null, binding.sql(), null)).sql();
                 var plan = RestrictedDmlGuard.bindAuthorizedTable(
-                        dbSwitchRuntime.products().metadata(route.getProductType()), binding.sql(),
+                        dbSwitchRuntime.products().metadata(route.getProductType()), granted,
                         route.getSchema(), shape.tableName());
                 result.add(new AuthorizedStep(binding.restoreOrdered(route.getProductType(), plan.getNormalizedSql(),
                         IntStream.range(0, binding.parameterNames().size()).boxed().toList()), false));

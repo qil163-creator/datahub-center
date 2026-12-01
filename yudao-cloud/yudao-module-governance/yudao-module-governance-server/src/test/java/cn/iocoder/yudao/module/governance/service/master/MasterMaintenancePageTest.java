@@ -146,6 +146,7 @@ class MasterMaintenancePageTest {
             context.getBeanFactory().registerSingleton("modelService", contract);
             context.getBeanFactory().registerSingleton("masterDataService", mock(MasterDataService.class));
             context.getBeanFactory().registerSingleton("changeService", mock(MasterDataChangeService.class));
+            context.getBeanFactory().registerSingleton("importService", mock(MasterDataImportService.class));
             context.register(SecurityConfig.class); context.refresh();
             var security = context.getBean(SecurityFrameworkService.class);
             var controller = context.getBean(MasterDataController.class);

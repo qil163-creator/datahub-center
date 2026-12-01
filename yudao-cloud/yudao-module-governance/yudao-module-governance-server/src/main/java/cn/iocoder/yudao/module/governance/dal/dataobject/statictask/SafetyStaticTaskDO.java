@@ -8,6 +8,8 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.*;
 
+import java.time.LocalDateTime;
+
 /**
  * 静态脱敏任务 DO：把源库表数据按字段脱敏规则批量处理后写入目标库表
  * （生产数据脱敏后落地到开发/测试环境等场景）
@@ -88,6 +90,9 @@ public class SafetyStaticTaskDO extends BaseDO {
      * 定时执行 Cron 表达式，为空表示仅手动执行
      */
     private String cronExpression;
+
+    /** 上线或计划变更后的调度进度，由数据库初始化。 */
+    private LocalDateTime scheduleCursor;
 
     /**
      * 状态：0-上线、1-下线（下线任务不参与调度）

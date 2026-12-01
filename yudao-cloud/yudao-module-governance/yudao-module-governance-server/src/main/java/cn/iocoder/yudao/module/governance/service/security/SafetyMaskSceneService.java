@@ -128,6 +128,19 @@ public class SafetyMaskSceneService {
                     table.tableName(), metaColumn.getColumnName())));
             columns.add(column);
         }
+        SafetyMaskPreviewRespVO vo = new SafetyMaskPreviewRespVO();
+        vo.setSceneEnabled(dynamicMaskService.enabled(scene));
+        if (!vo.getSceneEnabled()) {
+            for (var column : columns) {
+                SafetyMaskPreviewRespVO.Column item = new SafetyMaskPreviewRespVO.Column();
+                item.setColumnName(column.getOutputName());
+                item.setMasked(false);
+                item.setSampleResult(req.getSampleValue());
+                vo.getColumns().add(item);
+            }
+            vo.setGloballyExempt(false);
+            return vo;
+        }
         SafetyDynamicMaskService.Decision decision = dynamicMaskService.decide(req.getUserId(), scene, columns);
         Map<String, SafetyDynamicMaskRespDTO.MaskedColumn> masked = new LinkedHashMap<>();
         decision.maskedColumns().forEach(column -> masked.put(column.getOutputName(), column));
@@ -140,15 +153,13 @@ public class SafetyMaskSceneService {
                 : decision.policy() == null ? new LinkedHashMap<>(sampleRow)
                 : fieldMaskService.apply(decision.policy(), List.of(sampleRow)).getFirst();
 
-        SafetyMaskPreviewRespVO vo = new SafetyMaskPreviewRespVO();
-        vo.setSceneEnabled(dynamicMaskService.enabled(scene));
         vo.setGloballyExempt(decision.globallyExempt());
         vo.setPolicyFingerprint(decision.policy() == null ? null : decision.policy().fingerprint());
         for (SafetyDynamicMaskReqDTO.Column column : columns) {
             SafetyMaskPreviewRespVO.Column item = new SafetyMaskPreviewRespVO.Column();
             item.setColumnName(column.getOutputName());
             SafetyDynamicMaskRespDTO.MaskedColumn hit = masked.get(column.getOutputName());
-            item.setMasked(hit != null && Boolean.TRUE.equals(vo.getSceneEnabled()));
+            item.setMasked(hit != null);
             if (hit != null) {
                 item.setReason(hit.getReason());
                 item.setCategoryNames(hit.getCategoryNames());
@@ -158,6 +169,8 @@ public class SafetyMaskSceneService {
                             : SafetyMaskEngine.unavailableMask(req.getSampleValue());
                     item.setSampleResult(value == null ? null : String.valueOf(value));
                 }
+            } else {
+                item.setSampleResult(req.getSampleValue());
             }
             vo.getColumns().add(item);
         }

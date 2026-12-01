@@ -77,6 +77,7 @@ public class SafetyDynamicMaskService {
         resp.setEnabled(enabled(scene));
         if (!resp.getEnabled()) {
             resp.setRows(copy(req.getRows()));
+            audit(req, scene, resp, List.copyOf(classify(req.getColumns()).reasons().keySet()));
             return resp;
         }
         Decision decision = decide(req.getUserId(), scene, req.getColumns());
@@ -113,6 +114,25 @@ public class SafetyDynamicMaskService {
         shape.setColumns(columns);
         shape.setRows(rows);
         validateShape(shape);
+        ClassifiedColumns classified = classify(columns);
+        List<Map<String, Object>> masked = copy(rows);
+        for (Map<String, Object> row : masked) {
+            for (String column : classified.reasons().keySet()) {
+                if (row.containsKey(column)) {
+                    row.put(column, SafetyMaskEngine.unavailableMask(row.get(column)));
+                }
+            }
+        }
+        // 复用汇总逻辑：没有策略、没有豁免，所有原因都进入被脱敏列。
+        SafetyDynamicMaskRespDTO resp = new SafetyDynamicMaskRespDTO();
+        resp.setEnabled(true);
+        resp.setRows(masked);
+        resp.setMaskedColumns(maskedColumns(null, classified.categories(), classified.reasons(), false));
+        return resp;
+    }
+
+    /** 仅解析敏感分类与来源完整性，不查询豁免、不执行脱敏规则。 */
+    private ClassifiedColumns classify(List<SafetyDynamicMaskReqDTO.Column> columns) {
         Set<ColumnKey> columnKeys = new LinkedHashSet<>();
         Set<TableKey> tableKeys = new LinkedHashSet<>();
         for (SafetyDynamicMaskReqDTO.Column column : columns) {
@@ -149,71 +169,27 @@ public class SafetyDynamicMaskService {
                 reasons.put(name, SafetyDynamicMaskRespDTO.REASON_UNCLASSIFIED);
             }
         }
-        List<Map<String, Object>> masked = copy(rows);
-        for (Map<String, Object> row : masked) {
-            for (String column : reasons.keySet()) {
-                if (row.containsKey(column)) {
-                    row.put(column, SafetyMaskEngine.unavailableMask(row.get(column)));
-                }
-            }
-        }
-        // 复用汇总逻辑：没有策略、没有豁免，所有原因都进入被脱敏列。
-        SafetyDynamicMaskRespDTO resp = new SafetyDynamicMaskRespDTO();
-        resp.setEnabled(true);
-        resp.setRows(masked);
-        resp.setMaskedColumns(maskedColumns(null, categoriesByColumn, reasons, false));
-        return resp;
+        return new ClassifiedColumns(categoriesByColumn, reasons);
+    }
+
+    private record ClassifiedColumns(Map<String, Set<Long>> categories, Map<String, String> reasons) {
     }
 
     /**
      * 列级决策，不处理数据；供管理端"策略预览"与 {@link #maskRows} 共用。
      */
     public Decision decide(Long userId, SafetyMaskSceneEnum scene, List<SafetyDynamicMaskReqDTO.Column> columns) {
-        Set<ColumnKey> columnKeys = new LinkedHashSet<>();
-        Set<TableKey> tableKeys = new LinkedHashSet<>();
-        for (SafetyDynamicMaskReqDTO.Column column : columns) {
-            for (SafetyDynamicMaskReqDTO.Source source : column.getSources()) {
-                columnKeys.add(columnKey(source));
-            }
-            for (SafetyDynamicMaskReqDTO.Source source : column.getCandidateTables()) {
-                tableKeys.add(TableKey.of(source.getDatasourceId(), source.getSchemaName(), source.getTableName()));
-            }
-        }
-        Resolution resolution = classificationResolver.resolve(columnKeys, tableKeys);
-
+        ClassifiedColumns classified = classify(columns);
+        Map<String, Set<Long>> categoriesByColumn = classified.categories();
+        Map<String, String> failClosed = new LinkedHashMap<>(classified.reasons());
+        failClosed.values().removeIf(SafetyDynamicMaskRespDTO.REASON_RULE::equals);
         List<SafetyFieldMaskReqDTO.Field> fields = new ArrayList<>();
-        Map<String, String> failClosed = new LinkedHashMap<>();
-        Map<String, Set<Long>> categoriesByColumn = new LinkedHashMap<>();
-        for (SafetyDynamicMaskReqDTO.Column column : columns) {
-            String name = column.getOutputName();
-            if (!Boolean.FALSE.equals(column.getTraceable())) {
-                Set<Long> categoryIds = new LinkedHashSet<>();
-                boolean unclassified = false;
-                for (SafetyDynamicMaskReqDTO.Source source : column.getSources()) {
-                    var classification = resolution.of(columnKey(source));
-                    categoryIds.addAll(classification.categoryIds());
-                    unclassified = unclassified || classification.unclassifiedSensitive();
-                }
-                if (unclassified) {
-                    failClosed.put(name, SafetyDynamicMaskRespDTO.REASON_UNCLASSIFIED);
-                }
-                if (!categoryIds.isEmpty()) {
-                    SafetyFieldMaskReqDTO.Field field = new SafetyFieldMaskReqDTO.Field();
-                    field.setFieldName(name);
-                    field.setCategoryIds(new ArrayList<>(categoryIds));
-                    fields.add(field);
-                    categoriesByColumn.put(name, categoryIds);
-                }
-                continue;
-            }
-            // 来源无法追溯：候选表任一含敏感列（或连候选表都没有）就失败关闭。
-            boolean risky = column.getCandidateTables().isEmpty() || column.getCandidateTables().stream()
-                    .anyMatch(table -> resolution.sensitive(TableKey.of(table.getDatasourceId(),
-                            table.getSchemaName(), table.getTableName())));
-            if (risky) {
-                failClosed.put(name, SafetyDynamicMaskRespDTO.REASON_UNTRACEABLE);
-            }
-        }
+        categoriesByColumn.forEach((name, ids) -> {
+            SafetyFieldMaskReqDTO.Field field = new SafetyFieldMaskReqDTO.Field();
+            field.setFieldName(name);
+            field.setCategoryIds(new ArrayList<>(ids));
+            fields.add(field);
+        });
 
         SafetyFieldMaskService.Policy policy = null;
         String exemptScene = whitelistScene(scene);
@@ -227,10 +203,8 @@ public class SafetyDynamicMaskService {
             }
         }
         boolean globallyExempt = !failClosed.isEmpty() && globallyExempt(userId, exemptScene);
-        Set<String> sensitive = new LinkedHashSet<>(categoriesByColumn.keySet());
-        sensitive.addAll(failClosed.keySet());
         return new Decision(policy, failClosed, globallyExempt,
-                maskedColumns(policy, categoriesByColumn, failClosed, globallyExempt), List.copyOf(sensitive));
+                maskedColumns(policy, categoriesByColumn, failClosed, globallyExempt), List.copyOf(classified.reasons().keySet()));
     }
 
     /**
@@ -389,6 +363,7 @@ public class SafetyDynamicMaskService {
         }
         try {
             SafetyAccessLogCreateReqDTO entry = new SafetyAccessLogCreateReqDTO();
+            entry.setAccessRequestId(req.getAccessRequestId() == null ? null : req.getAccessRequestId().toString());
             entry.setUserId(req.getUserId());
             entry.setAccessType(scene.getAccessType());
             entry.setResourceName(StrUtil.maxLength(StrUtil.blankToDefault(req.getResourceName(), scene.getLabel()), 200));
@@ -401,7 +376,7 @@ public class SafetyDynamicMaskService {
             List<String> columns = plaintext ? revealed : resp.getMaskedColumns().stream()
                     .map(SafetyDynamicMaskRespDTO.MaskedColumn::getOutputName).toList();
             entry.setSensitiveColumns(StrUtil.maxLength(String.join(",", columns), 1000));
-            entry.setColumnCount(req.getColumns().size());
+            entry.setColumnCount(columns.size());
             entry.setMaskedFlag(plaintext ? 0 : 1);
             entry.setAccessTime(LocalDateTime.now());
             accessLogService.recordAccessLog(entry);

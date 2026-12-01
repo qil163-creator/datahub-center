@@ -407,6 +407,43 @@ describe('接口测试工作台', () => {
     expect(host.textContent).toContain('a=1');
     expect(host.textContent).toContain('b=2');
   });
+  it('登记 API 区分 HTTP 与业务结果，切换响应标签后仍可查看失败原因，重新发送后更新状态', async () => {
+    const result = { ...response, statusCode: 200, statusText: 'OK' };
+    vi.mocked(sendApiTest)
+      .mockResolvedValueOnce({
+        ...result,
+        body: JSON.stringify({ code: 1_500_040_012, msg: 'AppKey 无效', data: null }),
+      })
+      .mockResolvedValueOnce({
+        ...result,
+        body: JSON.stringify({ code: 0, msg: '', data: { rows: [] } }),
+      });
+    await mount();
+    await click('选择 测试接口');
+    await click('发送');
+    await click('Headers (2)');
+    expect(host.textContent).toContain('HTTP 200 OK');
+    expect(host.textContent).toContain('业务失败（1500040012）');
+    expect(host.textContent).toContain('AppKey 无效');
+    await click('发送');
+    expect(host.textContent).toContain('业务成功');
+    expect(host.textContent).not.toContain('业务失败');
+  });
+  it('外部 URL 返回相同 JSON 格式时只显示其 HTTP 状态', async () => {
+    vi.mocked(sendApiTest).mockResolvedValueOnce({
+      ...response,
+      statusCode: 200,
+      statusText: 'OK',
+      body: JSON.stringify({ code: 12, msg: '其他协议', data: null }),
+    });
+    await mount();
+    await input('接口地址', 'https://example.test/echo');
+    await click('发送');
+    expect(host.textContent).toContain('HTTP 200 OK');
+    expect(host.textContent).not.toContain('业务失败');
+    expect(host.textContent).not.toContain('业务成功');
+    expect(host.textContent).toContain('其他协议');
+  });
   it('外部 URL 走平台测试接口；每个标签保留独立输入和响应', async () => {
     await mount();
     await input('接口地址', 'https://example.test/echo');

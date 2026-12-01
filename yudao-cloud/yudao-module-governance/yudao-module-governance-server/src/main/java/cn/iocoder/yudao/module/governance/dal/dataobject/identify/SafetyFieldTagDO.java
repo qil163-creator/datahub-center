@@ -49,6 +49,12 @@ public class SafetyFieldTagDO extends BaseDO {
      */
     private Long databaseId;
 
+    /** 采样或人工打标时的物理命名空间。 */
+    private String schemaName;
+
+    /** 元数据回写成功时间。 */
+    private LocalDateTime metadataWrittenAt;
+
     /**
      * 表名
      */

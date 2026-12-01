@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.dev;
 
+import cn.iocoder.yudao.module.dataforge.support.UnconfiguredPolicy;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
@@ -30,7 +31,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class DevScriptAuthorizationTest {
-    private final DevScriptAuthorizationSupport scripts = new DevScriptAuthorizationSupport();
+    private final DevScriptAuthorizationSupport scripts = UnconfiguredPolicy.on(new DevScriptAuthorizationSupport());
     private final ExecutionAccessService access = mock(ExecutionAccessService.class);
     private final DbSwitchRuntime runtime = mock(DbSwitchRuntime.class);
     private final DatabaseMapper databases = mock(DatabaseMapper.class);

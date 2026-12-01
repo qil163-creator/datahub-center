@@ -623,7 +623,7 @@ async function handleTest() {
 
 /** ==================== 保存 ==================== */
 
-async function handleSave(close = false) {
+async function handleSave() {
   if (saving.value) return;
   if (!validateStep1() || !validateStep2()) {
     return;
@@ -644,9 +644,7 @@ async function handleSave(close = false) {
       form.status === 1 ? '已保存为未发布草稿，需发布后网关才生效' : '保存成功',
     );
     emit('saved');
-    if (close) {
-      visible.value = false;
-    }
+    visible.value = false;
   } finally {
     if (!isStale()) saving.value = false;
   }
@@ -1400,7 +1398,7 @@ const getTitle = computed(() =>
             :loading="saving"
             :disabled="initializing"
             type="primary"
-            @click="handleSave(true)"
+            @click="handleSave"
           >
             保存
           </Button>

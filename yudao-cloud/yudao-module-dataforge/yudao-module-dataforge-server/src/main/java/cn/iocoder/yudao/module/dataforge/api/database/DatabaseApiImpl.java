@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.dataforge.api.database;
 
+import cn.iocoder.yudao.module.governance.api.permission.dto.SafetyOperation;
+import cn.iocoder.yudao.module.governance.api.permission.SafetyOperationApi;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
@@ -53,6 +55,9 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
 @RestController // 提供 RESTful API 接口，给 Feign 调用
 @Validated
 public class DatabaseApiImpl implements DatabaseApi {
+
+    @Resource
+    private SafetyOperationApi accessPolicy;
 
     @Resource
     private cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime dbSwitchRuntime;
@@ -277,7 +282,11 @@ public class DatabaseApiImpl implements DatabaseApi {
                     sql += buildWhereClause(databaseMetaData, columnTypes, columnNames,
                             reqDTO.getFilters(), params);
                 }
-                preview = executePreview(connection, sql, params, limit);
+                var operation = SafetyOperation.query(cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId(),
+                        reqDTO.getDatabaseId(), sql);
+                var policy = accessPolicy.checkedPlan(operation);
+                preview = executePreview(connection, policy.sql(), params, limit);
+                preview.setRows(accessPolicy.applyPlan(operation, policy, preview.getRows()));
                 if (relation != null) {
                     assertDorisRelationCurrent(connection, info, relation);
                     deadline.check();
@@ -392,6 +401,10 @@ public class DatabaseApiImpl implements DatabaseApi {
                 || !reqDTO.getExpectedObjectId().matches("[0-9a-f]{64}"))) {
             throw exception(DATABASE_QUERY_SQL_INVALID, "Doris 查询必须携带解析阶段的原生关系身份");
         }
+        var operation = SafetyOperation.query(cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId(),
+                reqDTO.getDatabaseId(), sql);
+        var policy = accessPolicy.checkedPlan(operation);
+        sql = policy.sql();
         int limit = Math.max(1, Math.min(reqDTO.getLimit() == null ? 100 : reqDTO.getLimit(), 1000));
         DatabasePreviewRespDTO result;
         try {
@@ -424,6 +437,7 @@ public class DatabaseApiImpl implements DatabaseApi {
             throw exception(DATABASE_QUERY_FAILED,
                     cn.hutool.core.util.StrUtil.maxLength(ex.getMessage(), 300));
         }
+        result.setRows(accessPolicy.applyPlan(operation, policy, result.getRows()));
         // 按实际执行的 SQL 追溯输出列来源后脱敏；连接已关闭。
         return success(dynamicMaskSupport.maskQuery(reqDTO.getDatabaseId(), info.getProductType(), info.getSchema(),
                 sql, reqDTO.getExpectedSchema(), reqDTO.getExpectedTable(), reqDTO.getMaskScene(), result,

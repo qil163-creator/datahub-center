@@ -42,7 +42,7 @@ public class SafetyMaskPreviewRespVO {
         @Schema(description = "生效的分类名称")
         private List<String> categoryNames = new ArrayList<>();
 
-        @Schema(description = "示例值的脱敏效果；未提供示例值或不脱敏时为空")
+        @Schema(description = "示例值的实际返回结果；未提供示例值时为空")
         private String sampleResult;
     }
 }

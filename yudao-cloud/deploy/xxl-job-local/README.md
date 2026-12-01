@@ -78,7 +78,9 @@ DataForge 的管理端地址设置为 `http://127.0.0.1:18989/xxl-job-admin/`，
 
 ## 当前实现与验收状态
 
-治理“数据权限”页面的配置维护、模型、持久化和只读预检保留；业务模块不再调用该页面配置驱动的行列过滤、动态脱敏、读取策略冻结或目标 SQL 授权。`SafetyPermissionApi`、`SafetySchemaScriptApi` 及同步专用 mTLS 接入已移除。没有保留绕过开关。
+治理“数据权限”按执行人角色约束已绑定的物理表。平台查询、研发数据库节点、平台源表同步及数据服务在执行前调用治理服务校验表和字段。受限投影和显式写策略使用 DB Switch 校验，无法满足行列策略的整表搬运或脚本会被拒绝。该 RPC 使用独立的 mTLS 身份校验。
+
+在后端根目录执行一次 `python3 deploy/prepare_data_operation_tls.py`，然后用 `local` 配置启动 Governance、DataForge 和 Supply。脚本在新环境生成必要的本机服务身份；已有证书会复用，治理监听器继续信任已配置的资产和血缘客户端。生产环境须配置 `yudao.governance.data-operation.client.ssl-bundle`、`safetyOperationApi` 的 HTTPS 地址及治理端 `yudao.governance.data-operation.rpc.peers` 中的 DataForge、Supply 客户端 SHA-256 指纹。表级权限仅在经认证的服务调用中评估，普通 HTTP 请求会被拒绝。
 
 系统登录、角色菜单和接口权限、任务运行权限、资产分享范围、SQL 技术校验、数据源与物理表校验以及新建目标保护继续生效。独立的静态脱敏、规则工作台和分类管理继续保留。本次不修改历史采样、调度日志、业务数据、平台 SQL 或 Doris 配置。
 
@@ -96,7 +98,13 @@ DataForge 的管理端地址设置为 `http://127.0.0.1:18989/xxl-job-admin/`，
 
 读取、写入速度来自可关联的成功同步记录，按同步行数和执行耗时计算；连接采集本身不会产生同步吞吐量。验收期间保留同步任务及执行记录，删除任务会影响运行历史。相关前端曾完成 3 个文件、29 项测试；此前授权实现的测试日志也保留在 `runtime`，已移除代码的测试结果不作为当前实现的验证结论。本轮回归和端到端结果待单独记录。
 
-## 规则工作台的可选本机 TLS 通道
+## Governance 规则工作台与本地 XXL-Job
+
+普通 `local` 配置会导入 Governance 和 Asset 的专用证书，规则详情的“敏感资产清单”通过双向 TLS 访问 `https://127.0.0.1:55414`。证书准备步骤见[本机规则明细与白名单联调](../../yudao-module-governance/QDATA_MASK_REFERENCE.md#本机规则明细与白名单联调)。
+
+若 IDEA 的 Governance 启动参数仍加载 `runtime/sync-tls/governance-client-tls.yaml`，旧配置会覆盖当前资产接口地址，并把旧证书加入应用的 SSL 健康检查。迁移到 `55414` 时移除这个附加配置。如果旧文件也包含正在使用的本地 XXL-Job 配置，将完整的 `xxl` 配置单独保存到权限为 `0600` 的 `runtime/governance-xxl.yaml`，让启动参数指向这个文件。重启 Governance 后验证 `/actuator/health`、规则详情的敏感资产清单，以及本地 XXL 执行器心跳。
+
+### 旧版独立 Asset 联调（55403）
 
 此通道仅供 Governance 规则详情中的“敏感资产清单”分页调用 Asset `rule-page`，与 DataForge 同步、数据库监控及治理数据权限配置执行无关。只有需要在本机联调这项独立页面功能时才需要启动；规则工作台其余功能仍使用各自的现有接口。
 
@@ -112,7 +120,7 @@ python3 workbench_tls_server.py status
 
 Asset 独立实例仅监听 `127.0.0.1:55403`，不向 Nacos 注册、不启用 XXL-Job，要求客户端证书且只接受配置中固定的 Governance 指纹。客户端固定访问 `https://localhost:55403`。证书新签发时有效期为 30 天；材料不完整、不匹配或不足一小时有效期时准备脚本拒绝继续，不自动修复。私钥、配置和日志均位于被 Git 忽略的 `runtime/sync-tls`，不安装到系统信任库。
 
-普通 Governance 本地运行配置保留以下 **Program arguments**，替换为本目录绝对路径后重启：
+仅在专门联调旧版独立 Asset 的运行配置中设置以下 **Program arguments**，替换为本目录绝对路径后重启：
 
 ```text
 --spring.config.additional-location=file:<本目录绝对路径>/runtime/sync-tls/governance-client-tls.yaml

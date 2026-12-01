@@ -1,9 +1,5 @@
 <script lang="ts" setup>
-import type { FoundationDatabaseApi } from '#/api/dataforge/database';
-import type { SafetyCategoryApi } from '#/api/governance/category';
 import type { SafetyIdentifyApi } from '#/api/governance/identify';
-import type { SafetyLevelApi } from '#/api/governance/level';
-import type { SafetyStaticTaskApi } from '#/api/governance/statictask';
 
 import { reactive, ref } from 'vue';
 
@@ -12,37 +8,34 @@ import { useVbenModal } from '@vben/common-ui';
 import { message, Select, TextArea } from 'antdv-next';
 
 import {
-  getDatabaseSimpleList,
-  getDatabaseTableList,
-} from '#/api/dataforge/database';
-import { getCategoryPage } from '#/api/governance/category';
-import { createFieldTag } from '#/api/governance/identify';
-import { getLevelPage } from '#/api/governance/level';
-import { getSafetyStaticTaskColumnList } from '#/api/governance/statictask';
+  createFieldTag,
+  getTagClassifications,
+  getTagColumns,
+  getTagSources,
+  getTagTables,
+} from '#/api/governance/identify';
 
 defineOptions({ name: 'SafetyFieldTagForm' });
 
 const emit = defineEmits<{ (e: 'success'): void }>();
 
 const model = reactive<SafetyIdentifyApi.FieldTag>({});
-const databases = ref<FoundationDatabaseApi.DatabaseSimple[]>([]);
-const tables = ref<FoundationDatabaseApi.DatabaseTable[]>([]);
-const columns = ref<SafetyStaticTaskApi.TableColumn[]>([]);
-const categories = ref<SafetyCategoryApi.Category[]>([]);
-const levels = ref<SafetyLevelApi.Level[]>([]);
+const databases = ref<SafetyIdentifyApi.Option[]>([]);
+const tables = ref<string[]>([]);
+const columns = ref<SafetyIdentifyApi.Column[]>([]);
+const categories = ref<SafetyIdentifyApi.Option[]>([]);
+const levels = ref<SafetyIdentifyApi.Option[]>([]);
 const tablesLoading = ref(false);
 const columnsLoading = ref(false);
 
 function databaseOptions() {
-  return databases.value.map((db) => ({ label: db.name, value: db.id }));
+  return databases.value.map((db) => ({ label: db.value, value: db.key }));
 }
 
 function tableOptions() {
   return tables.value.map((table) => ({
-    label: table.remarks
-      ? `${table.tableName}（${table.remarks}）`
-      : table.tableName,
-    value: table.tableName,
+    label: table,
+    value: table,
   }));
 }
 
@@ -56,17 +49,32 @@ function columnOptions() {
 }
 
 function categoryOptions() {
-  return categories.value.map((item) => ({ label: item.name, value: item.id }));
+  return categories.value.map((item) => ({
+    label: item.value,
+    value: item.key,
+  }));
 }
 
 function levelOptions() {
   return levels.value.map((item) => ({
-    label: item.safetyName ?? String(item.id),
-    value: item.id,
+    label: item.value,
+    value: item.key,
   }));
 }
 
+let sourceRequest = 0;
+let tableRequest = 0;
+let formRequest = 0;
+
 function resetModel() {
+  formRequest++;
+  sourceRequest++;
+  tableRequest++;
+  tablesLoading.value = false;
+  columnsLoading.value = false;
+  databases.value = [];
+  categories.value = [];
+  levels.value = [];
   Object.assign(model, {
     id: undefined,
     databaseId: undefined,
@@ -90,7 +98,11 @@ function resetModel() {
   columns.value = [];
 }
 
-async function handleDatabaseChange(value: any) {
+async function handleDatabaseChange(value: SafetyIdentifyApi.Id | undefined) {
+  const request = ++sourceRequest;
+  tableRequest++;
+  columnsLoading.value = false;
+  tablesLoading.value = false;
   model.tableName = undefined;
   model.columnName = undefined;
   tables.value = [];
@@ -100,13 +112,16 @@ async function handleDatabaseChange(value: any) {
   }
   tablesLoading.value = true;
   try {
-    tables.value = (await getDatabaseTableList(Number(value))) ?? [];
+    const result = await getTagTables(value);
+    if (request === sourceRequest) tables.value = result ?? [];
   } finally {
-    tablesLoading.value = false;
+    if (request === sourceRequest) tablesLoading.value = false;
   }
 }
 
-async function handleTableChange(value: any) {
+async function handleTableChange(value: string | undefined) {
+  const request = ++tableRequest;
+  columnsLoading.value = false;
   model.columnName = undefined;
   columns.value = [];
   if (!model.databaseId || !value) {
@@ -114,10 +129,10 @@ async function handleTableChange(value: any) {
   }
   columnsLoading.value = true;
   try {
-    columns.value =
-      (await getSafetyStaticTaskColumnList(model.databaseId, value)) ?? [];
+    const result = await getTagColumns(model.databaseId, value);
+    if (request === tableRequest) columns.value = result ?? [];
   } finally {
-    columnsLoading.value = false;
+    if (request === tableRequest) columnsLoading.value = false;
   }
 }
 
@@ -137,7 +152,7 @@ const [ModalComponent, modalApi] = useVbenModal({
       await createFieldTag({ ...model });
       await modalApi.close();
       emit('success');
-      message.success('打标成功，已回写元数据分级与敏感标记');
+      message.success('打标已确认，请查看列表中的元数据回写状态');
     } finally {
       modalApi.unlock();
     }
@@ -148,14 +163,15 @@ const [ModalComponent, modalApi] = useVbenModal({
       return;
     }
     resetModel();
-    const [databaseList, categoryPage, levelPage] = await Promise.all([
-      getDatabaseSimpleList(),
-      getCategoryPage({ pageNo: 1, pageSize: 100 }),
-      getLevelPage({ pageNo: 1, pageSize: 100 }),
+    const request = formRequest;
+    const [databaseList, options] = await Promise.all([
+      getTagSources(),
+      getTagClassifications(),
     ]);
-    databases.value = databaseList ?? [];
-    categories.value = categoryPage.list ?? [];
-    levels.value = levelPage.list ?? [];
+    if (request !== formRequest) return;
+    databases.value = databaseList;
+    categories.value = options.categories;
+    levels.value = options.levels;
   },
 });
 </script>
@@ -232,7 +248,7 @@ const [ModalComponent, modalApi] = useVbenModal({
         <TextArea v-model:value="model.remark" :rows="2" placeholder="选填" />
       </div>
       <div class="form-item__tip">
-        人工打标视为已确认，保存后立即回写元数据字段的安全分级与敏感标记
+        元数据尚未采集时，标签会保留为待回写。采集完成后可在列表中重试。
       </div>
     </div>
   </ModalComponent>

@@ -19,6 +19,7 @@ const fields = computed<DetailFieldItem[]>(() => {
   const row = detail.value;
   return [
     { key: 'id', label: '编号', value: row?.id },
+    { key: 'accessRequestId', label: '业务访问关联号', value: row?.accessRequestId },
     { key: 'userName', label: '访问用户', value: row?.userName },
     { key: 'userId', label: '用户编号', value: row?.userId },
     {

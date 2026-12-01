@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.dataforge.service.etl;
 
+import cn.iocoder.yudao.module.governance.api.permission.dto.SafetyOperation;
+import cn.iocoder.yudao.module.governance.api.permission.SafetyOperationApi;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import cn.iocoder.yudao.framework.dbswitch.core.service.SqlScriptPlan;
@@ -25,6 +27,9 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
 /** ETL 操作权限与连接绑定；SQL 解析和标识符复用 DB Switch。 */
 @Service
 public class EtlNodeAccessService {
+
+    @Resource
+    private SafetyOperationApi accessPolicy;
 
     @Resource
     private ExecutionAccessService executionAccessService;
@@ -104,7 +109,7 @@ public class EtlNodeAccessService {
                         "设计期 SQL 字段推导仅支持已验证数据库的单表列投影与受限条件，不支持多语句、CTE、JOIN、函数或写语句");
             }
             config.set("ifSql", 1);
-            config.set("sql", requested.getNormalizedSql());
+            config.set("sql", accessPolicy.checkedPlan(SafetyOperation.query(actor, databaseId, requested.getNormalizedSql())).sql());
             node.setNodeJson(config.toString());
         }
         // 解析器闭包捕获请求本地凭据，不提供描述性 toString。
@@ -123,6 +128,8 @@ public class EtlNodeAccessService {
         if (actor == null) {
             throw exception(OPERATION_PERMISSION_DENIED);
         }
+        record ReadPlan(SafetyOperation operation, SafetyOperation.Plan plan) {}
+        var plans = new java.util.concurrent.ConcurrentHashMap<String, ReadPlan>();
         return new cn.iocoder.yudao.framework.etl.core.connection.EtlReadPolicyPort() {
             /**
              * 获取ETL节点访问的重写。
@@ -134,7 +141,10 @@ public class EtlNodeAccessService {
              */
             public String rewrite(String nodeNo, Long databaseId, String sql) {
                 executionAccessService.requireDatabase(databaseId);
-                return queries.normalizeSelect(databaseId, sql);
+                var operation = SafetyOperation.query(actor, databaseId, queries.normalizeSelect(databaseId, sql));
+                var policy = accessPolicy.checkedPlan(operation);
+                plans.put(nodeNo, new ReadPlan(operation, policy));
+                return policy.sql();
             }
 
             /**
@@ -148,7 +158,11 @@ public class EtlNodeAccessService {
              */
             public List<Map<String, Object>> filter(String nodeNo, Long databaseId, String sql,
                     List<Map<String, Object>> rows) {
-                return rows;
+                var read = plans.get(nodeNo);
+                if (read == null || !Objects.equals(databaseId, read.operation().databaseId()) || !sql.equals(read.plan().sql())) {
+                    throw exception(OPERATION_PERMISSION_DENIED);
+                }
+                return accessPolicy.applyPlan(read.operation(), read.plan(), rows);
             }
 
             /**
@@ -163,7 +177,7 @@ public class EtlNodeAccessService {
              */
             public List<Map<String, Object>> filter(String nodeNo, Long databaseId, String sql,
                     List<Map<String, Object>> rows, String originalSql) {
-                return rows;
+                return filter(nodeNo, databaseId, sql, rows);
             }
         };
     }
@@ -215,6 +229,8 @@ public class EtlNodeAccessService {
                     queries.normalizeSelect(databaseId, sql);
                 }
                 if (script) {
+                    accessPolicy.checkedPlan(new SafetyOperation(actor, databaseId, SafetyOperation.Kind.SCRIPT,
+                            null, null, null, null));
                     scripts.put(node.getNo(), new EtlSqlScriptBinding(databaseId, plan));
                 }
             } else if (StrUtil.isNotBlank(config.getStr("tableName"))) {
@@ -231,6 +247,8 @@ public class EtlNodeAccessService {
                             table.getTableReference())) {
                         throw exception(ETL_PIPELINE_GRAPH_INVALID, "目标表物理身份不可用");
                     }
+                    accessPolicy.checkedPlan(new SafetyOperation(actor, databaseId, SafetyOperation.Kind.FULL_WRITE,
+                            table.getSchemaName(), table.getTableName(), null, null));
                     reference = table.getTableReference();
                 } else {
                     var connection = connectionResolverAdapter.resolve(databaseId);

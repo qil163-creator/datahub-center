@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import type { FoundationDatabaseApi } from '#/api/dataforge/database';
+import type { SafetyIdentifyApi } from '#/api/governance/identify';
 
 import { ref } from 'vue';
 
@@ -8,35 +8,37 @@ import { useVbenModal } from '@vben/common-ui';
 import { message, Select } from 'antdv-next';
 
 import {
-  getDatabaseSimpleList,
-  getDatabaseTableList,
-} from '#/api/dataforge/database';
-import { triggerSafetyScan } from '#/api/governance/identify';
+  getTagSources,
+  getTagTables,
+  triggerSafetyScan,
+} from '#/api/governance/identify';
 
 defineOptions({ name: 'SafetyScanModal' });
 
 const emit = defineEmits<{ (e: 'success'): void }>();
 
-const databases = ref<FoundationDatabaseApi.DatabaseSimple[]>([]);
-const tables = ref<FoundationDatabaseApi.DatabaseTable[]>([]);
+const databases = ref<SafetyIdentifyApi.Option[]>([]);
+const tables = ref<string[]>([]);
 const tablesLoading = ref(false);
-const databaseId = ref<number>();
+const databaseId = ref<SafetyIdentifyApi.Id>();
 const tableNames = ref<string[]>([]);
 
 function databaseOptions() {
-  return databases.value.map((db) => ({ label: db.name, value: db.id }));
+  return databases.value.map((db) => ({ label: db.value, value: db.key }));
 }
 
 function tableOptions() {
   return tables.value.map((table) => ({
-    label: table.remarks
-      ? `${table.tableName}（${table.remarks}）`
-      : table.tableName,
-    value: table.tableName,
+    label: table,
+    value: table,
   }));
 }
 
-async function handleDatabaseChange(value: any) {
+let tableRequest = 0;
+let openRequest = 0;
+async function handleDatabaseChange(value: SafetyIdentifyApi.Id | undefined) {
+  const request = ++tableRequest;
+  tablesLoading.value = false;
   tableNames.value = [];
   tables.value = [];
   if (!value) {
@@ -44,9 +46,10 @@ async function handleDatabaseChange(value: any) {
   }
   tablesLoading.value = true;
   try {
-    tables.value = (await getDatabaseTableList(Number(value))) ?? [];
+    const result = await getTagTables(value);
+    if (request === tableRequest) tables.value = result;
   } finally {
-    tablesLoading.value = false;
+    if (request === tableRequest) tablesLoading.value = false;
   }
 }
 
@@ -71,13 +74,17 @@ const [ModalComponent, modalApi] = useVbenModal({
     }
   },
   async onOpenChange(isOpen: boolean) {
+    const request = ++openRequest;
     if (!isOpen) {
+      tableRequest++;
+      tablesLoading.value = false;
       databaseId.value = undefined;
       tableNames.value = [];
       tables.value = [];
       return;
     }
-    databases.value = (await getDatabaseSimpleList()) ?? [];
+    const result = await getTagSources();
+    if (request === openRequest) databases.value = result;
   },
 });
 </script>

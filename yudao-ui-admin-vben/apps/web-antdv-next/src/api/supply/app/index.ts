@@ -152,8 +152,8 @@ export function deleteSupplyApp(id: SupplyAppApi.Id) {
   return requestClient.delete('/supply/app/delete', { params: { id } });
 }
 
-export function updateSupplyAppStatus(id: SupplyAppApi.Id, appStatus: number) {
-  return requestClient.put('/supply/app/update-status', undefined, {
+export function updateSupplyAppStatus(id: SupplyAppApi.Id, appStatus: 0 | 1 | 2) {
+  return requestClient.put<boolean>('/supply/app/update-status', undefined, {
     params: { appStatus, id },
   });
 }

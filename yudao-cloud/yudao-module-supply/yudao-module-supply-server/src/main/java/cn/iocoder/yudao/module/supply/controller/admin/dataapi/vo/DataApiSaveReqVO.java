@@ -156,8 +156,13 @@ public class DataApiSaveReqVO {
     @Schema(description = "API 负责人")
     private Long ownerUserId;
 
-    @Schema(description = "乐观锁版本")
+    @Schema(description = "编辑时看到的控制版本，缺省按初始版本 0 校验")
+    @jakarta.validation.constraints.Min(0)
     private Integer rowVersion;
+
+    @Schema(description = "编辑时看到的草稿修订号，缺省按初始修订 0 校验")
+    @jakarta.validation.constraints.Min(0)
+    private Integer draftRevision;
 
     @Schema(description = "请求参数定义项")
     @Data

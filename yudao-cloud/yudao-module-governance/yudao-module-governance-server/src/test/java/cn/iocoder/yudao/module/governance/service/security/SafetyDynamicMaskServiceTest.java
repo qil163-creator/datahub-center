@@ -113,6 +113,7 @@ class SafetyDynamicMaskServiceTest extends BaseMockitoUnitTest {
         assertNotNull(resp.getPolicyFingerprint());
         ArgumentCaptor<SafetyAccessLogCreateReqDTO> audit = ArgumentCaptor.forClass(SafetyAccessLogCreateReqDTO.class);
         verify(accessLogService).recordAccessLog(audit.capture());
+        assertEquals(1, audit.getValue().getColumnCount());
         assertEquals("phone", audit.getValue().getSensitiveColumns());
         assertFalse(audit.getValue().toString().contains("13800000000"), "审计不得包含原值");
     }
@@ -226,7 +227,11 @@ class SafetyDynamicMaskServiceTest extends BaseMockitoUnitTest {
         var resp = service.maskRows(request(1L, column("phone", PHONE)));
         assertFalse(resp.getEnabled());
         assertEquals("13800000000", resp.getRows().getFirst().get("phone"));
-        verify(resolver, never()).resolve(anyCollection(), anyCollection());
+        ArgumentCaptor<SafetyAccessLogCreateReqDTO> audit = ArgumentCaptor.forClass(SafetyAccessLogCreateReqDTO.class);
+        verify(accessLogService).recordAccessLog(audit.capture());
+        assertEquals(0, audit.getValue().getMaskedFlag());
+        assertEquals(1, audit.getValue().getColumnCount());
+        verify(whitelistService, never()).getMaskExemptStrict(any(), anyString());
     }
 
     @Test

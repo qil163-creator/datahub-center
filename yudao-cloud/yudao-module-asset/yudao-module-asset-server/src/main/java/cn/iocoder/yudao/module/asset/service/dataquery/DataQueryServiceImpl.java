@@ -17,14 +17,10 @@ import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryReqDTO;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.RestrictedSelectRespDTO;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryTableRespDTO;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryColumnsReqDTO;
-import cn.iocoder.yudao.module.governance.api.security.SafetySecurityApi;
-import cn.iocoder.yudao.module.governance.api.security.dto.SafetyAccessLogCreateReqDTO;
 import jakarta.annotation.Resource;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
 
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -36,7 +32,6 @@ import static cn.iocoder.yudao.module.asset.enums.ErrorCodeConstants.MARKET_QUER
 
 @Service
 @Validated
-@Slf4j
 public class DataQueryServiceImpl implements DataQueryService {
 
     @Resource
@@ -44,9 +39,6 @@ public class DataQueryServiceImpl implements DataQueryService {
 
     @Resource
     private DatabaseApi databaseApi;
-
-    @Resource
-    private SafetySecurityApi safetySecurityApi;
 
     @Resource
     private AssetAccessGuard assetAccessGuard;
@@ -286,7 +278,6 @@ public class DataQueryServiceImpl implements DataQueryService {
                         marketAccessService.filterPreview(result, authorization.fieldScope());
                     }
                     result.setElapsedMs(System.currentTimeMillis() - startTime);
-                    recordQueryAccess(reqVO, tableName);
                     if (authorization != null) {
                         marketAccessService.assertStillCurrent(authorization);
                     } else {
@@ -308,24 +299,6 @@ public class DataQueryServiceImpl implements DataQueryService {
             return databaseApi.parseRestrictedSelect(request).getCheckedData();
         } catch (RuntimeException ex) {
             throw exception(MARKET_QUERY_SQL_REJECTED);
-        }
-    }
-
-    /**
-     * 记录数据查询的查询访问。
-     */
-    private void recordQueryAccess(DataQueryExecuteReqVO reqVO, String tableName) {
-        try {
-            SafetyAccessLogCreateReqDTO logReq = new SafetyAccessLogCreateReqDTO();
-            logReq.setUserId(SecurityFrameworkUtils.getLoginUserId());
-            logReq.setAccessType(SafetyAccessLogCreateReqDTO.ACCESS_TYPE_QUERY);
-            logReq.setResourceName("数据查询工作台");
-            logReq.setDatabaseId(reqVO.getDatasourceId());
-            logReq.setTableName(tableName);
-            logReq.setAccessTime(LocalDateTime.now());
-            safetySecurityApi.recordAccessLog(logReq);
-        } catch (Exception ex) {
-            log.warn("[recordQueryAccess][查询访问日志写入失败：{}]", ex.getMessage());
         }
     }
 
