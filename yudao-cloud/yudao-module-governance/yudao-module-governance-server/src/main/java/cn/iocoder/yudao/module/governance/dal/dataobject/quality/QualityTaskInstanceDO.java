@@ -74,6 +74,21 @@ public class QualityTaskInstanceDO extends BaseDO {
     /** 实例状态：RUNNING/SUCCESS/FAILED */
     private String instanceStatus;
 
+    /** 领取实例的 Worker 分组 */
+    private String workerGroup;
+
+    /** 队列优先级 */
+    private String priority;
+
+    /** 本次尝试最早可执行时间 */
+    private LocalDateTime dueAt;
+
+    /** 已开始执行的尝试次数 */
+    private Integer attemptCount;
+
+    /** 首次执行时间 */
+    private LocalDateTime firstStartTime;
+
     /** 调度时间 */
     private LocalDateTime scheduleTime;
 

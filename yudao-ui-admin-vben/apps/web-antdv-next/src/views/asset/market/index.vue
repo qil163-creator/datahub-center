@@ -38,6 +38,7 @@ import {
 import {
   getMarketMartPage,
   getMarketMartStatistics,
+  getMarketMartTopics,
   updateMarketMartFavorite,
 } from '#/api/asset/market';
 import { getMarketCategorySimpleList } from '#/api/asset/marketcategory';
@@ -84,6 +85,7 @@ let pageEpoch = 0;
 const listGuard = createLatestWins();
 const statisticsGuard = createLatestWins();
 const categoryGuard = createLatestWins();
+const topicGuard = createLatestWins();
 const rows = ref<MarketApi.Resource[]>([]);
 const statistics = ref<MarketApi.MartStatistics>();
 const categories = ref<AssetMarketCategoryApi.MarketCategory[]>([]);
@@ -113,16 +115,9 @@ const query = reactive<MarketApi.MartPageReq>({
   favoriteOnly: false,
 });
 const total = ref(0);
-const selectedTopic = ref('RECOMMENDED');
-const recommendations = [
-  { key: 'RECOMMENDED', name: '重点推荐', count: 12 },
-  { key: 'FREQUENT', name: '高频接入', count: 16 },
-  { key: 'NEW', name: '新上线资产', count: 8 },
-];
-function selectTopic(key: string) {
-  selectedTopic.value = key;
-  search();
-}
+const topics = ref<MarketApi.MartTopic[]>([]);
+const topicsError = ref(false);
+const topicsLoading = ref(false);
 function primaryType(asset: MarketApi.Resource) {
   return asset.primaryDeliveryType ?? asset.assetType;
 }
@@ -263,6 +258,23 @@ async function loadStatistics() {
     }
   }
 }
+async function loadTopics() {
+  if (!active || !canQuery.value) return;
+  const ticket = topicGuard.next();
+  topicsLoading.value = true;
+  topicsError.value = false;
+  try {
+    const result = await getMarketMartTopics();
+    if (ticket.isCurrent()) topics.value = result;
+  } catch {
+    if (ticket.isCurrent()) {
+      topics.value = [];
+      topicsError.value = true;
+    }
+  } finally {
+    if (ticket.isCurrent()) topicsLoading.value = false;
+  }
+}
 async function loadCategories() {
   if (!active || !canQuery.value) return;
   const ticket = categoryGuard.next();
@@ -341,6 +353,10 @@ function reset() {
   listGuard.invalidate();
   statisticsGuard.invalidate();
   categoryGuard.invalidate();
+  topicGuard.invalidate();
+  topics.value = [];
+  topicsError.value = false;
+  topicsLoading.value = false;
   categoryLoading.value = false;
   pageEpoch++;
   rows.value = [];
@@ -359,6 +375,7 @@ function refresh() {
   void loadAssets();
   void loadStatistics();
   void loadCategories();
+  void loadTopics();
 }
 function activate() {
   active = true;
@@ -545,15 +562,21 @@ function assetImage(name: string) {
           </section>
           <section class="mart-filter mart-filter--topics">
             <h2>推荐专题</h2>
+            <div v-if="topicsError">
+              专题读取失败。<Button type="link" @click="loadTopics">重试</Button>
+            </div>
+            <Spin v-else-if="topicsLoading && !topics.length" size="small" />
+            <span v-else-if="!topics.length">暂无专题</span>
             <button
-              v-for="topic in recommendations"
-              :key="topic.key"
+              v-for="topic in topics"
+              :key="topic.id"
               type="button"
               class="mart-topic"
-              :class="{ 'mart-topic--active': selectedTopic === topic.key }"
-              @click="selectTopic(topic.key)"
+              :aria-pressed="sameResourceId(query.marketCategoryId, topic.id)"
+              :class="{ 'mart-topic--active': sameResourceId(query.marketCategoryId, topic.id) }"
+              @click="selectCategory(sameResourceId(query.marketCategoryId, topic.id) ? [] : [topic.id])"
             >
-              <span>{{ topic.name }}</span><span>{{ topic.count }}</span>
+              <span>{{ topic.name }}</span><span>{{ marketCount(topic.assetCount) }}</span>
             </button>
           </section>
           <section class="mart-filter mart-filter--tree subtle-tree-scrollbar">

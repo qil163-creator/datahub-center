@@ -35,6 +35,7 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -55,6 +56,7 @@ class MarketDemandConfirmationPostgresTest extends SharingPostgresSupport {
     private MarketDemandMatchMapper matches;
     private MarketResourceApplyMapper applications;
     private DataAssetMapper assets;
+    private final MarketDeliveryService delivery = mock(MarketDeliveryService.class);
     private final MarketObjectGuard guard = mock(MarketObjectGuard.class);
     private final NotifyMessageSendApi notifications = mock(NotifyMessageSendApi.class);
 
@@ -84,7 +86,7 @@ class MarketDemandConfirmationPostgresTest extends SharingPostgresSupport {
                 CREATE TABLE dh_market_demand_match (
                   id bigint PRIMARY KEY, tenant_id bigint NOT NULL DEFAULT 1, demand_id bigint, asset_id bigint,
                   match_type int, match_score numeric, match_note varchar, status int, apply_id bigint,
-                  matcher_user_id bigint, confirm_user_id bigint, confirm_time timestamp, confirm_note varchar,
+                  matcher_user_id bigint, confirm_user_id bigint, confirm_time timestamp, confirm_note varchar, linked_grant_columns text,
                   creator varchar, updater varchar, create_time timestamp, update_time timestamp,
                   deleted smallint NOT NULL DEFAULT 0);
                 INSERT INTO dh_market_demand_match(id,demand_id,asset_id,status,matcher_user_id)
@@ -135,6 +137,13 @@ class MarketDemandConfirmationPostgresTest extends SharingPostgresSupport {
         ReflectionTestUtils.setField(target, "matchMapper", matches);
         ReflectionTestUtils.setField(target, "assetMapper", assets);
         ReflectionTestUtils.setField(target, "applyService", applyService);
+        ReflectionTestUtils.setField(target, "applyMapper", applications);
+        var access = new MarketAccessServiceImpl();
+        ReflectionTestUtils.setField(access, "applyMapper", applications);
+        ReflectionTestUtils.setField(access, "assetMapper", assets);
+        ReflectionTestUtils.setField(target, "accessService", access);
+        ReflectionTestUtils.setField(target, "deliveryService", delivery);
+        when(delivery.isConfirmedApply(any())).thenReturn(true);
         ReflectionTestUtils.setField(target, "objectGuard", guard);
         ReflectionTestUtils.setField(target, "notifyHelper", notify);
         var proxy = new ProxyFactory(target);
@@ -235,6 +244,17 @@ class MarketDemandConfirmationPostgresTest extends SharingPostgresSupport {
     void physicallyDeletedDemandCannotLeaveConfirmedMatchOrDraft(String mode) throws Exception {
         deny(race(mode, () -> sql("DELETE FROM dh_market_demand WHERE id=1")));
         assertNoConfirmation();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CREATE", "ACCEPT", "REJECT"})
+    void pendingMatchCannotReopenAcceptedDemand(String mode) throws Exception {
+        sql("UPDATE dh_market_demand SET status=3,acceptance_status=1,accepted_apply_id=77,"
+                + "accepted_time='2024-01-01' WHERE id=1");
+        deny(confirmAsOwner(mode));
+        assertNoConfirmation();
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand WHERE id=1 AND status=3 AND acceptance_status=1"
+                + " AND accepted_apply_id=77 AND accepted_time='2024-01-01'")).isEqualTo(1);
     }
 
     @Test
@@ -1035,6 +1055,195 @@ class MarketDemandConfirmationPostgresTest extends SharingPostgresSupport {
         assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply")).isEqualTo(1);
         assertThat(scalar("SELECT count(*) FROM dh_market_check_process")).isZero();
         verify(notifications, times(2)).sendSingleMessageToAdmin(any());
+    }
+
+    @Test
+    void confirmedExplicitGrantCanBeAcceptedWithoutCreatingOrChangingAnApplication() throws Exception {
+        seedExplicitGrant();
+        var options = service.listGrantOptions(5L);
+        assertThat(options).singleElement().satisfies(option -> {
+            assertThat(option.getApplyId()).isEqualTo(90L);
+            assertThat(option.getApprovedColumns()).containsExactly("id", "Label");
+            assertThat(option.getApplyNo()).isEqualTo("EXIST-90");
+        });
+        var request = explicitGrantRequest();
+        service.confirmMatch(request);
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand_match WHERE id=5 AND status=1 AND apply_id=90"
+                + " AND confirm_user_id=11 AND confirm_time IS NOT NULL"
+                + " AND linked_grant_columns::jsonb='[\"Label\"]'::jsonb")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand WHERE id=1 AND status=3 AND acceptance_status=0")).isOne();
+        assertThatThrownBy(() -> service.confirmMatch(request)).isInstanceOf(ServiceException.class);
+        service.acceptDemand(1L);
+        service.acceptDemand(1L);
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand WHERE id=1 AND status=3 AND acceptance_status=1"
+                + " AND accepted_apply_id=90 AND accepted_time IS NOT NULL")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply WHERE id=90 AND demand_id=99"
+                + " AND revision=1 AND source_revision=1 AND field_scope='*' AND status=2 AND if_auth=1")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_check_process")).isZero();
+        verify(notifications, times(1)).sendSingleMessageToAdmin(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"apply_user_id=12", "asset_id=9", "paused=1", "if_auth=0", "status=0",
+            "status=6", "deleted=1", "source_work_order_id=777", "catalog_version_id=52",
+            "apply_start_time='2100-01-01'", "apply_end_time='2000-01-01'", "snapshot='{}'",
+            "snapshot=replace(snapshot,'v1','v2')"})
+    void invalidExplicitGrantIsExcludedFromOptionsAndRefusedAtConfirmation(String change) throws Exception {
+        seedExplicitGrant();
+        sql("UPDATE dh_market_resource_apply SET " + change + " WHERE id=90");
+        assertThat(service.listGrantOptions(5L)).isEmpty();
+        assertThatThrownBy(() -> service.confirmMatch(explicitGrantRequest())).isInstanceOf(ServiceException.class);
+        assertReuseNotConfirmed();
+    }
+
+    @Test
+    void unconfirmedDeliveryAfterExplicitGrantListingRollsBackMatch() throws Exception {
+        seedExplicitGrant();
+        assertThat(service.listGrantOptions(5L)).hasSize(1);
+        when(delivery.isConfirmedApply(any())).thenReturn(false);
+        assertThat(service.listGrantOptions(5L)).isEmpty();
+        assertThatThrownBy(() -> service.confirmMatch(explicitGrantRequest())).isInstanceOf(ServiceException.class);
+        assertReuseNotConfirmed();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"status=4", "status=5", "status=6", "acceptance_status=1", "apply_user_id=12"})
+    void terminalOrTransferredDemandCannotChooseAnExplicitGrant(String change) throws Exception {
+        seedExplicitGrant();
+        sql("UPDATE dh_market_demand SET " + change + " WHERE id=1");
+        assertThatThrownBy(() -> service.listGrantOptions(5L)).isInstanceOf(ServiceException.class);
+        assertThatThrownBy(() -> service.confirmMatch(explicitGrantRequest())).isInstanceOf(ServiceException.class);
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand_match WHERE id=5 AND status=0 AND apply_id IS NULL")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_check_process")).isZero();
+        verifyNoInteractions(notifications);
+    }
+
+    @Test
+    void failedCommitRollsBackExplicitGrantBindingAndSendsNoNotification() throws Exception {
+        seedExplicitGrant();
+        sql("""
+                CREATE FUNCTION fail_explicit_grant_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                  RAISE EXCEPTION 'test explicit grant commit failure';
+                  RETURN NULL;
+                END $$;
+                CREATE CONSTRAINT TRIGGER fail_explicit_grant_commit AFTER UPDATE ON dh_market_demand_match
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_explicit_grant_commit();
+                """);
+        assertThatThrownBy(() -> service.confirmMatch(explicitGrantRequest())).isInstanceOf(RuntimeException.class);
+        assertReuseNotConfirmed();
+        assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply WHERE id=90 AND revision=1"
+                + " AND demand_id=99 AND status=2")).isOne();
+    }
+
+    static Stream<Arguments> invalidExplicitGrantScopes() {
+        return Stream.of(Arguments.of((Object) null), Arguments.of(List.of()), Arguments.of(List.of("Label", "Label")),
+                Arguments.of(List.of("id", "secret")), Arguments.of(List.of("label")), Arguments.of(List.of("*")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidExplicitGrantScopes")
+    void choosingExplicitGrantRequiresNonemptyExactSubsetOfFrozenColumns(List<String> columns) throws Exception {
+        seedExplicitGrant();
+        var request = explicitGrantRequest();
+        request.setRequiredColumns(columns);
+        assertThatThrownBy(() -> service.confirmMatch(request)).isInstanceOf(ServiceException.class);
+        assertReuseNotConfirmed();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CREATE", "REJECT"})
+    void choosingExplicitGrantCannotBeCombinedWithDraftCreationOrRejection(String mode) throws Exception {
+        seedExplicitGrant();
+        var request = explicitGrantRequest();
+        request.setCreateApply(mode.equals("CREATE"));
+        if (mode.equals("REJECT")) request.setStatus(MarketDemandMatchDO.STATUS_REJECTED);
+        assertThatThrownBy(() -> service.confirmMatch(request)).isInstanceOf(ServiceException.class);
+        assertReuseNotConfirmed();
+    }
+
+    @Test
+    void narrowedExplicitGrantCannotAcceptDemandAfterBinding() throws Exception {
+        seedExplicitGrant();
+        service.confirmMatch(explicitGrantRequest());
+        // 申请原表单仍为 *，授权仍在有效期内，但批准证据已撤掉该需求绑定的 Label。
+        sql("UPDATE dh_market_resource_apply SET snapshot=replace(snapshot,',\"Label\"',''),"
+                + " source_revision=source_revision+1 WHERE id=90");
+        assertThatThrownBy(() -> service.acceptDemand(1L)).isInstanceOf(ServiceException.class);
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand WHERE id=1 AND acceptance_status=0"
+                + " AND accepted_apply_id IS NULL AND accepted_time IS NULL")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand_match WHERE id=5 AND status=1 AND apply_id=90"
+                + " AND linked_grant_columns::jsonb='[\"Label\"]'::jsonb")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply")).isOne();
+        assertThat(scalar("SELECT count(*) FROM dh_market_check_process")).isZero();
+    }
+
+    @Test
+    void invalidatedExplicitGrantDoesNotHideAnEligibleMatchDuringAcceptance() throws Exception {
+        seedExplicitGrant();
+        sql("""
+                UPDATE dh_market_demand_match SET demand_id=1,asset_id=9 WHERE id=6;
+                INSERT INTO dh_market_resource_apply(id,apply_no,title,apply_user_id,asset_id,asset_type,
+                    status,if_auth,paused,revision,source_revision,field_scope,catalog_version_id,snapshot)
+                SELECT 91,'EXIST-91',title,apply_user_id,9,asset_type,status,if_auth,paused,revision,
+                    source_revision,field_scope,catalog_version_id,
+                    jsonb_set(snapshot::jsonb,'{assetId}','"9"')::text FROM dh_market_resource_apply WHERE id=90;
+                """);
+        service.confirmMatch(explicitGrantRequest());
+        var newerMatch = explicitGrantRequest();
+        newerMatch.setId(6L);
+        newerMatch.setExistingApplyId(91L);
+        service.confirmMatch(newerMatch);
+        sql("UPDATE dh_market_resource_apply SET snapshot=jsonb_set(snapshot::jsonb,'{frozenColumns}',"
+                + "'[\"id\"]')::text,source_revision=2 WHERE id=91");
+        service.acceptDemand(1L);
+        assertThat(scalar("SELECT accepted_apply_id FROM dh_market_demand WHERE id=1")).isEqualTo(90L);
+        assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply")).isEqualTo(2);
+        assertThat(scalar("SELECT count(*) FROM dh_market_check_process")).isZero();
+    }
+
+    @Test
+    void pendingExplicitGrantConfirmationSeesRevocationCommittedByTheGrantLockOwner() throws Exception {
+        seedExplicitGrant();
+        assertThat(service.listGrantOptions(5L)).hasSize(1);
+        try (var workers = Executors.newSingleThreadExecutor(); var blocker = open()) {
+            blocker.setAutoCommit(false);
+            try (var statement = blocker.createStatement()) {
+                statement.executeUpdate("UPDATE dh_market_resource_apply SET if_auth=0 WHERE id=90");
+            }
+            var confirmation = workers.submit(() -> {
+                try { service.confirmMatch(explicitGrantRequest()); return null; }
+                catch (ServiceException denied) { return denied; }
+            });
+            try {
+                awaitBlockedSql(confirmation, "%FROM dh_market_resource_apply%FOR UPDATE%", "explicit grant revocation");
+            } finally {
+                blocker.commit();
+            }
+            assertThat(confirmation.get(12, TimeUnit.SECONDS)).isNotNull();
+        }
+        assertReuseNotConfirmed();
+        assertThat(scalar("SELECT count(*) FROM dh_market_resource_apply WHERE id=90 AND if_auth=0")).isOne();
+    }
+
+    private void seedExplicitGrant() throws Exception {
+        sql("""
+                INSERT INTO dh_market_resource_apply(id,apply_no,title,apply_user_id,asset_id,asset_type,
+                    demand_id,status,if_auth,paused,revision,source_revision,apply_start_time,apply_end_time,
+                    field_scope,catalog_version_id,snapshot)
+                VALUES(90,'EXIST-90','授权工单',11,8,1,99,2,1,0,1,1,'2000-01-01','2100-01-01','*',51,
+                  '{"assetId":"8","assetVersion":"v1","catalogVersionId":"51","publishedSnapshotId":"41",
+                    "databaseId":"61","schemaName":"public","tableName":"table","frozenColumns":["id","Label"]}');
+                """);
+    }
+
+    private static MarketDemandMatchConfirmReqVO explicitGrantRequest() {
+        var request = request("ACCEPT");
+        request.setExistingApplyId(90L);
+        request.setRequiredColumns(List.of("Label"));
+        return request;
     }
 
     private void assertReuseNotConfirmed() throws Exception {

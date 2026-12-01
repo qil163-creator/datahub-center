@@ -79,6 +79,7 @@ const user = useUserStore();
 const { hasAccessByCodes } = useAccess();
 // 读取只需 query；写接口是 grant OR update，不误套历史核查的 AND 权限。
 const canQuery = computed(() => hasAccessByCodes(['supply:app:query']));
+const canReadAppKey = computed(() => hasAccessByCodes(['supply:app:update']));
 const canManage = computed(() =>
   hasAccessByCodes(['supply:app:grant', 'supply:app:update']),
 );
@@ -155,7 +156,7 @@ const headerFields = computed<DetailFieldItem[]>(() => {
       label: '应用状态',
       value: formatSupplyAppStatus(row.appStatus),
     },
-    { key: 'appKey', label: 'AppKey', value: row.appKey, span: 2 },
+    { key: 'appKey', label: 'AppKey', value: canReadAppKey.value ? row.appKey : '无查看权限', span: 2 },
     {
       key: 'secretHint',
       label: 'AppSecret',
@@ -819,7 +820,7 @@ function grantValidityText(row: SupplyAppApi.AppApi) {
         size="small"
       >
         <DescriptionsItem label="AppKey">
-          {{ detail.appKey || '-' }}
+          {{ canReadAppKey ? detail.appKey || '-' : '无查看权限' }}
         </DescriptionsItem>
         <DescriptionsItem label="应用图标">
           <Image

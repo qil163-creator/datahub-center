@@ -141,6 +141,13 @@ public class MarketDemandController {
         return success(marketDemandService.matchDemand(reqVO));
     }
 
+    @GetMapping("/match/grant-options")
+    @Operation(summary = "查询可用于当前匹配的已有授权")
+    @PreAuthorize("@ss.hasPermission('asset:demand:submit')")
+    public CommonResult<List<MarketDemandGrantOptionRespVO>> listGrantOptions(@RequestParam("matchId") Long matchId) {
+        return success(marketDemandService.listGrantOptions(matchId));
+    }
+
     /**
      * 需求方确认匹配。
      */

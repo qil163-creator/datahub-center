@@ -33,6 +33,8 @@ public class QualityIssueRowPageRespVO {
 
         private String remark;
 
+        private Long workOrderId;
+
         private Boolean processable;
     }
 }

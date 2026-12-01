@@ -37,6 +37,12 @@ const row = (id = '9007199254740993', status = 1): AssetTagApi.Tag => ({
   revision: 7,
   status,
 });
+it('loads the first tag page before the table instance mounts', async () => {
+  const tag = row();
+  mock.page.mockResolvedValue({ list: [tag], total: 1 });
+  const state = await mount();
+  expect(state.rows).toEqual([tag]);
+});
 it('sends free-text creator and category IDs through server filtering and resets the tree selection', async () => {
   const s = await mount();
   s.query.creatorName = ' 创建人甲 ';

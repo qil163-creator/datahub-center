@@ -32,7 +32,7 @@ type HistoryFilter = {
   operation?: GovernanceMasterManageApi.Operation;
   status?: GovernanceMasterManageApi.ApprovalStatus;
 };
-type HistoryRow = Partial<GovernanceMasterManageApi.Approval> &
+type HistoryRow = Partial<GovernanceMasterManageApi.ApprovalListItem> &
   Partial<GovernanceMasterManageApi.ChangeLog> & {
     id: GovernanceMasterManageApi.Id;
   };

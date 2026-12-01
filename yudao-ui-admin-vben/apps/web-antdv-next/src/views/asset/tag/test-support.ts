@@ -73,7 +73,7 @@ vi.mock('#/adapter/business-vxe-table', () => ({
     mock.gridEvents = options.gridEvents;
     return [
       defineComponent({ setup: () => () => null }),
-      { grid: { clearCheckboxRow: vi.fn() }, setLoading: vi.fn() },
+      { grid: {}, setLoading: vi.fn() },
     ];
   },
 }));

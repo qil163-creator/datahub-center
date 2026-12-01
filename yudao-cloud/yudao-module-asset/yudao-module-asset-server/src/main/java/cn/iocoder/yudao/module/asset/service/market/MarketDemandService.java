@@ -52,6 +52,9 @@ public interface MarketDemandService {
      */
     Long matchDemand(MarketDemandMatchSaveReqVO reqVO);
 
+    /** 查询当前需求方可以显式关联到该待确认匹配的已有授权。 */
+    List<MarketDemandGrantOptionRespVO> listGrantOptions(Long matchId);
+
     /**
      * 需求方确认匹配。
      */

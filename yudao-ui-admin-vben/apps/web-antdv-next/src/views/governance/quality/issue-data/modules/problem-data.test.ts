@@ -51,6 +51,9 @@ vi.mock('#/api/governance/quality/issue', () => ({
   getIssueRows: vi.fn(),
   actOnIssueRows: vi.fn(),
 }));
+vi.mock('../../work-order/modules/resolution.vue', () => ({
+  default: defineComponent({ setup: () => () => null }),
+}));
 vi.mock('../../repair-order/modules/form.vue', () => ({
   default: defineComponent({
     setup: (_, { expose }) => {
@@ -327,6 +330,42 @@ describe('问题数据处理边界', () => {
     });
     expect(api.getIssueRows).toHaveBeenCalledTimes(2);
     expect(harness.success).toHaveBeenCalledWith('已忽略问题');
+  });
+  it.each([
+    ['重新修复', 'UNPROCESSED', 'RETRY_REPAIR'],
+    ['撤销已忽略', 'IGNORED', 'UNDO_IGNORE'],
+    ['撤销暂缓修复', 'DEFERRED', 'UNDO_DEFER'],
+    ['退回问题处理', 'PENDING_REPAIR', 'RETURN'],
+  ] as const)('批量%s按选中状态和版本提交全部行', async (label, state, action) => {
+    harness.permissions.push('governance:quality-work-order:create');
+    const data = result('00123');
+    data.list[0]!.state = state;
+    data.list.push({ ...data.list[0]!, rowKey: 'row-two', revision: 8 });
+    vi.mocked(api.getIssueRows).mockResolvedValue(data);
+    await component.open(rule('1'), '5');
+    harness.table.rowSelection.onChange(['row-one', 'row-two']);
+    await settle();
+    const button = [...host.querySelectorAll('button')].find((el) => el.textContent?.trim() === `批量${label}`)!;
+    expect(button.disabled).toBe(false);
+    button.click();
+    await settle();
+    expect(api.actOnIssueRows).toHaveBeenCalledWith({ auditLogId: '1', issueId: '5', action, rows: [
+      { rowKey: 'row-one', revision: 4 }, { rowKey: 'row-two', revision: 8 },
+    ] });
+  });
+  it('混合状态或缺少工单创建权限时阻止整批重新修复', async () => {
+    const data = result('00123');
+    data.list.push({ ...data.list[0]!, rowKey: 'row-two', state: 'IGNORED' });
+    vi.mocked(api.getIssueRows).mockResolvedValue(data);
+    await component.open(rule('1'));
+    const button = [...host.querySelectorAll('button')].find((el) => el.textContent?.trim() === '批量重新修复')!;
+    harness.table.rowSelection.onChange(['row-one']);
+    await settle();
+    expect(button.disabled).toBe(true);
+    harness.permissions.push('governance:quality-work-order:create');
+    harness.table.rowSelection.onChange(['row-one', 'row-two']);
+    await settle();
+    expect(button.disabled).toBe(true);
   });
   it('从机构问题记录打开时，查询和处置都保留同一条问题记录编号', async () => {
     await component.open(rule('8'), '9007199254740995');

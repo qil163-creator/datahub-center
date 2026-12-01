@@ -77,7 +77,7 @@ class MarketDemandAcceptancePostgresTest extends SharingPostgresSupport {
                 CREATE TABLE dh_market_demand_match (
                   id bigint PRIMARY KEY, tenant_id bigint NOT NULL DEFAULT 1, demand_id bigint, asset_id bigint,
                   match_type int, match_score numeric, match_note varchar, status int, apply_id bigint,
-                  matcher_user_id bigint, confirm_user_id bigint, confirm_time timestamp, confirm_note varchar,
+                  matcher_user_id bigint, confirm_user_id bigint, confirm_time timestamp, confirm_note varchar, linked_grant_columns text,
                   creator varchar, updater varchar, create_time timestamp, update_time timestamp,
                   deleted smallint NOT NULL DEFAULT 0);
                 INSERT INTO dh_market_demand_match(id,demand_id,asset_id,apply_id,status)
@@ -223,7 +223,8 @@ class MarketDemandAcceptancePostgresTest extends SharingPostgresSupport {
     @ParameterizedTest
     @ValueSource(ints = {4,5,6})
     void concurrentCloseCancelOrRejectCannotBeResurrected(int terminalStatus) throws Exception {
-        // 第二条真实数据库连接通过业务关闭入口先提交，而不是只修改内存 mock。
+        // 已发布需求可以关闭、撤销或驳回，另一个事务的验收必须在终态提交后回滚。
+        sql("UPDATE dh_market_demand SET status=" + MarketDemandDO.STATUS_PUBLISHED + " WHERE id=1");
         Object result = race(() -> close(terminalStatus));
         assertConflict(result);
         assertThat(scalar("SELECT status FROM dh_market_demand WHERE id=1")).isEqualTo(terminalStatus);

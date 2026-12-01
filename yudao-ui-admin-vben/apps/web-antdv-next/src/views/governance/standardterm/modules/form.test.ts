@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   modalData: {} as Record<string, unknown>,
   modal: undefined as undefined | { onConfirm: () => Promise<void>; onOpenChange: (open: boolean) => Promise<void>; },
   values: {} as Record<string, unknown>,
-  getTerm: vi.fn(), updateTerm: vi.fn(), createTerm: vi.fn(),
+  validate: vi.fn(), getTerm: vi.fn(), updateTerm: vi.fn(), createTerm: vi.fn(),
 }));
 vi.mock('@vben/stores', () => ({ useAccessStore: () => state.access }));
 vi.mock('@vben/constants', () => ({ CommonStatusEnum: { ENABLE: 0 } }));
@@ -22,9 +22,9 @@ vi.mock('@vben/common-ui', () => ({ useVbenModal: (options: typeof state.modal) 
     getData: () => state.modalData, lock() {}, unlock() {}, close: () => options!.onOpenChange(false),
   }];
 } }));
-vi.mock('antdv-next', () => ({ message: { success: vi.fn() } }));
+vi.mock('antdv-next', () => ({ message: { success: vi.fn(), warning: vi.fn() } }));
 vi.mock('#/adapter/form', () => ({ useVbenForm: () => [defineComponent(() => () => null), {
-  validate: async () => ({ valid: true }), getValues: async () => ({ ...state.values }),
+  validate: state.validate, getValues: async () => ({ ...state.values }),
   setValues: async (values: Record<string, unknown>) => { state.values = { ...values }; },
   reset: async () => { state.values = {}; },
 }] }));
@@ -37,12 +37,50 @@ let app: App;
 let host: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
+  state.validate.mockResolvedValue({ valid: true });
   state.access = reactive({ accessToken: 'a', refreshToken: 'r' }); state.values = {};
   host = document.createElement('div'); app = createApp(Form); app.mount(host);
 });
 afterEach(() => app.unmount());
 
 describe('业务术语表单类目', () => {
+  it('编辑详情失败后不能提交成新增', async () => {
+    state.modalData = { id: 13 };
+    state.getTerm.mockRejectedValueOnce(new Error('offline'));
+    await state.modal!.onOpenChange(true);
+    await state.modal!.onConfirm();
+    expect(state.createTerm).not.toHaveBeenCalled();
+    expect(state.updateTerm).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { id: 14 }])('详情没有返回请求的术语时不能提交', async (record) => {
+    state.modalData = { id: 13 };
+    state.getTerm.mockResolvedValueOnce(record);
+    await state.modal!.onOpenChange(true);
+    await state.modal!.onConfirm();
+    expect(state.validate).not.toHaveBeenCalled();
+    expect(state.createTerm).not.toHaveBeenCalled();
+    expect(state.updateTerm).not.toHaveBeenCalled();
+  });
+
+  it('异步校验期间切换术语，旧提交不会写入新术语', async () => {
+    state.modalData = { id: 13 };
+    state.getTerm.mockResolvedValueOnce({ id: 13 });
+    await state.modal!.onOpenChange(true);
+    let finish!: (result: { valid: boolean }) => void;
+    state.validate.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const old = state.modal!.onConfirm();
+    await state.modal!.onOpenChange(false);
+    state.modalData = { id: 14 };
+    state.getTerm.mockResolvedValueOnce({ id: 14 });
+    await state.modal!.onOpenChange(true);
+    finish({ valid: true });
+    await old;
+    expect(state.updateTerm).not.toHaveBeenCalled();
+    state.values.id = 13;
+    await state.modal!.onConfirm();
+    expect(state.updateTerm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 14 }));
+  });
   it('历史数据元类目保留原始大编号，未归类的术语不被自动关联', async () => {
     state.modalData = { id: '7' };
     state.getTerm.mockResolvedValue({ id: '7', name: '河流', definition: '定义', categoryId: '9007199254740993', termCategoryId: null });

@@ -124,7 +124,10 @@ class MarketDemandMutationPostgresTest extends SharingPostgresSupport {
                 case "UPDATE" -> Stream.of(0, 1, 2);
                 case "DELETE" -> Stream.of(0, 5);
                 case "PUBLISH" -> Stream.of(0);
-                default -> Stream.of(0, 1, 2, 3, 7);
+                case "CLOSE" -> Stream.of(0, 1, 2, 3);
+                case "CANCEL" -> Stream.of(0, 1);
+                case "REJECT" -> Stream.of(1, 2);
+                default -> throw new IllegalArgumentException(mode);
             };
             return states.map(state -> Arguments.of(mode, state));
         });
@@ -199,6 +202,17 @@ class MarketDemandMutationPostgresTest extends SharingPostgresSupport {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CLOSE", "REJECT"})
+    void otherUserCannotDisposeOfPrivateDraft(String mode) throws Exception {
+        sql("UPDATE dh_market_demand SET status=0 WHERE id=1");
+        when(guard.requireUserId()).thenReturn(22L);
+        assertThat(mutateAsOwner(mode)).isInstanceOfSatisfying(ServiceException.class,
+                failure -> assertThat(failure.getCode()).isEqualTo(MARKET_DEMAND_FORBIDDEN.getCode()));
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand WHERE id=1 AND status=0"
+                + " AND apply_user_id=11 AND close_reason IS NULL AND deleted=0")).isEqualTo(1);
+    }
+
     @Test
     void operatorCloseRechecksChangesDuringPermissionRpc() throws Exception {
         when(guard.requireUserId()).thenReturn(22L);
@@ -237,7 +251,7 @@ class MarketDemandMutationPostgresTest extends SharingPostgresSupport {
         assertThatThrownBy(() -> mutate(mode)).isInstanceOf(RuntimeException.class);
         assertThat(scalar("SELECT count(*) FROM dh_market_demand WHERE id=1 AND deleted=0"
                 + " AND title='original' AND close_reason IS NULL AND publish_time='2020-01-01'"
-                + " AND status=" + (mode.equals("DELETE") || mode.equals("PUBLISH") ? 0 : 2))).isEqualTo(1);
+                + " AND status=" + initialStatus(mode))).isEqualTo(1);
     }
 
     private Object race(String mode, String change) throws Exception {
@@ -268,8 +282,16 @@ class MarketDemandMutationPostgresTest extends SharingPostgresSupport {
     }
 
     private void initial(String mode) throws Exception {
-        if (mode.equals("DELETE") || mode.equals("PUBLISH")) sql("UPDATE dh_market_demand SET status=0 WHERE id=1");
+        sql("UPDATE dh_market_demand SET status=" + initialStatus(mode) + " WHERE id=1");
         if (mode.equals("REJECT")) when(guard.requireUserId()).thenReturn(22L);
+    }
+
+    private static int initialStatus(String mode) {
+        return switch (mode) {
+            case "DELETE", "PUBLISH" -> 0;
+            case "CANCEL" -> 1;
+            default -> 2;
+        };
     }
 
     private Object mutateAsOwner(String mode) {

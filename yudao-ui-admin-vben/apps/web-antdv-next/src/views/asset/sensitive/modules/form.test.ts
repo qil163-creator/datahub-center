@@ -108,6 +108,7 @@ interface State {
   ready: boolean;
   error: string;
   changeAsset: (id: string) => void;
+  searchAssets: (keyword: string) => void;
   loadMore: (event: { target: EventTarget }) => void;
 }
 let app: App;
@@ -234,6 +235,28 @@ describe('敏感清单表单', () => {
     old.resolve([{ id: '11', columnName: 'OLD' }]);
     await flush();
     expect(state.columns).toEqual([{ id: '22', columnName: 'NEW' }]);
+  });
+  it('换关键词的防抖和首屏加载期间，触底不会跳过第一页', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.assets.mockResolvedValueOnce({ list: [{ id: '7' }], total: 51 });
+      await mocks.options!.onOpenChange(true);
+      const first = deferred<{ list: { id: string }[]; total: number }>();
+      mocks.assets.mockReturnValueOnce(first.promise);
+      state.searchAssets('资产验收1201');
+      const event = { target: document.createElement('div') };
+      state.loadMore(event);
+      expect(mocks.assets).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(250);
+      state.loadMore(event);
+      expect(mocks.assets).toHaveBeenCalledTimes(2);
+      expect(mocks.assets).toHaveBeenLastCalledWith({ keyword: '资产验收1201', pageNo: 1, pageSize: 50 });
+      first.resolve({ list: [{ id: '66' }], total: 1 });
+      await flush();
+      expect(state.assets).toEqual([{ id: '66' }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('资产候选支持下一页，追加失败后可以重试同一页', async () => {
     mocks.assets

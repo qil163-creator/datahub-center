@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.governance.controller.admin.quality.vo.ruleset;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -68,6 +69,7 @@ public class QualityRuleSetRespVO {
         private String qualityDim;
 
         @Schema(description = "权重", example = "1.00")
+        @JsonFormat(shape = JsonFormat.Shape.STRING)
         private BigDecimal weight;
 
     }

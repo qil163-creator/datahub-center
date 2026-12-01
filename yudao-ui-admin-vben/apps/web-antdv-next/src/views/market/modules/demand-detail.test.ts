@@ -19,6 +19,8 @@ const harness = vi.hoisted(() => ({
   data: {} as { id: MarketApi.Id; mode: 'hall' | 'match' | 'mine' },
   onOpenChange: (_open: boolean): Promise<void> => Promise.resolve(),
   getDemand: vi.fn(),
+  grants: vi.fn(),
+  confirm: vi.fn(),
   getSuggestions: vi.fn(),
   getResources: vi.fn(),
   accept: vi.fn(),
@@ -48,6 +50,15 @@ vi.mock('@vben/common-ui', () => ({
 vi.mock('antdv-next', () => ({
   Button: (_: unknown, { attrs, slots }: SetupContext) =>
     h('button', attrs, slots.default?.()),
+  CheckboxGroup: Object.assign(
+    (props: { options: string[]; value?: string[] }, { emit }: SetupContext) =>
+      h('div', props.options.map((field) => h('input', {
+        type: 'checkbox', value: field, checked: props.value?.includes(field),
+        onChange: (event: Event) => emit('update:value', (event.target as HTMLInputElement).checked
+          ? [...(props.value ?? []), field] : props.value?.filter((value) => value !== field)),
+      }))),
+    { props: ['options', 'value'], emits: ['update:value'] },
+  ),
   Empty: () => null,
   Input: () => null,
   Select: () => null,
@@ -57,7 +68,8 @@ vi.mock('antdv-next', () => ({
 }));
 vi.mock('#/api/asset/market', () => ({
   acceptMarketDemand: harness.accept,
-  confirmMarketDemandMatch: vi.fn(),
+  confirmMarketDemandMatch: harness.confirm,
+  getMarketDemandGrantOptions: harness.grants,
   getMarketDemand: harness.getDemand,
   getMarketResourcePage: harness.getResources,
   matchMarketDemand: vi.fn(),
@@ -71,7 +83,7 @@ vi.mock('../demand/data', () => ({
   MATCH_STATUS_OPTIONS: [],
   REPLY_TYPE_OPTIONS: [],
   URGENCY_OPTIONS: [],
-  formatMarketTime: () => '',
+  formatMarketTime: (value: unknown) => String(value ?? '-'),
   optionColor: () => 'default',
   optionLabel: (_options: unknown, value?: number) => String(value ?? ''),
 }));
@@ -142,12 +154,15 @@ beforeEach(() => {
   harness.getDemand.mockImplementation(async (id: MarketApi.Id) => ({
     id,
     title: `需求${id}`,
+    applyUserId: 1,
     status: 3,
     acceptanceStatus: 0,
   }));
   harness.getSuggestions.mockResolvedValue([]);
   harness.getResources.mockResolvedValue({ list: [] });
   harness.accept.mockResolvedValue(undefined);
+  harness.grants.mockReset().mockResolvedValue([]);
+  harness.confirm.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -267,7 +282,30 @@ describe('demand detail mutation refresh', () => {
     expect(harness.getDemand).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['mine', 'match'] as const)(
+    'keeps accepted demand read-only with a pending match in %s mode',
+    async (mode) => {
+      harness.data.mode = mode;
+      harness.access.accessCodes.push('asset:demand:match');
+      harness.getDemand.mockResolvedValue({
+        id: '1',
+        title: '已验收需求',
+        status: 3,
+        acceptanceStatus: 1,
+        matches: [{ id: '2', status: 0 }],
+      });
+      await mount();
+      expect(host.textContent).toContain('已验收需求');
+      for (const label of ['接受并申请', '拒绝', '提交匹配', '发送响应', '确认验收']) {
+        expect(host.textContent).not.toContain(label);
+      }
+      expect(harness.getResources).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps loaded demand and recommendations visible when asset options fail', async () => {
+    harness.data.mode = 'match';
+    harness.access.accessCodes.push('asset:demand:match');
     harness.getSuggestions.mockResolvedValue([
       { id: '9223372036854775805', assetName: '已推荐资产' },
     ]);
@@ -281,6 +319,11 @@ describe('demand detail mutation refresh', () => {
 });
 
 describe('demand matching asset candidates', () => {
+  beforeEach(() => {
+    harness.data.mode = 'match';
+    harness.access.accessCodes.push('asset:demand:match');
+  });
+
   function bottom() {
     state.loadMoreAssets({
       target: {
@@ -446,5 +489,106 @@ describe('demand matching asset candidates', () => {
       value: '9223372036854775807',
       label: '已有匹配资产',
     });
+  });
+});
+
+describe('需求方关联已有授权', () => {
+  const id = '9007199254740997';
+  const grant = {
+    applyId: '9007199254740999', applyNo: 'APP-104', title: '测试指标授权',
+    approvedColumns: ['sample_label', 'sample_value'], applyStartTime: 11, applyEndTime: 22,
+  };
+  const demand = {
+    id: '8', title: '指标需求', expectedFields: '日期、测试值', applyUserId: 1, status: 2,
+    matches: [{ id, assetName: '样例指标', status: 0 }],
+  };
+  const button = (name: string) => [...host.querySelectorAll('button')].find(
+    (item) => item.textContent?.trim() === name,
+  );
+  const click = async (name: string) => {
+    expect(button(name)).toBeDefined();
+    button(name)!.click();
+    await flush();
+  };
+  beforeEach(() => harness.getDemand.mockResolvedValue(demand));
+
+  it('对照声明文字和批准列，显式选择子集后关联，并回读关联字段继续验收', async () => {
+    harness.grants.mockResolvedValue([grant]);
+    await mount();
+    await click('关联已有授权');
+    expect(harness.grants).toHaveBeenCalledWith(id);
+    for (const text of ['日期、测试值', 'APP-104', 'sample_label、sample_value', '11 至 22'])
+      expect(host.textContent).toContain(text);
+    expect(button('关联所选字段')?.disabled).toBe(true);
+    const field = host.querySelector<HTMLInputElement>('input[value="sample_value"]')!;
+    field.checked = true;
+    field.dispatchEvent(new Event('change'));
+    await flush();
+    harness.getDemand.mockResolvedValue({
+      ...demand, status: 3,
+      matches: [{ ...demand.matches[0], status: 1, applyId: grant.applyId, linkedGrantColumns: ['sample_value'] }],
+    });
+    await click('关联所选字段');
+    expect(harness.confirm).toHaveBeenCalledWith({
+      id, status: 1, createApply: false, existingApplyId: grant.applyId, requiredColumns: ['sample_value'],
+    });
+    expect(host.textContent).toContain('本次交付字段：sample_value');
+    expect(button('关联已有授权')).toBeUndefined();
+    harness.getDemand.mockResolvedValue({
+      ...demand, status: 4, acceptanceStatus: 1, acceptedApplyId: grant.applyId, acceptedTime: 33,
+    });
+    await click('确认验收');
+    expect(harness.accept).toHaveBeenCalledWith(demand.id);
+    expect(host.textContent).toContain(grant.applyId);
+    expect(host.textContent).toContain('33');
+  });
+
+  it('候选失败可重试；候选为空仍可按原入口新建申请', async () => {
+    harness.grants.mockRejectedValueOnce(new Error('temporarily unavailable')).mockResolvedValue([]);
+    await mount();
+    await click('关联已有授权');
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('未能读取');
+    await click('重试');
+    expect(host.textContent).toContain('当前没有可关联的授权');
+    await click('接受并申请');
+    expect(harness.confirm).toHaveBeenCalledWith({ id, status: 1, createApply: true });
+  });
+
+  it('关联时授权失效，清除已选列并允许重新读取', async () => {
+    harness.grants.mockResolvedValueOnce([grant]).mockResolvedValueOnce([]);
+    harness.confirm.mockRejectedValueOnce(new Error('授权已变更'));
+    await mount();
+    await click('关联已有授权');
+    const field = host.querySelector<HTMLInputElement>('input[value="sample_value"]')!;
+    field.checked = true;
+    field.dispatchEvent(new Event('change'));
+    await flush();
+    await click('关联所选字段');
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('未能关联授权');
+    expect(host.textContent).not.toContain(grant.applyNo);
+    expect(harness.success).not.toHaveBeenCalled();
+    await click('重试');
+    expect(host.textContent).toContain('当前没有可关联的授权');
+  });
+
+  it('登录身份切换后丢弃尚未返回的候选', async () => {
+    const pending = deferred<MarketApi.DemandGrantOption[]>();
+    harness.grants.mockReturnValueOnce(pending.promise);
+    await mount();
+    await click('关联已有授权');
+    expect(host.textContent).toContain('正在读取授权');
+    harness.user.userInfo.userId = '2';
+    pending.resolve([grant]);
+    await flush();
+    expect(host.textContent).not.toContain('APP-104');
+    expect(button('关联已有授权')).toBeUndefined();
+  });
+
+  it.each(['mine', 'hall', 'match'] as const)('禁止从 %s 替他人的需求关联授权', async (mode) => {
+    harness.data.mode = mode;
+    harness.getDemand.mockResolvedValue({ ...demand, applyUserId: '2' });
+    await mount();
+    expect(button('关联已有授权')).toBeUndefined();
+    expect(harness.grants).not.toHaveBeenCalled();
   });
 });

@@ -30,7 +30,7 @@ public class MasterApprovalController {
     @GetMapping("/page")
     @Operation(summary = "分页查询审批与未知变更")
     @PreAuthorize("@ss.hasPermission('governance:master-approval:query')")
-    public CommonResult<PageResult<MasterApprovalRespVO>> page(@Valid MasterApprovalPageReqVO req) {
+    public CommonResult<PageResult<MasterApprovalPageItemRespVO>> page(@Valid MasterApprovalPageReqVO req) {
         return success(service.page(req));
     }
 

@@ -2,12 +2,13 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { SupplyAppApi } from '#/api/supply/app';
 
-import { reactive } from 'vue';
+import { computed, reactive } from 'vue';
 import { useRouter } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { confirm, Page, useVbenModal } from '@vben/common-ui';
 
-import { message } from 'antdv-next';
+import { Alert, message } from 'antdv-next';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
 import {
@@ -26,6 +27,9 @@ import Form from './modules/form.vue';
 defineOptions({ name: 'SupplyApp' });
 
 const router = useRouter();
+const { hasAccessByCodes } = useAccess();
+const canQuery = computed(() => hasAccessByCodes(['supply:app:query']));
+const canReadAppKey = computed(() => hasAccessByCodes(['supply:app:update']));
 const pendingStatus = reactive(new Set<string>());
 const [FormModal, formModalApi] = useVbenModal({
   connectedComponent: Form,
@@ -130,6 +134,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
     proxyConfig: {
       ajax: {
         query: async ({ page }, formValues) => {
+          if (!canQuery.value) return { list: [], total: 0 };
           return await getSupplyAppPage({
             pageNo: page.currentPage,
             pageSize: page.pageSize,
@@ -154,7 +159,11 @@ const [Grid, gridApi] = useVbenVxeGrid({
   <Page auto-content-height>
     <FormModal @success="onFormSuccess" />
     <SecretPreview />
-    <Grid class="supply-app-grid" table-title="应用列表">
+    <Alert v-if="!canQuery" type="warning" message="无应用查询权限" />
+    <Grid :key="String(canQuery)" class="supply-app-grid" table-title="应用列表">
+      <template #app-key="{ row }">
+        {{ canReadAppKey ? row.appKey || '-' : '无查看权限' }}
+      </template>
       <template #toolbar-tools>
         <TableAction
           :actions="[

@@ -89,6 +89,7 @@ public class QualityRunService {
                 .executionUserId(executionUserId)
                 .definitionSnapshot(executor.snapshotTaskDefinition(task))
                 .runCount(1).totalCount(0L).failCount(0L).passCount(0L).build();
+        QualityTaskExecutor.prepareDispatch(instance, task, LocalDateTime.now());
         try {
             instanceMapper.insert(instance);
         } catch (DuplicateKeyException duplicate) {
@@ -191,6 +192,7 @@ public class QualityRunService {
                 .instanceStatus(QualityTaskInstanceDO.STATUS_QUEUED).requestKey(requestKey)
                 .executionUserId(request.getExecutionUserId()).execUser(String.valueOf(request.getExecutionUserId()))
                 .definitionSnapshot(snapshot).runCount(1).totalCount(0L).failCount(0L).passCount(0L).build();
+        QualityTaskExecutor.prepareDispatch(instance, task, LocalDateTime.now());
         // 唯一约束冲突会中止当前 PostgreSQL 事务；调用方重试整个 RPC。
         instanceMapper.insert(instance);
         QualityEtlBatchRunDO batchRun = QualityEtlBatchRunDO.builder().qualityTaskId(task.getId())
@@ -280,6 +282,7 @@ public class QualityRunService {
                 .executionUserId(request.getExecutionUserId()).execUser(String.valueOf(request.getExecutionUserId()))
                 .definitionSnapshot(executor.snapshotGateDefinition(task))
                 .runCount(1).totalCount(0L).failCount(0L).passCount(0L).build();
+        QualityTaskExecutor.prepareDispatch(instance, task, LocalDateTime.now());
         try {
             instanceMapper.insert(instance);
         } catch (DuplicateKeyException duplicate) {

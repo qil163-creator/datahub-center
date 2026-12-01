@@ -401,8 +401,15 @@ onMounted(load);
               ]"
             />
           </FormItem>
-          <FormItem label="Worker 分组">
-            <Input v-model:value="model.workerGroup" placeholder="default" />
+          <FormItem
+            label="Worker 分组"
+            extra="填写执行节点订阅的分组名称。默认分组为 default。"
+          >
+            <Input
+              v-model:value="model.workerGroup"
+              :maxlength="64"
+              placeholder="default"
+            />
           </FormItem>
           <FormItem label="失败重试次数">
             <InputNumber
@@ -415,6 +422,7 @@ onMounted(load);
           <FormItem label="失败重试间隔(分钟)">
             <InputNumber
               v-model:value="model.retryInterval"
+              :max="1440"
               :min="0"
               :precision="0"
             />
@@ -422,6 +430,7 @@ onMounted(load);
           <FormItem label="延时执行时间(分钟)">
             <InputNumber
               v-model:value="model.delayExecTime"
+              :max="1440"
               :min="0"
               :precision="0"
             />

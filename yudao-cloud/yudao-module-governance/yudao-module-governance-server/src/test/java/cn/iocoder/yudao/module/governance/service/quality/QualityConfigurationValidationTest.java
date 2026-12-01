@@ -9,12 +9,14 @@ import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.ruleset.Qu
 import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.tasktemplate.QualityTaskTemplateSaveReqVO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.quality.*;
+import jakarta.validation.Validation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.*;
@@ -68,6 +70,23 @@ class QualityConfigurationValidationTest {
     }
 
     @Test
+    void ruleWeightsMustFitTheStoredNonNegativeDecimalRange() {
+        var item = new QualityRuleSetItemSaveReqVO.Item();
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            assertTrue(validator.validateProperty(item, "weight").isEmpty());
+            for (String allowed : List.of("0", "0.01", "999999.99")) {
+                item.setWeight(new BigDecimal(allowed));
+                assertTrue(validator.validateProperty(item, "weight").isEmpty(), allowed);
+            }
+            for (String invalid : List.of("-0.01", "0.001", "1000000")) {
+                item.setWeight(new BigDecimal(invalid));
+                assertFalse(validator.validateProperty(item, "weight").isEmpty(), invalid);
+            }
+        }
+    }
+
+    @Test
     void unavailableRuleRejectsEntireReplacementBeforeDeletingExistingItems() {
         var service = new QualityRuleSetServiceImpl();
         var sets = mock(QualityRuleSetMapper.class);
@@ -87,6 +106,9 @@ class QualityConfigurationValidationTest {
         req.setItems(List.of(valid, missing));
         assertEquals(QUALITY_RULE_SET_RULE_UNAVAILABLE.getCode(),
                 assertThrows(ServiceException.class, () -> service.saveRuleSetItems(req)).getCode());
+        verifyNoInteractions(items);
+        req.setItems(List.of(valid, valid));
+        assertThrows(ServiceException.class, () -> service.saveRuleSetItems(req));
         verifyNoInteractions(items);
         req.setItems(List.of(valid));
         service.saveRuleSetItems(req);

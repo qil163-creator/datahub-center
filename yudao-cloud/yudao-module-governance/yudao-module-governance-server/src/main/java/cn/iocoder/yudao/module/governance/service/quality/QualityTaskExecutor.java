@@ -37,8 +37,11 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -76,9 +79,6 @@ public class QualityTaskExecutor {
 
     /** 单条规则 SQL 执行超时（秒） */
     private static final int QUERY_TIMEOUT_SECONDS = 300;
-
-    /** 规则执行出错重试间隔（毫秒） */
-    private static final long RETRY_BACKOFF_MS = 1000L;
 
     private static final Duration RUN_LEASE_DURATION = Duration.ofMinutes(3);
 
@@ -135,10 +135,14 @@ public class QualityTaskExecutor {
 
     private ExecutorService executor;
 
-    /** 研发质量门禁使用独立有界池，避免与旧并行质量任务互相等待。 */
-    private java.util.concurrent.ThreadPoolExecutor gateExecutor;
+    /** 每个分组独立限流，等待中的实例只在数据库排队。 */
+    private final Map<String, ThreadPoolExecutor> workers = new LinkedHashMap<>();
 
-    private java.util.concurrent.ScheduledExecutorService gateHeartbeat;
+    @org.springframework.beans.factory.annotation.Value("${dataforge.quality.worker-groups:default,quality}")
+    private String workerGroups = "default,quality";
+
+    private ScheduledExecutorService gateHeartbeat;
+    private ScheduledExecutorService dispatchPoller;
 
     @org.springframework.beans.factory.annotation.Value("${dataforge.quality.max-concurrent:2}")
     private int gateConcurrency = 2;
@@ -154,6 +158,9 @@ public class QualityTaskExecutor {
         private List<QualityCheckObjectDO> objects;
 
         private List<QualityRuleDO> rules;
+
+        /** 提交时冻结的规则集权重。未配置规则集及旧快照沿用行通过率评分。 */
+        private Map<Long, BigDecimal> ruleWeights;
 
         /** 由服务端构造的单个已提交 ETL 输出批次的不可变范围。 */
         private EtlBatchScope etlBatchScope;
@@ -178,7 +185,7 @@ public class QualityTaskExecutor {
      */
     public void validateGateDefinition(QualityTaskDO task) {
         List<QualityCheckObjectDO> objects = loadCheckObjects(task.getId());
-        List<QualityRuleDO> rules = loadRules(task, objects);
+        List<QualityRuleDO> rules = loadDefinition(task, objects).getRules();
         if (objects.isEmpty() || rules.isEmpty() || objects.size() > 20 || rules.size() > 100) {
             throw exception(cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_RUN_NOT_READY);
         }
@@ -232,7 +239,8 @@ public class QualityTaskExecutor {
     public String snapshotEtlBatchDefinition(QualityTaskDO task, QualityCheckObjectDO boundObject,
             String batchColumn, String batchValue, String statusColumn,
             List<String> admittedStatuses, Long admittedRowCount) {
-        List<QualityRuleDO> rules = loadRules(task, boundObject == null ? List.of() : List.of(boundObject));
+        GateDefinition definition = loadDefinition(task, boundObject == null ? List.of() : List.of(boundObject));
+        List<QualityRuleDO> rules = definition.getRules();
         if (rules.isEmpty() || rules.size() > 100 || boundObject == null || admittedStatuses == null
                 || admittedStatuses.isEmpty() || admittedRowCount == null || admittedRowCount <= 0) {
             throw exception(cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALITY_RUN_NOT_READY);
@@ -246,17 +254,13 @@ public class QualityTaskExecutor {
         QualityTaskDO frozen = cn.iocoder.yudao.framework.common.util.object.BeanUtils.toBean(task,
                 QualityTaskDO.class);
         frozen.setExecuteStrategy(QualityTaskDO.STRATEGY_SERIAL);
-        frozen.setRetryCount(0);
         EtlBatchScope scope = new EtlBatchScope();
         scope.setBatchColumn(batchColumn);
         scope.setBatchValue(batchValue);
         scope.setStatusColumn(statusColumn);
         scope.setAdmittedStatuses(List.copyOf(admittedStatuses));
         scope.setAdmittedRowCount(admittedRowCount);
-        GateDefinition definition = new GateDefinition();
         definition.setTask(frozen);
-        definition.setObjects(List.of(boundObject));
-        definition.setRules(rules);
         definition.setEtlBatchScope(scope);
         return JsonUtils.toJsonString(definition);
     }
@@ -272,16 +276,13 @@ public class QualityTaskExecutor {
      * 汇总质量对象、规则与参数形成冻结执行快照。
      */
     private String snapshotDefinition(QualityTaskDO task, boolean gateLimits) {
-        GateDefinition definition = new GateDefinition();
+        GateDefinition definition = loadDefinition(task, loadCheckObjects(task.getId()));
         QualityTaskDO frozen = cn.iocoder.yudao.framework.common.util.object.BeanUtils.toBean(task,
                 QualityTaskDO.class);
         if (gateLimits) {
             frozen.setExecuteStrategy(QualityTaskDO.STRATEGY_SERIAL);
-            frozen.setRetryCount(0);
         }
         definition.setTask(frozen);
-        definition.setObjects(loadCheckObjects(task.getId()));
-        definition.setRules(loadRules(task, definition.getObjects()));
         if (evaluationService != null) {
             evaluationService.freezeObjects(definition);
         }
@@ -294,72 +295,114 @@ public class QualityTaskExecutor {
         return JsonUtils.toJsonString(definition);
     }
 
-    /** 队列记录持久化在先；真正开始执行时CAS抢占，重复扫描不会重复执行。 */
-    public void dispatchGate(Long instanceId) {
-        QualityTaskInstanceDO instance = instanceMapper.selectById(instanceId);
-        if (instance == null || !QualityTaskInstanceDO.STATUS_QUEUED.equals(instance.getInstanceStatus())) {
-            return;
-        }
+    /** 所有入口在同一条实例记录中冻结调度设置；之后修改任务不影响已排队实例。 */
+    static void prepareDispatch(QualityTaskInstanceDO instance, QualityTaskDO task, LocalDateTime submittedAt) {
+        instance.setWorkerGroup(StrUtil.blankToDefault(StrUtil.trim(task.getWorkerGroup()), "default"));
+        instance.setPriority(StrUtil.blankToDefault(task.getPriority(), "MID"));
+        instance.setDueAt(submittedAt.plusMinutes(Objects.requireNonNullElse(task.getDelayExecTime(), 0)));
+        instance.setAttemptCount(0);
+    }
 
+    /** 提交完成后唤醒本节点。Worker 始终从持久队列选取本组当前最高优先级实例。 */
+    public void dispatchGate(Long instanceId) {
+        dispatchReady();
+    }
+
+    void dispatchReady() {
+        workers.forEach((group, pool) -> {
+            for (int slot = 0; slot < pool.getMaximumPoolSize(); slot++) {
+                try {
+                    pool.execute(() -> drainGroup(group));
+                } catch (RejectedExecutionException busy) {
+                    // 此分组已满，运行中的 Worker 完成后会再次检查队列。
+                    break;
+                }
+            }
+        });
+    }
+
+    private void drainGroup(String group) {
         try {
-            gateExecutor.execute(() -> {
-                try {
-                    if (instance.getExecutionUserId() != null) {
-                        gateAuthorization.require(instance.getTaskId(), instance.getExecutionUserId());
-                    }
-                } catch (cn.iocoder.yudao.framework.common.exception.ServiceException denied) {
-                    instanceMapper.update(null, Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
-                            .set(QualityTaskInstanceDO::getInstanceStatus, "FAILED")
-                            .set(QualityTaskInstanceDO::getEndTime, LocalDateTime.now())
-                            .set(QualityTaskInstanceDO::getErrorFlag, "执行前授权或任务可用性校验未通过")
-                            .eq(QualityTaskInstanceDO::getId, instanceId)
-                            .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_QUEUED));
-                    return;
-                } catch (Exception unavailable) {
-                    // RPC暂不可用时保留队列，由恢复作业重试，绝不绕过授权。
-                    log.warn("[qualityGate][实例({})等待执行身份校验恢复]", instanceId);
+            while (!Thread.currentThread().isInterrupted()) {
+                var instance = transactionTemplate.execute(status -> claim(group));
+                if (instance == null) {
                     return;
                 }
-                RunLease lease = new RunLease(instanceId, LocalDateTime.now().truncatedTo(ChronoUnit.MICROS));
-                int claimed = instanceMapper.update(null, Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
-                        .set(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_RUNNING)
-                        .set(QualityTaskInstanceDO::getStartTime, lease.startedAt())
-                        .set(QualityTaskInstanceDO::getLeaseUntil, lease.startedAt().plus(RUN_LEASE_DURATION))
-                        .eq(QualityTaskInstanceDO::getId, instanceId)
-                        .eq(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_QUEUED));
-                if (claimed == 0) {
-                    return;
-                }
-                java.util.concurrent.ScheduledFuture<?> heartbeat = gateHeartbeat.scheduleAtFixedRate(() ->
-                {
-                    try {
-                        renewLease(lease);
-                    } catch (Exception ex) {
-                        log.warn("[qualityGate][质检实例({})心跳失败]", instanceId);
-                    }
-                }, 30, 30, java.util.concurrent.TimeUnit.SECONDS);
-                try {
-                    GateDefinition definition = JsonUtils.parseObject(instance.getDefinitionSnapshot(),
-                            GateDefinition.class);
-                    if (definition == null || definition.getTask() == null) {
-                        finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "缺少冻结检测计划", List.of(), null);
-                    } else {
-                        execute(lease, definition);
-                    }
-                } catch (Exception ex) {
-                    finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "质量检查执行失败", List.of(), null);
-                } finally {
-                    heartbeat.cancel(false);
-                }
-            });
-        } catch (java.util.concurrent.RejectedExecutionException full) {
-            // 保持QUEUED，由恢复作业再次调度；绝不将排队失败报告为已完成。
-            log.info("[qualityGate][队列已满，实例({})保留待执行]", instanceId);
+                runClaimed(instance);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("[qualityDispatch][Worker 分组({})领取或执行实例失败]", group, ex);
         }
     }
 
-    /** 运行中：taskId → instanceId（防同任务并发） */
-    private final ConcurrentMap<Long, Long> runningTasks = new ConcurrentHashMap<>();
+    private QualityTaskInstanceDO claim(String group) {
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        QualityTaskInstanceDO instance = instanceMapper.lockNextReady(group, now);
+        if (instance == null) {
+            return null;
+        }
+        instance.setStartTime(now);
+        if (instance.getFirstStartTime() == null) {
+            instance.setFirstStartTime(now);
+        }
+        instance.setAttemptCount(Objects.requireNonNullElse(instance.getAttemptCount(), 0) + 1);
+        instanceMapper.update(null, Wrappers.lambdaUpdate(QualityTaskInstanceDO.class)
+                .eq(QualityTaskInstanceDO::getId, instance.getId())
+                .set(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_RUNNING)
+                .set(QualityTaskInstanceDO::getAttemptCount, instance.getAttemptCount())
+                .set(QualityTaskInstanceDO::getFirstStartTime, instance.getFirstStartTime())
+                .set(QualityTaskInstanceDO::getStartTime, now)
+                .set(QualityTaskInstanceDO::getLeaseUntil, now.plus(RUN_LEASE_DURATION))
+                .set(QualityTaskInstanceDO::getHost, resolveHost())
+                .set(QualityTaskInstanceDO::getErrorFlag, null));
+        return instance;
+    }
+
+    private void runClaimed(QualityTaskInstanceDO instance) {
+        Long id = instance.getId();
+        var lease = new RunLease(id, instance.getStartTime(), instance.getFirstStartTime(), instance.getAttemptCount());
+        var heartbeat = gateHeartbeat.scheduleAtFixedRate(() -> {
+            try {
+                renewLease(lease);
+            } catch (Exception ex) {
+                log.warn("[qualityGate][质检实例({})心跳失败]", id);
+            }
+        }, 30, 30, TimeUnit.SECONDS);
+        try {
+            try {
+                if (instance.getExecutionUserId() != null) {
+                    gateAuthorization.require(instance.getTaskId(), instance.getExecutionUserId());
+                }
+            } catch (cn.iocoder.yudao.framework.common.exception.ServiceException denied) {
+                finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "执行前授权或任务可用性校验未通过", List.of(), null);
+                return;
+            } catch (Exception unavailable) {
+                // 暂未开始执行规则，不消耗任务的技术错误重试次数。
+                requeue(lease, LocalDateTime.now().plusSeconds(30), "等待执行身份校验恢复", lease.attempt() - 1);
+                return;
+            }
+            GateDefinition definition = JsonUtils.parseObject(instance.getDefinitionSnapshot(), GateDefinition.class);
+            if (definition == null || definition.getTask() == null) {
+                finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "缺少冻结检测计划", List.of(), null);
+            } else {
+                execute(lease, definition);
+            }
+        } catch (Exception ex) {
+            log.warn("[qualityGate][质检实例({})执行失败]", id, ex);
+            finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED, "质量检查执行失败", List.of(), null);
+        } finally {
+            heartbeat.cancel(false);
+        }
+    }
+
+    private void requeue(RunLease lease, LocalDateTime dueAt, String reason, int completedAttempts) {
+        writeWithLease(lease, () -> instanceMapper.update(null, ownedInstance(lease)
+                .set(QualityTaskInstanceDO::getInstanceStatus, QualityTaskInstanceDO.STATUS_QUEUED)
+                .set(QualityTaskInstanceDO::getAttemptCount, completedAttempts)
+                .set(QualityTaskInstanceDO::getDueAt, dueAt)
+                .set(QualityTaskInstanceDO::getErrorFlag, reason)
+                .set(QualityTaskInstanceDO::getLeaseUntil, null)) == 1);
+    }
 
     /**
      * 初始化质量任务使用的运行资源。
@@ -369,16 +412,20 @@ public class QualityTaskExecutor {
         if (gateConcurrency < 1 || gateConcurrency > 16) {
             throw new IllegalArgumentException("质量门禁并发必须在1到16之间");
         }
-        gateExecutor = new java.util.concurrent.ThreadPoolExecutor(gateConcurrency, gateConcurrency, 0,
-                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(64),
-                runnable -> {
-                    Thread t = new Thread(runnable, "quality-gate");
-                    t.setDaemon(true);
-                    return t;
-                },
-                new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
-        // 内部租约心跳；每节点仅维护本节点正在执行的实例，不承担业务调度。
+        for (String group : workerGroups.split(",")) {
+            String name = group.trim();
+            if (name.isEmpty() || name.length() > 64 || workers.containsKey(name)) {
+                throw new IllegalArgumentException("质量 Worker 分组名称为空、重复或过长");
+            }
+            workers.put(name, new ThreadPoolExecutor(gateConcurrency, gateConcurrency, 0, TimeUnit.SECONDS,
+                    new SynchronousQueue<>(), runnable -> {
+                        Thread thread = new Thread(runnable, "quality-worker-" + name);
+                        thread.setDaemon(true);
+                        return thread;
+                    }));
+        }
         gateHeartbeat = ThreadPoolUtils.newDaemonScheduler(1, "quality-gate-heartbeat");
+        dispatchPoller = ThreadPoolUtils.newDaemonScheduler(1, "quality-worker-poll");
         AtomicInteger counter = new AtomicInteger();
         executor = new java.util.concurrent.ThreadPoolExecutor(2, 8, 60,
                 java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(64),
@@ -389,15 +436,22 @@ public class QualityTaskExecutor {
                 }, new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
     }
 
+    /** 各节点只监听本机订阅的持久队列；业务 cron 仍由 XXL-Job 触发。 */
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void startWorkers() {
+        dispatchPoller.scheduleWithFixedDelay(this::dispatchReady, 0, 2, TimeUnit.SECONDS);
+    }
+
     /**
      * 释放质量任务持有的运行资源。
      */
     @PreDestroy
     public void destroy() {
         executor.shutdownNow();
-        if (gateExecutor != null) {
-            gateExecutor.shutdownNow();
+        if (dispatchPoller != null) {
+            dispatchPoller.shutdownNow();
         }
+        workers.values().forEach(ThreadPoolExecutor::shutdownNow);
         if (gateHeartbeat != null) {
             gateHeartbeat.shutdownNow();
         }
@@ -436,9 +490,9 @@ public class QualityTaskExecutor {
                 .runCount(runNo)
                 .execUser(execUser)
                 .executionUserId(executionUserId)
-                .host(resolveHost())
                 .totalCount(0L).passCount(0L).failCount(0L)
                 .build();
+        prepareDispatch(instance, task, now);
         instanceMapper.insert(instance);
         dispatchGate(instance.getId());
         return instance.getId();
@@ -465,7 +519,10 @@ public class QualityTaskExecutor {
                 connMap.computeIfAbsent(object.getDatasourceConnId(),
                         connId -> databaseResolver.resolve(connId, QUALITY_CHECK_OBJECT_NOT_EXISTS));
             }
-            List<QualityAuditLogDO> auditLogs = Collections.synchronizedList(new ArrayList<>());
+            // 只复用本实例已提交的规则结果及问题明细，避免重试重复统计或写入。
+            List<QualityAuditLogDO> previous = lease.attempt() > 1
+                    ? auditLogMapper.selectListByInstanceId(lease.instanceId()) : List.of();
+            List<QualityAuditLogDO> auditLogs = Collections.synchronizedList(new ArrayList<>(previous));
             if (QualityTaskDO.STRATEGY_PARALLEL.equals(task.getExecuteStrategy()) && objects.size() > 1) {
                 // 并行策略：按检查对象并行执行，各自独立建连
 
@@ -483,8 +540,13 @@ public class QualityTaskExecutor {
                 }
             }
             List<QualityAuditLogDO> results = new ArrayList<>(auditLogs);
+            if (results.stream().anyMatch(row -> QualityAuditLogDO.RESULT_ERROR.equals(row.getResultType()))
+                    && retry(lease, task)) {
+                return;
+            }
             QualityAlertDO alert = buildAlert(task, results, rules);
-            if (finishInstance(lease, QualityTaskInstanceDO.STATUS_SUCCESS, null, results, alert) && alert != null) {
+            if (finishInstance(lease, QualityTaskInstanceDO.STATUS_SUCCESS, null, results, alert,
+                    definition.getRuleWeights()) && alert != null) {
                 notifyQualityAlert(task, alert.getAlertTitle(), alert.getIssueCount());
             }
         } catch (Exception ex) {
@@ -493,10 +555,28 @@ public class QualityTaskExecutor {
                 return;
             }
             log.warn("[execute][质量任务({}) 实例({}) 执行失败]", task.getId(), lease.instanceId(), ex);
+            if (retry(lease, task)) {
+                return;
+            }
             finishInstance(lease, QualityTaskInstanceDO.STATUS_FAILED,
                     StrUtil.maxLength(ex.getMessage(), 480), List.of(), null);
         }
     }
+
+    private boolean canRetry(RunLease lease, QualityTaskDO task) {
+        return lease.attempt() <= Objects.requireNonNullElse(task.getRetryCount(), 0);
+    }
+
+    private boolean retry(RunLease lease, QualityTaskDO task) {
+        if (!canRetry(lease, task)) {
+            return false;
+        }
+        LocalDateTime dueAt = LocalDateTime.now().plusMinutes(Objects.requireNonNullElse(task.getRetryInterval(), 0));
+        requeue(lease, dueAt, "第 " + lease.attempt() + " 次执行出错，等待重试", lease.attempt());
+        return true;
+    }
+
+    private record RuleKey(Long ruleId, Long evaluationId) { }
 
     /**
      * 执行单个检查对象下的全部规则（独立建连，串/并行策略共用）
@@ -505,8 +585,21 @@ public class QualityTaskExecutor {
             MasterDatabaseResolver.ConnectionInfo conn,
             QualityCheckObjectDO object, List<QualityRuleDO> rules,
             List<QualityAuditLogDO> auditLogs, EtlBatchScope etlBatchScope) {
+        Set<RuleKey> completed = new HashSet<>();
+        synchronized (auditLogs) {
+            for (var result : auditLogs) {
+                if (Objects.equals(result.getCheckObjectId(), object.getId())) {
+                    completed.add(new RuleKey(result.getRuleId(), result.getEvaluationId()));
+                }
+            }
+        }
         rules = rules.stream().filter(rule -> rule.getExecutionObjectId() == null
-                || Objects.equals(rule.getExecutionObjectId(), object.getId())).toList();
+                        || Objects.equals(rule.getExecutionObjectId(), object.getId()))
+                .filter(rule -> !completed.contains(new RuleKey(rule.getId(), rule.getExecutionEvaluationId())))
+                .toList();
+        if (rules.isEmpty()) {
+            return;
+        }
         // 使用元数据及复检凭据采用的同一个已解析并固定的驱动，不回退到类路径驱动。
         try (var dataSource = databaseResolver.createDataSource(conn)) {
             for (QualityRuleDO rule : rules) {
@@ -515,6 +608,7 @@ public class QualityTaskExecutor {
             try (Connection connection = dataSource.getConnection()) {
                 for (QualityRuleDO rule : rules) {
                     auditLogs.add(executeRule(lease, task, connection, conn, object, rule, etlBatchScope));
+                    completed.add(new RuleKey(rule.getId(), rule.getExecutionEvaluationId()));
                 }
             }
         } catch (LeaseLostException | ResultWriteException ex) {
@@ -528,6 +622,9 @@ public class QualityTaskExecutor {
                         managedReadFailure(ex));
             }
             for (QualityRuleDO rule : rules) {
+                if (completed.contains(new RuleKey(rule.getId(), rule.getExecutionEvaluationId()))) {
+                    continue;
+                }
                 QualityAuditLogDO auditLog = QualityAuditLogDO.builder()
                         .instanceId(lease.instanceId()).taskId(task.getId())
                         .ruleId(rule.getId()).evaluationId(rule.getExecutionEvaluationId()).ruleName(rule.getRuleName())
@@ -539,7 +636,7 @@ public class QualityTaskExecutor {
                         .errorDetail("数据源连接失败：" + (conn.getSourceGenerationPin() == null
                                 ? StrUtil.maxLength(ex.getMessage(), 1500) : managedReadFailure(ex)))
                         .build();
-                writeRuleResult(lease, auditLog, List.of());
+                writeRuleResult(lease, task, auditLog, List.of());
                 auditLogs.add(auditLog);
             }
         }
@@ -569,18 +666,28 @@ public class QualityTaskExecutor {
         return objectIds.isEmpty() ? List.of() : checkObjectMapper.selectBatchIds(objectIds);
     }
 
+    private GateDefinition loadDefinition(QualityTaskDO task, List<QualityCheckObjectDO> objects) {
+        var definition = new GateDefinition();
+        definition.setObjects(objects);
+        Map<Long, BigDecimal> weights = task.getRuleSetId() == null ? null
+                : QualityRuleSetScore.weights(ruleSetItemMapper.selectListByRuleSetId(task.getRuleSetId()));
+        definition.setRuleWeights(weights);
+        definition.setRules(loadRules(task, objects, weights));
+        return definition;
+    }
+
     /**
      * 显式规则按原配置执行；标准模板按检查对象的当前数据元展开，随后整体冻结。
      */
-    private List<QualityRuleDO> loadRules(QualityTaskDO task, List<QualityCheckObjectDO> objects) {
+    private List<QualityRuleDO> loadRules(QualityTaskDO task, List<QualityCheckObjectDO> objects,
+            Map<Long, BigDecimal> ruleWeights) {
         if (evaluationService != null && evaluationService.count(task.getId()) > 0) {
             return evaluationService.executionRules(task.getId());
         }
         List<Long> ruleIds = taskRuleMapper.selectListByTaskId(task.getId()).stream()
                 .map(QualityTaskRuleDO::getRuleId).toList();
-        if (ruleIds.isEmpty() && task.getRuleSetId() != null) {
-            ruleIds = ruleSetItemMapper.selectListByRuleSetId(task.getRuleSetId()).stream()
-                    .map(QualityRuleSetItemDO::getRuleId).toList();
+        if (ruleIds.isEmpty() && ruleWeights != null) {
+            ruleIds = List.copyOf(ruleWeights.keySet());
         }
         List<QualityRuleDO> configured = ruleIds.isEmpty() ? List.of() : ruleMapper.selectBatchIds(ruleIds).stream()
                 .filter(rule -> Objects.equals(rule.getStatus(), QualityRuleDO.STATUS_ENABLE))
@@ -618,11 +725,10 @@ public class QualityTaskExecutor {
             auditLog.setResultType(QualityAuditLogDO.RESULT_ERROR);
             auditLog.setErrorDetail("规则未配置引擎策略（strategyKey）或自定义查询 SQL，无法执行");
             auditLog.setCostMs(System.currentTimeMillis() - startMs);
-            writeRuleResult(lease, auditLog, List.of());
+            writeRuleResult(lease, task, auditLog, List.of());
             return auditLog;
         }
-        // 失败重试：任务的 retry_count 对规则级执行出错生效（判定未通过不重试）
-        int maxAttempts = 1 + Math.max(0, task.getRetryCount() == null ? 0 : task.getRetryCount());
+        // 单次尝试使用独立读取快照，技术错误由实例队列按配置间隔重试。
         LocalDate bizDate = businessDate(instanceId, checkTime);
         auditLog.setBizDate(bizDate);
         String whereTemplate = null;
@@ -634,185 +740,168 @@ public class QualityTaskExecutor {
         QualitySyncEvidenceCollector.Observation syncBefore = null;
         OrgRead orgRead = null;
         String pkValue = null;
-        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-            try {
-                // 失败轮次的统计/凭证不能与下一次快照混用，清理成功之前不发布结果。
-                counts = null;
-                orgRead = null;
-                pkValue = null;
-                auditLog.setReadEvidence(null);
-                Map<String, Object> ruleParameters = parseParams(rule);
-                keyDefinition = QualityKeyDefinition.from(ruleParameters);
-                LocalDateTime readStartedAt = LocalDateTime.now();
-                QualityReadEvidence.KeyScope keyScope = null;
-                syncBefore = syncEvidenceCollector == null ? null
-                        : syncEvidenceCollector.observe(instanceId, task.getId(), conn, object);
-                // RPC 观察在目标快照外；组件拥有读取事务，业务模块只编排领域查询。
-                try (var readSnapshot = openReadSnapshot(connection, conn)) {
-                    String relationBefore = null;
-                    boolean relationUnproven = false;
-                    if (generator != null) {
-                        try {
-                            relationBefore = dbSwitchRuntime.products().metadata(conn.getProductType())
-                                    .queryRelationFingerprint(connection, physicalRuleTableName(conn, object, rule),
-                                            conn.getSourceGenerationPin());
-                        } catch (java.sql.SQLFeatureNotSupportedException unsupported) {
-                            // 未验证的产品/关系或身份读取权限不足仍可做普通质检，但不能自动验收。
-                            relationUnproven = true;
-                        }
-                    }
-                    if (generator != null) {
-                        cn.iocoder.yudao.framework.quality.core.audit.AuditSqlDialect.validateConnection(connection,
-                                conn.getProductType());
-                        context = buildContext(conn, object, rule);
-                        // Where 条件中的 ${bizdate} 等变量按本次实例的业务日期替换；指标口径仍按模板计算
-                        whereTemplate = context.getWhereClause();
-                        context.setWhereClause(AuditWhereVariables.render(whereTemplate, bizDate));
-                        boolean metadata = generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METADATA;
-                        boolean metric = generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METRIC;
-                        if (metadata && etlBatchScope != null) {
-                            throw new IllegalArgumentException("结构与元信息稽查不能用于 ETL 行准入");
-                        }
-                        if (metric && etlBatchScope != null) {
-                            throw new IllegalArgumentException("表级指标检测不能用于 ETL 行准入");
-                        }
-                        if (metadata || "RECORD_COMPLETENESS_VALIDATION".equals(generator.getStrategyKey())) {
-                            evaluationService.populateMetadata(connection, context, generator);
-                        }
-                        if (etlBatchScope != null) {
-                            if ("RECORD_COMPLETENESS_VALIDATION".equals(generator.getStrategyKey())) {
-                                var excluded = java.util.Set.of(
-                                        cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectGuard.quotePhysicalIdentifier(
-                                                conn.getProductType(), etlBatchScope.getBatchColumn()),
-                                        cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectGuard.quotePhysicalIdentifier(
-                                                conn.getProductType(), etlBatchScope.getStatusColumn()));
-                                var business = context.resolveColumns().stream()
-                                        .filter(field -> !excluded.contains(field)).toList();
-                                if (business.isEmpty()) {
-                                    throw new IllegalArgumentException("整记录检查没有非主键业务字段");
-                                }
-                                context.setColumns(business);
-                                context.setColumn(business.getFirst());
-                            }
-                            context.addTextEqualsScope(etlBatchScope.getBatchColumn(), etlBatchScope.getBatchValue());
-                            context.addTextInScope(etlBatchScope.getStatusColumn(),
-                                    etlBatchScope.getAdmittedStatuses());
-                        }
-                        List<?> checkFields = rule.getExecutionEvaluationId() != null
-                                && ruleParameters.get(
-                                "columns") instanceof List<?> fields ? fields : context.resolveColumns();
-                        auditLog.setCheckField(StrUtil.blankToDefault(CollUtil.join(checkFields, ","), "整表"));
-                        if (metadata) {
-                            auditLog.setCheckField("表结构（计数单位：字段）");
-                        }
-                        if (metric) {
-                            auditLog.setCheckField("表行数");
-                        }
-                        String countSql = generator.buildCountSql(context);
-                        AuditKeySnapshot snapshot = null;
-                        if (!metadata && !metric && keyDefinition.configured() && keyDefinition.valid()) {
-                            try {
-                                snapshot = keyDefinition.composite()
-                                        ? AuditKeySnapshot.readComposite(connection, generator, context,
-                                        keyDefinition.columns(),
-                                        AuditKeySnapshot.MAX_KEYS, QUERY_TIMEOUT_SECONDS)
-                                        : AuditKeySnapshot.read(connection, generator, context, keyDefinition.column(),
-                                        AuditKeySnapshot.MAX_KEYS, QUERY_TIMEOUT_SECONDS);
-                                keyScope = QualityReadEvidence.keyScope(keyDefinition, snapshot);
-                            } catch (UnsupportedOperationException ignored) {
-                                // 未验证产品/复杂键/非行级策略仍执行原统计，但不声称有逐行覆盖证明。
-                            }
-                        }
-                        if (snapshot != null && snapshot.total() >= 0) {
-                            countSql = snapshot.sql();
-                            counts = new long[]{snapshot.total(), snapshot.fail()};
-                        } else {
-                            // 超限不使用部分计数。普通统计可继续，但不完整凭证不会被用于验收通过。
-                            counts = queryCounts(connection, countSql);
-                        }
-                        if (etlBatchScope != null && counts[0] != etlBatchScope.getAdmittedRowCount()) {
-                            throw new IllegalStateException("ETL批次准入行数与实际受检范围不一致");
-                        }
-                        auditLog.setResultSql(countSql);
-                        locationSql = metric ? null : generator.buildErrorDataSql(context, ISSUE_DETAIL_LIMIT);
-                    } else {
-                        // 自定义 SQL 规则：规则内容即「问题行查询」，命中行计为失败
-                        String errorSql = "SELECT COUNT(*) FROM (" + StrUtil.removeSuffix(
-                                rule.getRuleContent().trim(), ";") + ") t__";
-                        String totalSql = "SELECT COUNT(*) FROM " + object.getTableName();
-                        auditLog.setResultSql(errorSql);
-                        long errorCount = querySingleCount(connection, errorSql);
-                        long totalCount = querySingleCount(connection, totalSql);
-                        counts = new long[]{totalCount, errorCount};
-                        locationSql = rule.getRuleContent().trim();
-                    }
-                    // finishedAt 继续表示基础统计结束，保留旧机构凭证时序契约；快照包含后续读取。
-                    LocalDateTime countFinishedAt = LocalDateTime.now();
-                    // 基础计数、机构计数与展示用主键在同一规则快照内完成。
-                    boolean metadata = generator != null && generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METADATA;
-                    boolean metric = generator != null && generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METRIC;
-                    orgRead = metadata || metric ? null
-                            : readOrgCounts(connection, task, rule, generator, context, readSnapshot);
-                    if (counts[1] > 0 && shouldCollectIssueDetail(rule.getCollectIssueDetail())
-                            && !metadata && keyDefinition.valid() && !keyDefinition.composite()) {
-                        try (var checkpoint = readSnapshot == null ? null : readSnapshot.checkpoint()) {
-                            pkValue = collectPkValues(connection, locationSql, keyDefinition.column(), task.getId(),
-                                    instanceId);
-                        }
-                    }
-                    String relationAfter = relationBefore == null ? null
-                            : dbSwitchRuntime.products().metadata(conn.getProductType())
-                            .queryRelationFingerprint(connection, physicalRuleTableName(conn, object, rule),
-                                    conn.getSourceGenerationPin());
-                    if (relationBefore != null && !relationBefore.equals(relationAfter)) {
-                        throw new IllegalStateException("Relation changed during quality read");
-                    }
-                    QualityReadEvidence read = QualityReadEvidence.capture(conn, object,
-                            auditLog.getResultSql(), generator != null, readStartedAt, countFinishedAt);
-                    if (relationAfter != null) {
-                        read.setSchemaVersion(QualityReadEvidence.RELATION_SCHEMA_VERSION);
-                        read.setRelationFingerprint(relationAfter);
-                    } else if (relationUnproven) {
-                        read.setCoverage("RELATION_UNPROVEN");
-                    }
-                    if (metadata) {
-                        read.setCoverage("METADATA_COLUMNS");
-                    }
-                    if (ruleParameters.containsKey("pkColumns")) {
-                        read.setSchemaVersion(relationAfter == null ? 2 : QualityReadEvidence.COMPOSITE_SCHEMA_VERSION);
-                    }
-                    read.setKeyScope(keyScope);
-                    if (orgRead != null) {
-                        read.setOrgScope(orgRead.evidence());
-                    }
-                    if (readSnapshot != null) {
-                        read.setSnapshotScope(readSnapshot.evidence());
-                    }
-                    read.setCommitScope(QualitySyncEvidenceCollector.inspectCommits(syncBefore, readSnapshot));
-                    read.setCommitRangeScope(QualitySyncEvidenceCollector.inspectCommitRanges(syncBefore, readSnapshot,
-                            object.getTableName()));
-                    auditLog.setReadEvidence(JsonUtils.toJsonString(read));
-                } // 快照复验、只读回滚和连接恢复失败也进入本轮失败分支，不留下成功凭证。
-                lastError = null;
-                break;
-            } catch (Exception ex) {
-                auditLog.setReadEvidence(null);
-                lastError = ex;
-                if (conn.getSourceGenerationPin() == null) {
-                    log.warn("[executeRule][任务({}) 规则({}) 表({}) 第 {}/{} 次执行出错]",
-                            task.getId(), rule.getId(), object.getTableName(), attempt, maxAttempts, ex);
-                } else {
-                    log.warn("[executeRule][任务({}) 规则({}) 实例({}) 第 {}/{} 次执行出错] {}",
-                            task.getId(), rule.getId(), instanceId, attempt, maxAttempts, managedReadFailure(ex));
-                }
-                if (attempt < maxAttempts) {
+        try {
+            Map<String, Object> ruleParameters = parseParams(rule);
+            keyDefinition = QualityKeyDefinition.from(ruleParameters);
+            LocalDateTime readStartedAt = LocalDateTime.now();
+            QualityReadEvidence.KeyScope keyScope = null;
+            syncBefore = syncEvidenceCollector == null ? null
+                    : syncEvidenceCollector.observe(instanceId, task.getId(), conn, object);
+            // RPC 观察在目标快照外；组件拥有读取事务，业务模块只编排领域查询。
+            try (var readSnapshot = openReadSnapshot(connection, conn)) {
+                String relationBefore = null;
+                boolean relationUnproven = false;
+                if (generator != null) {
                     try {
-                        Thread.sleep(RETRY_BACKOFF_MS);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
+                        relationBefore = dbSwitchRuntime.products().metadata(conn.getProductType())
+                                .queryRelationFingerprint(connection, physicalRuleTableName(conn, object, rule),
+                                        conn.getSourceGenerationPin());
+                    } catch (java.sql.SQLFeatureNotSupportedException unsupported) {
+                        // 未验证的产品/关系或身份读取权限不足仍可做普通质检，但不能自动验收。
+                        relationUnproven = true;
                     }
                 }
+                if (generator != null) {
+                    cn.iocoder.yudao.framework.quality.core.audit.AuditSqlDialect.validateConnection(connection,
+                            conn.getProductType());
+                    context = buildContext(conn, object, rule);
+                    // Where 条件中的 ${bizdate} 等变量按本次实例的业务日期替换；指标口径仍按模板计算
+                    whereTemplate = context.getWhereClause();
+                    context.setWhereClause(AuditWhereVariables.render(whereTemplate, bizDate));
+                    boolean metadata = generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METADATA;
+                    boolean metric = generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METRIC;
+                    if (metadata && etlBatchScope != null) {
+                        throw new IllegalArgumentException("结构与元信息稽查不能用于 ETL 行准入");
+                    }
+                    if (metric && etlBatchScope != null) {
+                        throw new IllegalArgumentException("表级指标检测不能用于 ETL 行准入");
+                    }
+                    if (metadata || "RECORD_COMPLETENESS_VALIDATION".equals(generator.getStrategyKey())) {
+                        evaluationService.populateMetadata(connection, context, generator);
+                    }
+                    if (etlBatchScope != null) {
+                        if ("RECORD_COMPLETENESS_VALIDATION".equals(generator.getStrategyKey())) {
+                            var excluded = java.util.Set.of(
+                                    cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectGuard.quotePhysicalIdentifier(
+                                            conn.getProductType(), etlBatchScope.getBatchColumn()),
+                                    cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectGuard.quotePhysicalIdentifier(
+                                            conn.getProductType(), etlBatchScope.getStatusColumn()));
+                            var business = context.resolveColumns().stream()
+                                    .filter(field -> !excluded.contains(field)).toList();
+                            if (business.isEmpty()) {
+                                throw new IllegalArgumentException("整记录检查没有非主键业务字段");
+                            }
+                            context.setColumns(business);
+                            context.setColumn(business.getFirst());
+                        }
+                        context.addTextEqualsScope(etlBatchScope.getBatchColumn(), etlBatchScope.getBatchValue());
+                        context.addTextInScope(etlBatchScope.getStatusColumn(),
+                                etlBatchScope.getAdmittedStatuses());
+                    }
+                    List<?> checkFields = rule.getExecutionEvaluationId() != null
+                            && ruleParameters.get(
+                            "columns") instanceof List<?> fields ? fields : context.resolveColumns();
+                    auditLog.setCheckField(StrUtil.blankToDefault(CollUtil.join(checkFields, ","), "整表"));
+                    if (metadata) {
+                        auditLog.setCheckField("表结构（计数单位：字段）");
+                    }
+                    if (metric) {
+                        auditLog.setCheckField("表行数");
+                    }
+                    String countSql = generator.buildCountSql(context);
+                    AuditKeySnapshot snapshot = null;
+                    if (!metadata && !metric && keyDefinition.configured() && keyDefinition.valid()) {
+                        try {
+                            snapshot = keyDefinition.composite()
+                                    ? AuditKeySnapshot.readComposite(connection, generator, context,
+                                    keyDefinition.columns(),
+                                    AuditKeySnapshot.MAX_KEYS, QUERY_TIMEOUT_SECONDS)
+                                    : AuditKeySnapshot.read(connection, generator, context, keyDefinition.column(),
+                                    AuditKeySnapshot.MAX_KEYS, QUERY_TIMEOUT_SECONDS);
+                            keyScope = QualityReadEvidence.keyScope(keyDefinition, snapshot);
+                        } catch (UnsupportedOperationException ignored) {
+                            // 未验证产品/复杂键/非行级策略仍执行原统计，但不声称有逐行覆盖证明。
+                        }
+                    }
+                    if (snapshot != null && snapshot.total() >= 0) {
+                        countSql = snapshot.sql();
+                        counts = new long[]{snapshot.total(), snapshot.fail()};
+                    } else {
+                        // 超限不使用部分计数。普通统计可继续，但不完整凭证不会被用于验收通过。
+                        counts = queryCounts(connection, countSql);
+                    }
+                    if (etlBatchScope != null && counts[0] != etlBatchScope.getAdmittedRowCount()) {
+                        throw new IllegalStateException("ETL批次准入行数与实际受检范围不一致");
+                    }
+                    auditLog.setResultSql(countSql);
+                    locationSql = metric ? null : generator.buildErrorDataSql(context, ISSUE_DETAIL_LIMIT);
+                } else {
+                    // 自定义 SQL 规则：规则内容即「问题行查询」，命中行计为失败
+                    String errorSql = "SELECT COUNT(*) FROM (" + StrUtil.removeSuffix(
+                            rule.getRuleContent().trim(), ";") + ") t__";
+                    String totalSql = "SELECT COUNT(*) FROM " + object.getTableName();
+                    auditLog.setResultSql(errorSql);
+                    long errorCount = querySingleCount(connection, errorSql);
+                    long totalCount = querySingleCount(connection, totalSql);
+                    counts = new long[]{totalCount, errorCount};
+                    locationSql = rule.getRuleContent().trim();
+                }
+                // finishedAt 继续表示基础统计结束，保留旧机构凭证时序契约；快照包含后续读取。
+                LocalDateTime countFinishedAt = LocalDateTime.now();
+                // 基础计数、机构计数与展示用主键在同一规则快照内完成。
+                boolean metadata = generator != null && generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METADATA;
+                boolean metric = generator != null && generator.getExecutionMode() == AuditSqlGenerator.ExecutionMode.METRIC;
+                orgRead = metadata || metric ? null
+                        : readOrgCounts(connection, task, rule, generator, context, readSnapshot);
+                if (counts[1] > 0 && shouldCollectIssueDetail(rule.getCollectIssueDetail())
+                        && !metadata && keyDefinition.valid() && !keyDefinition.composite()) {
+                    try (var checkpoint = readSnapshot == null ? null : readSnapshot.checkpoint()) {
+                        pkValue = collectPkValues(connection, locationSql, keyDefinition.column(), task.getId(),
+                                instanceId);
+                    }
+                }
+                String relationAfter = relationBefore == null ? null
+                        : dbSwitchRuntime.products().metadata(conn.getProductType())
+                        .queryRelationFingerprint(connection, physicalRuleTableName(conn, object, rule),
+                                conn.getSourceGenerationPin());
+                if (relationBefore != null && !relationBefore.equals(relationAfter)) {
+                    throw new IllegalStateException("Relation changed during quality read");
+                }
+                QualityReadEvidence read = QualityReadEvidence.capture(conn, object,
+                        auditLog.getResultSql(), generator != null, readStartedAt, countFinishedAt);
+                if (relationAfter != null) {
+                    read.setSchemaVersion(QualityReadEvidence.RELATION_SCHEMA_VERSION);
+                    read.setRelationFingerprint(relationAfter);
+                } else if (relationUnproven) {
+                    read.setCoverage("RELATION_UNPROVEN");
+                }
+                if (metadata) {
+                    read.setCoverage("METADATA_COLUMNS");
+                }
+                if (ruleParameters.containsKey("pkColumns")) {
+                    read.setSchemaVersion(relationAfter == null ? 2 : QualityReadEvidence.COMPOSITE_SCHEMA_VERSION);
+                }
+                read.setKeyScope(keyScope);
+                if (orgRead != null) {
+                    read.setOrgScope(orgRead.evidence());
+                }
+                if (readSnapshot != null) {
+                    read.setSnapshotScope(readSnapshot.evidence());
+                }
+                read.setCommitScope(QualitySyncEvidenceCollector.inspectCommits(syncBefore, readSnapshot));
+                read.setCommitRangeScope(QualitySyncEvidenceCollector.inspectCommitRanges(syncBefore, readSnapshot,
+                        object.getTableName()));
+                auditLog.setReadEvidence(JsonUtils.toJsonString(read));
+            } // 快照复验、只读回滚和连接恢复失败也进入本轮失败分支，不留下成功凭证。
+        } catch (Exception ex) {
+            auditLog.setReadEvidence(null);
+            lastError = ex;
+            if (conn.getSourceGenerationPin() == null) {
+                log.warn("[executeRule][任务({}) 规则({}) 表({}) 第 {} 次执行出错]",
+                        task.getId(), rule.getId(), object.getTableName(), lease.attempt(), ex);
+            } else {
+                log.warn("[executeRule][任务({}) 规则({}) 实例({}) 第 {} 次执行出错] {}",
+                        task.getId(), rule.getId(), instanceId, lease.attempt(), managedReadFailure(ex));
             }
         }
         if (lastError != null || counts == null) {
@@ -821,7 +910,7 @@ public class QualityTaskExecutor {
                     lastError == null ? "执行被中断" : conn.getSourceGenerationPin() == null
                             ? lastError.getMessage() : managedReadFailure(lastError), 2000));
             auditLog.setCostMs(System.currentTimeMillis() - startMs);
-            writeRuleResult(lease, auditLog, List.of());
+            writeRuleResult(lease, task, auditLog, List.of());
             return auditLog;
         }
         long total = counts[0];
@@ -835,7 +924,7 @@ public class QualityTaskExecutor {
                 auditLog.setResultType(QualityAuditLogDO.RESULT_ERROR);
                 auditLog.setErrorDetail(StrUtil.maxLength("表行数波动判定失败：" + invalid.getMessage(), 2000));
                 auditLog.setCostMs(System.currentTimeMillis() - startMs);
-                writeRuleResult(lease, auditLog, List.of());
+                writeRuleResult(lease, task, auditLog, List.of());
                 return auditLog;
             }
         } else {
@@ -888,7 +977,7 @@ public class QualityTaskExecutor {
         if (shouldCollectIssueDetail(rule.getCollectIssueDetail()) && orgRead != null) {
             collectOrgIssues(instanceId, task, object, rule, generator, context, auditLog, checkTime, orgRead, issues);
         }
-        writeRuleResult(lease, auditLog, issues);
+        writeRuleResult(lease, task, auditLog, issues);
         return auditLog;
     }
 
@@ -957,7 +1046,8 @@ public class QualityTaskExecutor {
         QualityTaskInstanceDO instance = instanceMapper == null || instanceId == null ? null
                 : instanceMapper.selectById(instanceId);
         LocalDateTime base = instance == null ? null
-                : instance.getScheduleTime() != null ? instance.getScheduleTime() : instance.getStartTime();
+                : instance.getScheduleTime() != null ? instance.getScheduleTime()
+                : instance.getFirstStartTime() != null ? instance.getFirstStartTime() : instance.getStartTime();
         return (base == null ? checkTime : base).toLocalDate().minusDays(1);
     }
 
@@ -1441,7 +1531,12 @@ public class QualityTaskExecutor {
                 .set(QualityTaskInstanceDO::getLeaseUntil, LocalDateTime.now().plus(RUN_LEASE_DURATION))) == 1);
     }
 
-    private void writeRuleResult(RunLease lease, QualityAuditLogDO auditLog, List<QualityIssueDataDO> issues) {
+    private void writeRuleResult(RunLease lease, QualityTaskDO task, QualityAuditLogDO auditLog,
+            List<QualityIssueDataDO> issues) {
+        if (QualityAuditLogDO.RESULT_ERROR.equals(auditLog.getResultType()) && canRetry(lease, task)) {
+            // 未耗尽重试的技术错误不会冒充最终规则结果；规则下次重新读取。
+            return;
+        }
         boolean written;
         try {
             written = writeWithLease(lease, () -> {
@@ -1471,6 +1566,11 @@ public class QualityTaskExecutor {
     /** 实例终态和告警记录在同一事务提交；只在提交成功后发送外部通知。 */
     private boolean finishInstance(RunLease lease, String status, String errorFlag, List<QualityAuditLogDO> auditLogs,
             QualityAlertDO alert) {
+        return finishInstance(lease, status, errorFlag, auditLogs, alert, null);
+    }
+
+    private boolean finishInstance(RunLease lease, String status, String errorFlag, List<QualityAuditLogDO> auditLogs,
+            QualityAlertDO alert, Map<Long, BigDecimal> ruleWeights) {
         long total = auditLogs.stream().mapToLong(l -> l.getTotalCount() == null ? 0 : l.getTotalCount()).sum();
         long fail = auditLogs.stream().mapToLong(l -> l.getFailCount() == null ? 0 : l.getFailCount()).sum();
         boolean executionError = auditLogs.stream()
@@ -1479,18 +1579,25 @@ public class QualityTaskExecutor {
         String finalError = executionError ? "部分评测执行失败，请查看规则执行结果" : errorFlag;
         BigDecimal passRate = !QualityTaskInstanceDO.STATUS_SUCCESS.equals(finalStatus) ? null : rate(
                 total - fail, total);
+        BigDecimal score;
+        if (ruleWeights != null && QualityTaskInstanceDO.STATUS_SUCCESS.equals(finalStatus)) {
+            QualityRuleSetScore measured = QualityRuleSetScore.measure(ruleWeights, auditLogs);
+            score = measured.score(measured.failed());
+        } else {
+            score = passRate;
+        }
         return writeWithLease(lease, () -> {
             LocalDateTime end = LocalDateTime.now();
             int changed = instanceMapper.update(null, ownedInstance(lease)
                     .set(QualityTaskInstanceDO::getInstanceStatus, finalStatus)
                     .set(QualityTaskInstanceDO::getEndTime, end)
-                    .set(QualityTaskInstanceDO::getDurationMs, Duration.between(lease.startedAt(), end).toMillis())
+                    .set(QualityTaskInstanceDO::getDurationMs, Duration.between(lease.firstStartedAt(), end).toMillis())
                     .set(QualityTaskInstanceDO::getErrorFlag, finalError)
                     .set(QualityTaskInstanceDO::getTotalCount, total)
                     .set(QualityTaskInstanceDO::getPassCount, total - fail)
                     .set(QualityTaskInstanceDO::getFailCount, fail)
                     .set(QualityTaskInstanceDO::getPassRate, passRate)
-                    .set(QualityTaskInstanceDO::getScore, passRate)
+                    .set(QualityTaskInstanceDO::getScore, score)
                     .set(QualityTaskInstanceDO::getLeaseUntil, null));
             if (changed != 1) {
                 return false;
@@ -1541,7 +1648,11 @@ public class QualityTaskExecutor {
     }
 
     /** 抢占时写入的开始时间为本次执行身份，UNKNOWN 实例保留现场，不重新排队。 */
-    record RunLease(Long instanceId, LocalDateTime startedAt) { }
+    record RunLease(Long instanceId, LocalDateTime startedAt, LocalDateTime firstStartedAt, int attempt) {
+        RunLease(Long instanceId, LocalDateTime startedAt) {
+            this(instanceId, startedAt, startedAt, 1);
+        }
+    }
 
     private static final class LeaseLostException extends RuntimeException { }
 

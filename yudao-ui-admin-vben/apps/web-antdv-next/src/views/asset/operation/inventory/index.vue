@@ -250,9 +250,11 @@ onBeforeUnmount(() => { loadSequence++; });
             size="small"
           >
             <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'asset'">{{
+              <template v-if="column.key === 'asset'">
+{{
                 record.assetName
-              }}</template>
+              }}
+</template>
               <template v-else-if="column.key === 'heat'">
                 {{ formatScore(record.heatScore) }}
               </template>
@@ -284,9 +286,11 @@ onBeforeUnmount(() => { loadSequence++; });
             size="small"
           >
             <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'asset'">{{
+              <template v-if="column.key === 'asset'">
+{{
                 record.assetName
-              }}</template>
+              }}
+</template>
               <template v-else-if="column.key === 'heat'">
                 {{ formatScore(record.heatScore) }}
               </template>
@@ -318,9 +322,11 @@ onBeforeUnmount(() => { loadSequence++; });
             size="small"
           >
             <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'asset'">{{
+              <template v-if="column.key === 'asset'">
+{{
                 record.assetName
-              }}</template>
+              }}
+</template>
               <template v-else-if="column.key === 'idle'">
                 {{ formatIdle(record.idleDays) }}
               </template>

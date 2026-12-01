@@ -1,6 +1,9 @@
 package cn.iocoder.yudao.module.asset.service.market;
 
+import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
@@ -26,7 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,8 +50,11 @@ public class MarketDemandServiceImpl implements MarketDemandService {
             MarketDemandDO.STATUS_PUBLISHED, MarketDemandDO.STATUS_MATCHING,
             MarketDemandDO.STATUS_MATCHED, MarketDemandDO.STATUS_APPLYING);
 
-    private static final Set<Integer> CLOSE_STATUSES = Set.of(
-            MarketDemandDO.STATUS_CLOSED, MarketDemandDO.STATUS_CANCELLED, MarketDemandDO.STATUS_REJECTED);
+    private static final Map<Integer, Set<Integer>> CLOSE_FROM = Map.of(
+            MarketDemandDO.STATUS_CLOSED, Set.of(MarketDemandDO.STATUS_DRAFT, MarketDemandDO.STATUS_PUBLISHED,
+                    MarketDemandDO.STATUS_MATCHING, MarketDemandDO.STATUS_MATCHED),
+            MarketDemandDO.STATUS_CANCELLED, Set.of(MarketDemandDO.STATUS_DRAFT, MarketDemandDO.STATUS_PUBLISHED),
+            MarketDemandDO.STATUS_REJECTED, Set.of(MarketDemandDO.STATUS_PUBLISHED, MarketDemandDO.STATUS_MATCHING));
 
     private static final Set<Integer> TERMINAL_STATUSES = Set.of(
             MarketDemandDO.STATUS_CLOSED, MarketDemandDO.STATUS_CANCELLED, MarketDemandDO.STATUS_REJECTED);
@@ -174,10 +182,13 @@ public class MarketDemandServiceImpl implements MarketDemandService {
     @Override
     public void closeDemand(MarketDemandCloseReqVO reqVO) {
         MarketDemandDO demand = validateExists(reqVO.getId());
-        if (reqVO.getStatus() == null || !CLOSE_STATUSES.contains(reqVO.getStatus())) {
+        if (reqVO.getStatus() == null || !CLOSE_FROM.containsKey(reqVO.getStatus())) {
             throw exception(MARKET_DEMAND_CLOSE_STATUS_INVALID);
         }
         boolean owner = Objects.equals(demand.getApplyUserId(), objectGuard.requireUserId());
+        if (!owner && Objects.equals(demand.getStatus(), MarketDemandDO.STATUS_DRAFT)) {
+            throw exception(MARKET_DEMAND_FORBIDDEN);
+        }
         if (Objects.equals(reqVO.getStatus(), MarketDemandDO.STATUS_REJECTED) && owner) {
             throw exception(MARKET_DEMAND_FORBIDDEN);
         }
@@ -188,8 +199,7 @@ public class MarketDemandServiceImpl implements MarketDemandService {
                 && !objectGuard.hasPermission(MarketObjectGuard.PERM_DEMAND_MATCH)) {
             throw exception(MARKET_DEMAND_FORBIDDEN);
         }
-        if (demand.getStatus() == null || (!Objects.equals(demand.getStatus(), MarketDemandDO.STATUS_DRAFT)
-                && !HALL_STATUSES.contains(demand.getStatus()))) {
+        if (demand.getStatus() == null || !CLOSE_FROM.get(reqVO.getStatus()).contains(demand.getStatus())) {
             throw exception(MARKET_DEMAND_STATUS_DENY);
         }
         if (demandMapper.update(null, demandMutationState(demand)
@@ -226,7 +236,9 @@ public class MarketDemandServiceImpl implements MarketDemandService {
         MarketDemandDO demand = validateExists(id);
         objectGuard.assertCanViewDemand(demand);
         MarketDemandRespVO vo = toResp(demand, true);
-        vo.setMatches(matchMapper.selectListByDemandId(id).stream().map(this::toMatchResp).toList());
+        boolean owner = demand.getApplyUserId() != null
+                && Objects.equals(demand.getApplyUserId(), SecurityFrameworkUtils.getLoginUserId());
+        vo.setMatches(matchMapper.selectListByDemandId(id).stream().map(match -> toMatchResp(match, owner)).toList());
         vo.setReplies(replyMapper.selectListByDemandId(id).stream().map(this::toReplyResp).toList());
         vo.setMatchCount(vo.getMatches().size());
         vo.setReplyCount(vo.getReplies().size());
@@ -265,7 +277,8 @@ public class MarketDemandServiceImpl implements MarketDemandService {
     @Override
     @Transactional(rollbackFor = Exception.class, timeout = 10)
     public Long replyDemand(MarketDemandReplySaveReqVO reqVO) {
-        MarketDemandDO demand = validateOpen(reqVO.getDemandId());
+        MarketDemandDO demand = validateExists(reqVO.getDemandId());
+        validateOpen(demand);
         Long userId = objectGuard.requireUserId();
         MarketDemandReplyDO reply = BeanUtils.toBean(reqVO, MarketDemandReplyDO.class);
         reply.setReplyUserId(userId);
@@ -286,7 +299,8 @@ public class MarketDemandServiceImpl implements MarketDemandService {
     @Override
     @Transactional(rollbackFor = Exception.class, timeout = 10)
     public Long matchDemand(MarketDemandMatchSaveReqVO reqVO) {
-        MarketDemandDO demand = validateOpen(reqVO.getDemandId());
+        MarketDemandDO demand = validateExists(reqVO.getDemandId());
+        validateOpen(demand);
         DataAssetDO asset = assetMapper.selectById(reqVO.getAssetId());
         if (asset == null) {
             throw exception(DATA_ASSET_NOT_EXISTS);
@@ -362,27 +376,127 @@ public class MarketDemandServiceImpl implements MarketDemandService {
                 && Objects.equals(original.getCatalogRevision(), current.getCatalogRevision());
     }
 
+    @Override
+    public List<MarketDemandGrantOptionRespVO> listGrantOptions(Long matchId) {
+        MarketDemandMatchDO match = requireMatch(matchId);
+        MarketDemandDO demand = validateOwner(match.getDemandId());
+        validatePendingMatch(demand, match);
+        if (match.getApplyId() != null || match.getLinkedGrantColumns() != null || match.getAssetId() == null) {
+            return List.of();
+        }
+        DataAssetDO asset = assetMapper.selectById(match.getAssetId());
+        if (!canLinkGrant(asset)) {
+            return List.of();
+        }
+        List<MarketDemandGrantOptionRespVO> options = new ArrayList<>();
+        for (MarketResourceApplyDO apply : applyMapper.selectApprovedAuthorizedByUserAndAsset(
+                demand.getApplyUserId(), asset.getId())) {
+            Set<String> columns = eligibleGrantColumns(apply, asset, demand.getApplyUserId());
+            if (!columns.isEmpty()) {
+                MarketDemandGrantOptionRespVO option = new MarketDemandGrantOptionRespVO();
+                option.setApplyId(apply.getId());
+                option.setApplyNo(apply.getApplyNo());
+                option.setTitle(apply.getTitle());
+                option.setApprovedColumns(List.copyOf(columns));
+                option.setApplyStartTime(apply.getApplyStartTime());
+                option.setApplyEndTime(apply.getApplyEndTime());
+                options.add(option);
+            }
+        }
+        return options;
+    }
+
+    private MarketDemandMatchDO requireMatch(Long matchId) {
+        MarketDemandMatchDO match = matchMapper.selectById(matchId);
+        if (match == null) {
+            throw exception(MARKET_DEMAND_MATCH_NOT_EXISTS);
+        }
+        return match;
+    }
+
+    private static void validatePendingMatch(MarketDemandDO demand, MarketDemandMatchDO match) {
+        validateOpen(demand);
+        if (!Objects.equals(match.getStatus(), MarketDemandMatchDO.STATUS_PENDING)) {
+            throw exception(MARKET_DEMAND_STATUS_DENY);
+        }
+    }
+
+    /** 文件整份交付没有物理字段范围，不能用于此类按字段确认。 */
+    private static boolean canLinkGrant(DataAssetDO asset) {
+        return MarketFieldScope.supportsExistingGrant(asset)
+                && Objects.equals(asset.getStatus(), DataAssetDO.STATUS_PUBLISHED)
+                && (Objects.equals(asset.getAssetType(), DataAssetDO.TYPE_DATABASE_TABLE)
+                    || Objects.equals(asset.getAssetType(), DataAssetDO.TYPE_API));
+    }
+
+    private Set<String> eligibleGrantColumns(MarketResourceApplyDO apply, DataAssetDO asset, Long ownerId) {
+        if (apply == null || apply.getId() == null || Boolean.TRUE.equals(apply.getDeleted())
+                || !Objects.equals(ownerId, apply.getApplyUserId()) || !canLinkGrant(asset)
+                || !Objects.equals(asset.getId(), apply.getAssetId())
+                || !Objects.equals(asset.getAssetType(), apply.getAssetType())
+                || (apply.getCatalogVersionId() != null
+                    && !Objects.equals(apply.getCatalogVersionId(), asset.getPublishedCatalogVersionId()))
+                || !isDeliveredApply(apply)) {
+            return Set.of();
+        }
+        try {
+            return MarketFieldScope.requireMatchesAsset(apply, asset).getColumns();
+        } catch (ServiceException invalidSnapshot) {
+            if (!Objects.equals(invalidSnapshot.getCode(), MARKET_APPLY_SCOPE_UNCONFIRMED.getCode())) {
+                throw invalidSnapshot;
+            }
+            return Set.of();
+        }
+    }
+
+    private static boolean validColumns(List<String> columns) {
+        return columns != null && !columns.isEmpty() && columns.stream().noneMatch(column ->
+                StrUtil.isBlank(column) || "*".equals(column)) && new HashSet<>(columns).size() == columns.size();
+    }
+
+    private boolean isDeliveredMatch(MarketDemandMatchDO match, MarketResourceApplyDO apply, Long ownerId) {
+        if (match.getLinkedGrantColumns() == null) {
+            return isDeliveredApply(apply);
+        }
+        return coversLinkedColumns(match, apply, assetMapper.selectById(match.getAssetId()), ownerId);
+    }
+
+    private boolean coversLinkedColumns(MarketDemandMatchDO match, MarketResourceApplyDO apply,
+            DataAssetDO asset, Long ownerId) {
+        List<String> required = readLinkedColumns(match);
+        return validColumns(required) && eligibleGrantColumns(apply, asset, ownerId).containsAll(required);
+    }
+
+    private static List<String> readLinkedColumns(MarketDemandMatchDO match) {
+        Object value = JsonUtils.parseObjectQuietly(match.getLinkedGrantColumns(), Object.class);
+        if (!(value instanceof List<?> fields) || !fields.stream().allMatch(String.class::isInstance)) {
+            return List.of();
+        }
+        return fields.stream().map(String.class::cast).toList();
+    }
+
     /**
      * 需求方确认匹配。
      */
     @Override
     @Transactional(rollbackFor = Exception.class, timeout = 10)
     public void confirmMatch(MarketDemandMatchConfirmReqVO reqVO) {
-        MarketDemandMatchDO match = matchMapper.selectById(reqVO.getId());
-        if (match == null) {
-            throw exception(MARKET_DEMAND_MATCH_NOT_EXISTS);
-        }
+        MarketDemandMatchDO match = requireMatch(reqVO.getId());
         MarketDemandDO demand = validateOwner(match.getDemandId());
-        if (demand.getStatus() == null || !HALL_STATUSES.contains(demand.getStatus())
-                || !Objects.equals(match.getStatus(), MarketDemandMatchDO.STATUS_PENDING)) {
-            throw exception(MARKET_DEMAND_STATUS_DENY);
-        }
+        validatePendingMatch(demand, match);
         if (!Objects.equals(reqVO.getStatus(), MarketDemandMatchDO.STATUS_ACCEPTED)
                 && !Objects.equals(reqVO.getStatus(), MarketDemandMatchDO.STATUS_REJECTED)) {
             throw exception(MARKET_DEMAND_STATUS_DENY);
         }
         boolean accepted = Objects.equals(reqVO.getStatus(), MarketDemandMatchDO.STATUS_ACCEPTED);
         boolean createApply = accepted && Boolean.TRUE.equals(reqVO.getCreateApply());
+        boolean linkGrant = reqVO.getExistingApplyId() != null;
+        if ((linkGrant && (!accepted || createApply || reqVO.getExistingApplyId() <= 0
+                || !validColumns(reqVO.getRequiredColumns()) || match.getApplyId() != null
+                || match.getLinkedGrantColumns() != null))
+                || (!linkGrant && reqVO.getRequiredColumns() != null)) {
+            throw exception(MARKET_DEMAND_GRANT_UNAVAILABLE);
+        }
         DataAssetDO asset = null;
         if (accepted) {
             asset = match.getAssetId() == null ? null : assetMapper.selectById(match.getAssetId());
@@ -403,7 +517,14 @@ public class MarketDemandServiceImpl implements MarketDemandService {
                 .set(MarketDemandMatchDO::getConfirmNote, reqVO.getConfirmNote())) != 1) {
             throw exception(MARKET_DEMAND_STATUS_DENY);
         }
-        if (createApply) {
+        MarketResourceApplyDO linkedApply = null;
+        if (linkGrant) {
+            linkedApply = applyMapper.selectOwnedForRenewal(reqVO.getExistingApplyId(), demand.getApplyUserId());
+            if (linkedApply == null || !Objects.equals(linkedApply.getId(), reqVO.getExistingApplyId())
+                    || !Objects.equals(linkedApply.getAssetId(), match.getAssetId())) {
+                throw exception(MARKET_DEMAND_GRANT_UNAVAILABLE);
+            }
+        } else if (createApply) {
             MarketResourceApplyDO apply = applyService.createApplyFromDemand(
                     demand.getId(), match.getAssetId(), demand.getApplyUserId(),
                     demand.getApplyDeptId(), demand.getPurpose());
@@ -418,11 +539,25 @@ public class MarketDemandServiceImpl implements MarketDemandService {
             // 只接受也必须复验；失败回滚已写入的确认、草稿和过程记录，拒绝则允许结束失效匹配。
             asset = lockMatchingAsset(asset);
         }
-        Integer nextStatus = createApply ? MarketDemandDO.STATUS_APPLYING
-                : accepted && (Objects.equals(demand.getStatus(), MarketDemandDO.STATUS_PUBLISHED)
-                || Objects.equals(demand.getStatus(), MarketDemandDO.STATUS_MATCHING))
-                ? MarketDemandDO.STATUS_MATCHED : demand.getStatus();
-        // 三种模式均要复验需求；拒绝或已 APPLYING 时也不能省略此条件更新。
+        if (linkGrant) {
+            if (!eligibleGrantColumns(linkedApply, asset, demand.getApplyUserId()).containsAll(reqVO.getRequiredColumns())) {
+                throw exception(MARKET_DEMAND_GRANT_UNAVAILABLE);
+            }
+            if (matchMapper.update(null, matchConfirmationState(match)
+                    .eq(MarketDemandMatchDO::getStatus, MarketDemandMatchDO.STATUS_ACCEPTED)
+                    .set(MarketDemandMatchDO::getApplyId, linkedApply.getId())
+                    .set(MarketDemandMatchDO::getLinkedGrantColumns, JsonUtils.toJsonString(reqVO.getRequiredColumns()))) != 1) {
+                throw exception(MARKET_DEMAND_STATUS_DENY);
+            }
+        }
+        int nextStatus = demand.getStatus();
+        if (createApply) {
+            nextStatus = MarketDemandDO.STATUS_APPLYING;
+        } else if (linkGrant || (accepted && (nextStatus == MarketDemandDO.STATUS_PUBLISHED
+                || nextStatus == MarketDemandDO.STATUS_MATCHING))) {
+            nextStatus = MarketDemandDO.STATUS_MATCHED;
+        }
+        // 每种确认模式均要复验需求；拒绝或已 APPLYING 时也不能省略此条件更新。
         // 失败回滚本事务的匹配、草稿及过程记录，不留下“终态需求下确认成功”的孤立结果。
         if (demandMapper.update(null, new LambdaUpdateWrapper<MarketDemandDO>()
                 .eq(MarketDemandDO::getId, demand.getId())
@@ -442,6 +577,10 @@ public class MarketDemandServiceImpl implements MarketDemandService {
                 .set(MarketDemandDO::getStatus, nextStatus)) != 1) {
             throw exception(MARKET_DEMAND_STATUS_DENY);
         }
+        // 需求行锁可能等待到授权过期，最后一次检查使用数据库当前时刻。
+        if (linkGrant && !accessService.isEffective(linkedApply)) {
+            throw exception(MARKET_DEMAND_GRANT_UNAVAILABLE);
+        }
         if (!accepted) {
             asset = match.getAssetId() == null ? null : assetMapper.selectById(match.getAssetId());
         }
@@ -458,6 +597,8 @@ public class MarketDemandServiceImpl implements MarketDemandService {
                 .isNull(match.getAssetId() == null, MarketDemandMatchDO::getAssetId)
                 .eq(match.getApplyId() != null, MarketDemandMatchDO::getApplyId, match.getApplyId())
                 .isNull(match.getApplyId() == null, MarketDemandMatchDO::getApplyId)
+                .eq(match.getLinkedGrantColumns() != null, MarketDemandMatchDO::getLinkedGrantColumns, match.getLinkedGrantColumns())
+                .isNull(match.getLinkedGrantColumns() == null, MarketDemandMatchDO::getLinkedGrantColumns)
                 .eq(match.getMatcherUserId() != null, MarketDemandMatchDO::getMatcherUserId, match.getMatcherUserId())
                 .isNull(match.getMatcherUserId() == null, MarketDemandMatchDO::getMatcherUserId);
     }
@@ -486,7 +627,7 @@ public class MarketDemandServiceImpl implements MarketDemandService {
             if (candidate != null && Objects.equals(candidate.getId(), match.getApplyId())
                     && Objects.equals(candidate.getAssetId(), match.getAssetId())
                     && Objects.equals(candidate.getApplyUserId(), demand.getApplyUserId())
-                    && isDeliveredApply(candidate)) {
+                    && isDeliveredMatch(match, candidate, demand.getApplyUserId())) {
                 acceptedMatch = match;
                 ready = candidate;
                 break;
@@ -507,6 +648,13 @@ public class MarketDemandServiceImpl implements MarketDemandService {
         MarketResourceApplyDO current = applyMapper.selectOwnedForRenewal(ready.getId(), demand.getApplyUserId());
         if (!sameAcceptanceGrant(ready, current)) {
             throw exception(MARKET_DEMAND_ACCEPT_DENIED);
+        }
+        if (currentMatch.getLinkedGrantColumns() != null) {
+            // 按匹配、申请、资产、需求的顺序加锁，用该申请自身的批准证据复核约定范围。
+            DataAssetDO asset = assetMapper.selectForMatching(currentMatch.getAssetId());
+            if (!coversLinkedColumns(currentMatch, current, asset, demand.getApplyUserId())) {
+                throw exception(MARKET_DEMAND_ACCEPT_DENIED);
+            }
         }
         // 交付核查期间关闭/取消/驳回、转交或另一次验收可能已经提交。
         // 用读取时的状态和归属作 CAS，不能复活终态，也不能将零行更新冒充验收成功。
@@ -548,6 +696,7 @@ public class MarketDemandServiceImpl implements MarketDemandService {
                 && Objects.equals(observed.getDemandId(), current.getDemandId())
                 && Objects.equals(observed.getAssetId(), current.getAssetId())
                 && Objects.equals(observed.getApplyId(), current.getApplyId())
+                && Objects.equals(observed.getLinkedGrantColumns(), current.getLinkedGrantColumns())
                 && Objects.equals(observed.getStatus(), current.getStatus());
     }
 
@@ -640,8 +789,12 @@ public class MarketDemandServiceImpl implements MarketDemandService {
     /**
      * 转换匹配响应。
      */
-    private MarketDemandMatchRespVO toMatchResp(MarketDemandMatchDO match) {
-        MarketDemandMatchRespVO vo = BeanUtils.toBean(match, MarketDemandMatchRespVO.class);
+    private MarketDemandMatchRespVO toMatchResp(MarketDemandMatchDO match, boolean owner) {
+        MarketDemandMatchRespVO vo = new MarketDemandMatchRespVO();
+        BeanUtil.copyProperties(match, vo, "linkedGrantColumns");
+        if (owner && match.getLinkedGrantColumns() != null) {
+            vo.setLinkedGrantColumns(readLinkedColumns(match));
+        }
         DataAssetDO asset = displayHelper.assets(List.of(match.getAssetId())).get(match.getAssetId());
         if (asset != null) {
             vo.setAssetName(asset.getAssetName());
@@ -689,14 +842,13 @@ public class MarketDemandServiceImpl implements MarketDemandService {
     }
 
     /**
-     * 校验市场需求的待关闭，不满足约束时拒绝当前操作。
+     * 验收完成后保留匹配与响应记录，只允许继续查看。
      */
-    private MarketDemandDO validateOpen(Long id) {
-        MarketDemandDO demand = validateExists(id);
-        if (demand.getStatus() == null || !HALL_STATUSES.contains(demand.getStatus())) {
+    private static void validateOpen(MarketDemandDO demand) {
+        if (demand.getStatus() == null || !HALL_STATUSES.contains(demand.getStatus())
+                || Objects.equals(demand.getAcceptanceStatus(), MarketDemandDO.ACCEPTANCE_DONE)) {
             throw exception(MARKET_DEMAND_STATUS_DENY);
         }
-        return demand;
     }
 
     /**

@@ -28,6 +28,21 @@ public class QualityTaskInstanceRespVO {
     @Schema(description = "实例状态：RUNNING/SUCCESS/FAILED")
     private String instanceStatus;
 
+    @Schema(description = "领取实例的 Worker 分组")
+    private String workerGroup;
+
+    @Schema(description = "队列优先级")
+    private String priority;
+
+    @Schema(description = "本次尝试最早可执行时间")
+    private LocalDateTime dueAt;
+
+    @Schema(description = "已开始执行的尝试次数")
+    private Integer attemptCount;
+
+    @Schema(description = "首次执行时间")
+    private LocalDateTime firstStartTime;
+
     @Schema(description = "调度时间")
     private LocalDateTime scheduleTime;
 

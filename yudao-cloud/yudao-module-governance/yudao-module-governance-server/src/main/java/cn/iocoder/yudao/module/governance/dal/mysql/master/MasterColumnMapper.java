@@ -6,7 +6,6 @@ import cn.iocoder.yudao.module.governance.dal.dataobject.master.MasterColumnDO;
 import org.apache.ibatis.annotations.Mapper;
 
 import java.util.List;
-import java.util.Set;
 
 /**
  * 主数据模型字段 Mapper
@@ -24,14 +23,6 @@ public interface MasterColumnMapper extends BaseMapperX<MasterColumnDO> {
                 .eq(MasterColumnDO::getMasterModelId, masterModelId)
                 .orderByAsc(MasterColumnDO::getSort)
                 .orderByAsc(MasterColumnDO::getId));
-    }
-
-    /** 批量读取本页模型的主键字段，供审批列表展示数据标识。 */
-    default List<MasterColumnDO> selectPrimaryByModelIds(Set<Long> modelIds) {
-        return selectList(new LambdaQueryWrapperX<MasterColumnDO>()
-                .select(MasterColumnDO::getMasterModelId, MasterColumnDO::getName, MasterColumnDO::getPk)
-                .in(MasterColumnDO::getMasterModelId, modelIds)
-                .eq(MasterColumnDO::getPk, 1));
     }
 
     /**

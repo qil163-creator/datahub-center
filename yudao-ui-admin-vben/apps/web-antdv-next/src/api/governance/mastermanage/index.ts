@@ -39,20 +39,22 @@ export namespace GovernanceMasterManageApi {
     modelId?: Id;
     name?: string;
   }
-  export interface Approval {
+  export interface ApprovalListItem {
     id: Id;
     dataId?: string;
-    modelId: Id;
     modelName?: string;
     operation: Operation;
     status: ApprovalStatus;
-    requestId: string;
-    applicantId?: Id;
     applicantName?: string;
     createTime?: number;
-    reviewerId?: Id;
     reviewerName?: string;
     reviewTime?: number;
+  }
+  export interface Approval extends ApprovalListItem {
+    modelId: Id;
+    requestId: string;
+    applicantId?: Id;
+    reviewerId?: Id;
     reviewComment?: string;
     processInstanceId?: string;
     bpmProcessKey?: string;
@@ -157,7 +159,7 @@ export function previewMasterCodeRule(
 export function getMasterApprovalPage(
   params: GovernanceMasterManageApi.ApprovalPageReq,
 ) {
-  return requestClient.get<PageResult<GovernanceMasterManageApi.Approval>>(
+  return requestClient.get<PageResult<GovernanceMasterManageApi.ApprovalListItem>>(
     '/governance/master-approval/page',
     { params },
   );

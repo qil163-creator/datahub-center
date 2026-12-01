@@ -73,6 +73,14 @@ defineOptions({ name: 'SupplyDataApi' });
 
 const router = useRouter();
 const { hasAccessByCodes } = useAccess();
+const canQueryCategories = computed(() => hasAccessByCodes(['supply:api-category:query']));
+const canCreateCategory = computed(() => hasAccessByCodes(['supply:api-category:create']));
+const showCategorySidebar = computed(() => canQueryCategories.value || canCreateCategory.value);
+const canManageCategories = computed(() => hasAccessByCodes([
+  'supply:api-category:create', 'supply:api-category:update', 'supply:api-category:delete',
+]));
+const canQueryApis = computed(() => hasAccessByCodes(['supply:data-api:query']));
+const permissionEpoch = ref(0);
 const wizardRef = ref<InstanceType<typeof Wizard>>();
 const wizardVisible = ref(false);
 const docRef = ref<InstanceType<typeof Doc>>();
@@ -146,6 +154,10 @@ function categoryName(categoryId?: number | string) {
 
 async function loadCategories() {
   const request = ++categoryRequest;
+  if (!canQueryCategories.value) {
+    categoryLoading.value = false;
+    return;
+  }
   categoryLoading.value = true;
   try {
     const data = await getApiCategoryList({});
@@ -180,11 +192,13 @@ function handleEditCategory(category: SupplyApiCategoryApi.ApiCategory) {
 
 async function handleDeleteCategory(category: SupplyApiCategoryApi.ApiCategory) {
   if (!category.id) return;
+  const session = releaseSession.value;
   try {
     await confirm({ title: '删除类目', content: `确认要删除类目“${category.name}”吗？` });
   } catch {
     return;
   }
+  if (releaseSession.value !== session || !hasAccessByCodes(['supply:api-category:delete'])) return;
   await deleteApiCategory(category.id);
   message.success(`类目“${category.name}”已删除`);
   if (selectedCategoryId.value === category.id) {
@@ -237,7 +251,7 @@ const [ReleaseDrawer, releaseDrawerApi] = useVbenDrawer({
 });
 const access = useAccessStore();
 const releaseSession = computed(
-  () => `${access.accessToken}/${access.refreshToken}`,
+  () => `${access.accessToken}/${access.refreshToken}/${access.accessCodes?.join('\0')}`,
 );
 const releaseLoading = ref(false);
 const releaseRows = ref<SupplyDataApiApi.DataApiRelease[]>([]);
@@ -260,6 +274,8 @@ function isCurrentRelease(request: number) {
 }
 
 watch(releaseSession, () => {
+  ++permissionEpoch.value;
+  void categoryFormModalApi.close();
   resetReleases();
   void releaseDrawerApi.close();
   categories.value = [];
@@ -288,6 +304,7 @@ async function handlePublish(row: SupplyDataApiApi.DataApi) {
   if (changingIds.has(String(row.id))) return;
   changingIds.add(String(row.id));
   try {
+    const session = releaseSession.value;
     try {
       await confirm(
         `确认发布“${row.name}”的当前草稿并上线吗？网关将改用新快照。`,
@@ -295,6 +312,7 @@ async function handlePublish(row: SupplyDataApiApi.DataApi) {
     } catch {
       return;
     }
+    if (releaseSession.value !== session || !hasAccessByCodes(['supply:data-api:publish'])) return;
     await publishDataApi(
       row.id!,
       versionOf(row, 'rowVersion'),
@@ -335,7 +353,7 @@ async function handleRollback(release: SupplyDataApiApi.DataApiRelease) {
   } catch {
     return;
   }
-  if (!isCurrentRelease(request)) return;
+  if (!isCurrentRelease(request) || !hasAccessByCodes(['supply:data-api:rollback'])) return;
   await rollbackDataApi(
     api.id,
     release.id,
@@ -355,11 +373,13 @@ async function handleOffline(row: SupplyDataApiApi.DataApi) {
   if (changingIds.has(String(row.id))) return;
   changingIds.add(String(row.id));
   try {
+    const session = releaseSession.value;
     try {
       await confirm(`确认下线“${row.name}”吗？下线后应用将无法调用。`);
     } catch {
       return;
     }
+    if (releaseSession.value !== session || !hasAccessByCodes(['supply:data-api:publish'])) return;
     await updateDataApiStatus(row.id!, 0, versionOf(row, 'rowVersion'));
     message.success('服务已下线');
     await handleRefresh();
@@ -382,6 +402,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
     proxyConfig: {
       ajax: {
         query: async ({ page }, formValues) => {
+          if (!canQueryApis.value) return { list: [], total: 0 };
           return await getDataApiPage({
             pageNo: page.currentPage,
             pageSize: page.pageSize,
@@ -416,6 +437,7 @@ onMounted(() => {
     >
       <!-- 左侧服务分类树 -->
       <Card
+        v-if="showCategorySidebar"
         v-show="sidebarOpen"
         class="dataapi-tree h-full shrink-0"
         :styles="{
@@ -451,7 +473,7 @@ onMounted(() => {
             />
             <Tooltip title="新建根类目">
               <Button
-                v-access:code="'supply:api-category:create'"
+                v-if="canCreateCategory"
                 class="shrink-0"
                 aria-label="新建根类目"
                 @click="handleCreateCategory()"
@@ -486,7 +508,7 @@ onMounted(() => {
                   <span class="dataapi__node-name">
                     {{ categoryNode(node).name }}
                   </span>
-                  <Dropdown :trigger="['hover']" placement="bottomRight">
+                  <Dropdown v-if="canManageCategories" :trigger="['hover']" placement="bottomRight">
                     <span class="dataapi__node-more" @click.stop>
                       <IconifyIcon icon="lucide:ellipsis" />
                     </span>
@@ -530,12 +552,13 @@ onMounted(() => {
               </template>
             </Tree>
             <div v-else class="py-4 text-center text-xs text-gray-500">
-              暂无类目，点击右上角 + 新建
+              {{ canCreateCategory ? '点击右上角 + 新建类目' : '暂无类目' }}
             </div>
           </div>
         </div>
       </Card>
       <button
+        v-if="showCategorySidebar"
         class="dataapi-layout__collapse"
         :aria-label="sidebarOpen ? '收起 API 服务类目' : '展开 API 服务类目'"
         @click="sidebarOpen = !sidebarOpen"
@@ -547,7 +570,7 @@ onMounted(() => {
 
       <!-- 右侧列表 -->
       <div class="min-h-0 min-w-0 flex-1 overflow-hidden">
-        <Grid class="dataapi-grid subtle-grid-scrollbar" table-title="API 服务列表">
+        <Grid :key="permissionEpoch" class="dataapi-grid subtle-grid-scrollbar" table-title="API 服务列表">
           <template #toolbar-tools>
             <TableAction
               :actions="[
@@ -672,6 +695,7 @@ onMounted(() => {
                   label: '文档',
                   type: 'link',
                   icon: ACTION_ICON.BOOK,
+                  auth: ['supply:data-api:query'],
                   onClick: () => docRef?.open(row.id!),
                 },
                 {
@@ -722,7 +746,7 @@ onMounted(() => {
       v-model:visible="wizardVisible"
       @saved="handleRefresh"
     />
-    <Doc ref="docRef" />
+    <Doc :key="permissionEpoch" ref="docRef" />
     <CategoryFormModal @success="handleCategorySaved" />
     <ReleaseDrawer>
       <Table

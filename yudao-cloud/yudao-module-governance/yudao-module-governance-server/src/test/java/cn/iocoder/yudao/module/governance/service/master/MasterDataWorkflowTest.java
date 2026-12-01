@@ -145,33 +145,26 @@ class MasterDataWorkflowTest {
     void cleanup() { TenantContextHolder.clear(); SecurityContextHolder.clearContext(); }
 
     @Test
-    void approvalPageLoadsModelsAndPrimaryKeysOnceForRepeatedModels() {
-        var single = new MasterDataChangeDO();
+    void approvalPageMapsOnlyProjectedFieldsAndPreservesCompositeKeys() {
+        var single = new MasterApprovalPageRow();
         single.setApplicantId(99L);
-        single.setModelId(1L);
-        single.setRowsJson("[{\"region\":\"东区\",\"id\":\"9007199254740993\"}]");
-        single.setBeforeJson("[]");
-        var batch = new MasterDataChangeDO();
+        single.setModelName("人员");
+        single.setRowCount(1);
+        single.setPrimaryKeyJson("{\"region\":\"东区\",\"id\":\"9007199254740993\"}");
+        var batch = new MasterApprovalPageRow();
         batch.setApplicantId(99L);
-        batch.setModelId(2L);
-        batch.setRowsJson("[{},{}]");
-        batch.setBeforeJson("[]");
+        batch.setModelName("已删除模型");
+        batch.setRowCount(2);
         var req = new MasterApprovalPageReqVO();
-        when(mapper.selectPage(req)).thenReturn(new PageResult<>(List.of(single, single, batch), 12L));
-        when(models.selectByIds(Set.of(1L, 2L))).thenReturn(List.of(model));
-        when(columns.selectPrimaryByModelIds(Set.of(1L, 2L))).thenReturn(List.of(
-                MasterColumnDO.builder().masterModelId(1L).name("region").pk(1).build(),
-                MasterColumnDO.builder().masterModelId(1L).name("id").pk(1).build()));
+        when(mapper.selectApprovalPage(req)).thenReturn(new PageResult<>(List.of(single, single, batch), 12L));
 
         var result = service.page(req);
         assertEquals(12L, result.getTotal());
         assertEquals(List.of("人员", "人员", "已删除模型"),
-                result.getList().stream().map(MasterApprovalRespVO::getModelName).toList());
+                result.getList().stream().map(MasterApprovalPageItemRespVO::getModelName).toList());
         assertEquals("{\"id\":\"9007199254740993\",\"region\":\"东区\"}", result.getList().getFirst().getDataId());
         assertEquals("2条数据", result.getList().getLast().getDataId());
-        verify(models).selectByIds(Set.of(1L, 2L));
-        verify(columns).selectPrimaryByModelIds(Set.of(1L, 2L));
-        verifyNoMoreInteractions(models, columns);
+        verifyNoInteractions(models, columns);
     }
 
     @Test
@@ -185,7 +178,7 @@ class MasterDataWorkflowTest {
                 service.logs(req).getList().stream().map(MasterChangeLogRespVO::getModelName).toList());
         assertEquals(8L, service.logs(req).getTotal());
         var approvals = new MasterApprovalPageReqVO();
-        when(mapper.selectPage(approvals)).thenReturn(PageResult.empty(5L));
+        when(mapper.selectApprovalPage(approvals)).thenReturn(PageResult.empty(5L));
         assertEquals(5L, service.page(approvals).getTotal());
         verify(models).selectByIds(Set.of(1L));
         verifyNoMoreInteractions(models);

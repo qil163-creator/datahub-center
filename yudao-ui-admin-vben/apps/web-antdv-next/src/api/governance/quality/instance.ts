@@ -34,6 +34,11 @@ export namespace QualityTaskInstanceApi {
     runType?: string;
     /** QUEUED / RUNNING / SUCCESS / FAILED / UNKNOWN */
     instanceStatus?: string;
+    workerGroup?: string;
+    priority?: string;
+    dueAt?: number;
+    attemptCount?: number;
+    firstStartTime?: number;
     scheduleTime?: number;
     startTime?: number;
     endTime?: number;

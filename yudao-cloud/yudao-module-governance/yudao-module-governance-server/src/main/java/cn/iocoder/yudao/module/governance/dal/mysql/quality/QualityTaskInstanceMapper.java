@@ -17,6 +17,18 @@ import java.util.List;
 @Mapper
 public interface QualityTaskInstanceMapper extends BaseMapperX<QualityTaskInstanceDO> {
 
+    /** 同组就绪实例按优先级和入队顺序领取，行锁仅持有到本次领取事务提交。 */
+    @org.apache.ibatis.annotations.Select("""
+            SELECT * FROM dh_governance_quality_task_instance
+            WHERE deleted = 0 AND instance_status = 'QUEUED' AND worker_group = #{group}
+              AND (due_at IS NULL OR due_at <= #{now})
+            ORDER BY CASE priority WHEN 'HIGH' THEN 0 WHEN 'LOW' THEN 2 ELSE 1 END,
+                     due_at NULLS FIRST, id
+            LIMIT 1 FOR UPDATE SKIP LOCKED
+            """)
+    QualityTaskInstanceDO lockNextReady(@org.apache.ibatis.annotations.Param("group") String group,
+            @org.apache.ibatis.annotations.Param("now") java.time.LocalDateTime now);
+
     /** 只在平台本地写入事务中锁定实例，读取当前执行批次和租约。 */
     default QualityTaskInstanceDO selectLeaseForUpdate(Long instanceId) {
         return selectOne(new LambdaQueryWrapperX<QualityTaskInstanceDO>()

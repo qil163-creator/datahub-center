@@ -38,14 +38,16 @@ public interface QualityIssueRowStateMapper extends BaseMapperX<QualityIssueRowS
      */
     @Update("""
             UPDATE dh_governance_quality_issue_row_state
-            SET state = CASE WHEN #{action} = 'IGNORE' THEN 'IGNORED' ELSE state END,
+            SET state = #{afterState}, work_order_id = #{workOrderId},
                 remark = CASE WHEN #{action} = 'REMARK' THEN #{remark} ELSE remark END,
                 revision = revision + 1, updater = #{actor}, update_time = CURRENT_TIMESTAMP
-            WHERE issue_id = #{issue} AND row_key = #{key} AND revision = #{revision} AND deleted = 0
+            WHERE issue_id = #{issue} AND row_key = #{key} AND revision = #{revision} AND state = #{beforeState} AND deleted = 0
             """)
     int compareAndSet(@Param("issue") Long issue, @Param("key") String key,
             @Param("revision") int revision, @Param("action") String action,
-            @Param("remark") String remark, @Param("actor") String actor);
+            @Param("remark") String remark, @Param("actor") String actor,
+            @Param("beforeState") String beforeState, @Param("afterState") String afterState,
+            @Param("workOrderId") Long workOrderId);
 
     /**
      * 按业务条件新增质量问题数据行状态的记录操作状态或数据，返回受影响行数。
@@ -53,14 +55,15 @@ public interface QualityIssueRowStateMapper extends BaseMapperX<QualityIssueRowS
     @Insert("""
             INSERT INTO dh_governance_quality_issue_row_audit
               (issue_id, row_key, actor_id, action, before_state, after_state,
-               before_revision, after_revision, remark_digest, correlation_id)
+               before_revision, after_revision, remark_digest, correlation_id, work_order_id)
             VALUES (#{issue}, #{key}, #{actor}, #{action}, #{beforeState},
-                    CASE WHEN #{action} = 'IGNORE' THEN 'IGNORED' ELSE #{beforeState} END,
-                    #{revision}, #{revision} + 1, #{remarkDigest}, #{correlation})
+                    #{afterState},
+                    #{revision}, #{revision} + 1, #{remarkDigest}, #{correlation}, #{workOrderId})
             """)
     int recordAction(@Param("issue") Long issue, @Param("key") String key,
             @Param("actor") Long actor, @Param("action") String action,
             @Param("beforeState") String beforeState,
             @Param("revision") int revision, @Param("remarkDigest") String remarkDigest,
-            @Param("correlation") String correlation);
+            @Param("correlation") String correlation, @Param("afterState") String afterState,
+            @Param("workOrderId") Long workOrderId);
 }

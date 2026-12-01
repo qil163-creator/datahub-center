@@ -1,6 +1,8 @@
 package cn.iocoder.yudao.module.governance.service.quality;
 
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityAuditLogDO;
+import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityIssueDataDO;
+import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityOrgScoreDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityRuleSetDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityRuleSetItemDO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.QualityTaskDO;
@@ -25,6 +27,7 @@ import java.math.BigDecimal;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.groups.Tuple.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -100,4 +103,46 @@ class QualityOrgScoreAcceptanceTest {
         assertThat(first).extracting("totalRuleCount").isEqualTo(2L);
     }
 
+    @Test
+    void usesDecimalWeightsOncePerExecutedRuleForTheAggregateAndEachOrganization() {
+        when(ruleSetMapper.selectForUpdate(1L)).thenReturn(QualityRuleSetDO.builder().id(1L).build());
+        when(ruleSetItemMapper.selectListByRuleSetId(1L)).thenReturn(List.of(
+                item(10, "0.01"), item(11, "0.02"), item(12, "0.00"), item(13, "900.00")));
+        when(taskMapper.selectList(any())).thenReturn(List.of(QualityTaskDO.builder().id(2L).build()));
+        when(auditLogMapper.selectList(any())).thenReturn(List.of(
+                result(10, "PASS"), result(10, "FAIL"), result(11, "FAIL"), result(11, "FAIL"),
+                result(12, "PASS"), result(13, "ERROR")));
+        when(issueDataMapper.selectList(any())).thenReturn(List.of(
+                QualityIssueDataDO.builder().statScope("ORG").orgId(101L).ruleId(11L).build(),
+                QualityIssueDataDO.builder().statScope("ORG").orgId(102L).ruleId(10L).build()));
+
+        assertThat(service.calculateScore(1L, "202601", "202601")).isEqualTo(3);
+        ArgumentCaptor<List<QualityOrgScoreDO>> scores = ArgumentCaptor.captor();
+        verify(orgScoreMapper).insertBatch(scores.capture());
+        assertThat(scores.getValue()).extracting(QualityOrgScoreDO::getOrgCode,
+                QualityOrgScoreDO::getScoreRate, QualityOrgScoreDO::getPassRuleCount, QualityOrgScoreDO::getTotalRuleCount)
+                .containsExactly(tuple("102", new BigDecimal("66.67"), 2L, 3L),
+                        tuple("101", new BigDecimal("33.33"), 2L, 3L),
+                        tuple("ALL", new BigDecimal("0.00"), 1L, 3L));
+    }
+
+    @Test
+    void clearsPreviousScoresWhenOnlyZeroWeightRulesHaveBeenMeasured() {
+        when(ruleSetMapper.selectForUpdate(1L)).thenReturn(QualityRuleSetDO.builder().id(1L).build());
+        when(ruleSetItemMapper.selectListByRuleSetId(1L)).thenReturn(List.of(item(10, "0.00"), item(11, "1.00")));
+        when(taskMapper.selectList(any())).thenReturn(List.of(QualityTaskDO.builder().id(2L).build()));
+        when(auditLogMapper.selectList(any())).thenReturn(List.of(result(10, "PASS"), result(11, "ERROR")));
+
+        assertThat(service.calculateScore(1L, "202601", "202601")).isZero();
+        verify(orgScoreMapper).deleteByRuleSetAndPeriod(1L, "202601", "202601");
+        verify(orgScoreMapper, org.mockito.Mockito.never()).insertBatch(any());
+    }
+
+    private static QualityAuditLogDO result(long ruleId, String outcome) {
+        return QualityAuditLogDO.builder().ruleId(ruleId).resultType(outcome).build();
+    }
+
+    private static QualityRuleSetItemDO item(long ruleId, String weight) {
+        return QualityRuleSetItemDO.builder().ruleId(ruleId).weight(new BigDecimal(weight)).build();
+    }
 }

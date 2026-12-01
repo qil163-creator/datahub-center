@@ -60,7 +60,11 @@ class SupplyAppApiUpdatePostgresTest extends SharingPostgresSupport {
     @EnableMethodSecurity
     static class Config { }
 
-    public static class PermissionGate {
+    public static class PermissionGate extends cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkServiceImpl {
+        PermissionGate() {
+            super(null);
+        }
+
         Set<String> allowed = Set.of("supply:app:query", "supply:app:grant");
         public boolean hasPermission(String permission) { return allowed.contains(permission); }
         public boolean hasAnyPermissions(String... permissions) {

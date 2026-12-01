@@ -6,6 +6,7 @@ import cn.iocoder.yudao.framework.apilog.core.annotation.ApiAccessLog;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
 import cn.iocoder.yudao.module.supply.controller.admin.app.vo.*;
 import cn.iocoder.yudao.module.supply.service.app.vo.SupplyAppCreateResult;
 import cn.iocoder.yudao.module.supply.service.app.SupplyAppService;
@@ -21,6 +22,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 
@@ -32,6 +34,9 @@ public class SupplyAppController {
 
     @Resource
     private SupplyAppService appService;
+
+    @Resource
+    private SecurityFrameworkService securityFrameworkService;
 
     @Resource
     private cn.iocoder.yudao.module.supply.service.app.SupplyEtlGrantHistoryService etlGrantHistory;
@@ -149,9 +154,7 @@ public class SupplyAppController {
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     @PreAuthorize("@ss.hasPermission('supply:app:query')")
     public CommonResult<SupplyAppRespVO> getApp(@RequestParam("id") Long id) {
-        SupplyAppRespVO vo = BeanUtils.toBean(appService.getApp(id), SupplyAppRespVO.class);
-        vo.setSecret(null);
-        return success(vo);
+        return success(BeanUtils.toBean(appService.getApp(id), SupplyAppRespVO.class, queriedCredentials()));
     }
 
     /**
@@ -164,9 +167,18 @@ public class SupplyAppController {
     @Operation(summary = "获得应用分页")
     @PreAuthorize("@ss.hasPermission('supply:app:query')")
     public CommonResult<PageResult<SupplyAppRespVO>> getAppPage(@Valid SupplyAppPageReqVO pageReqVO) {
-        PageResult<SupplyAppRespVO> result = BeanUtils.toBean(appService.getAppPage(pageReqVO), SupplyAppRespVO.class);
-        result.getList().forEach(item -> item.setSecret(null));
-        return success(result);
+        return success(BeanUtils.toBean(appService.getAppPage(pageReqVO), SupplyAppRespVO.class, queriedCredentials()));
+    }
+
+    /** AppKey 可以单独用于调用网关，只向具备应用凭据管理能力的用户返回。 */
+    private Consumer<SupplyAppRespVO> queriedCredentials() {
+        boolean canReadAppKey = securityFrameworkService.hasPermission("supply:app:update");
+        return app -> {
+            app.setSecret(null);
+            if (!canReadAppKey) {
+                app.setAppKey(null);
+            }
+        };
     }
 
     /**

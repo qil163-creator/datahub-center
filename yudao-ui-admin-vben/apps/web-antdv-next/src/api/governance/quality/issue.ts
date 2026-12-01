@@ -7,7 +7,8 @@ export namespace QualityIssueDataApi {
   export interface SourceRow {
     rowKey: string;
     values: Record<string, null | string>;
-    state: 'IGNORED' | 'UNPROCESSED';
+    state: 'DEFERRED' | 'IGNORED' | 'PENDING_REPAIR' | 'UNPROCESSED';
+    workOrderId?: Id;
     revision: number;
     remark: string;
     processable: boolean;
@@ -29,7 +30,7 @@ export namespace QualityIssueDataApi {
   export interface RowActionRequest {
     auditLogId: Id;
     issueId?: Id;
-    action: 'IGNORE' | 'REMARK';
+    action: 'DEFER' | 'IGNORE' | 'REMARK' | 'RETRY_REPAIR' | 'RETURN' | 'UNDO_DEFER' | 'UNDO_IGNORE';
     rows: { revision: number; rowKey: string }[];
     remark?: string;
   }

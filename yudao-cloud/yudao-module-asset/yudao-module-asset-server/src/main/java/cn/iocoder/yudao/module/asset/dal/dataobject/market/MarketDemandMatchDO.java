@@ -46,6 +46,9 @@ public class MarketDemandMatchDO extends BaseDO {
 
     private Long applyId;
 
+    /** 显式关联已有授权时选定的物理字段 JSON，历史确认方式保留 NULL。 */
+    private String linkedGrantColumns;
+
     private Long matcherUserId;
 
     private Long confirmUserId;

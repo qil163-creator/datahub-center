@@ -163,22 +163,28 @@ class MarketDemandMutationTest extends BaseMockitoUnitTest {
             int status, int target, boolean owner, boolean matchPermission) {
         MarketDemandDO original = load(status);
         original.setApplyUserId(owner ? USER_ID : 22L);
-        boolean needsPermission = !owner && target == MarketDemandDO.STATUS_CLOSED;
+        boolean needsPermission = !owner && status != MarketDemandDO.STATUS_DRAFT && target == MarketDemandDO.STATUS_CLOSED;
         if (needsPermission) {
             when(objectGuard.hasPermission(MarketObjectGuard.PERM_DEMAND_MATCH)).thenReturn(matchPermission);
         }
-        boolean allowed = owner ? target != MarketDemandDO.STATUS_REJECTED
-                : target == MarketDemandDO.STATUS_REJECTED
-                || target == MarketDemandDO.STATUS_CLOSED && matchPermission;
+        boolean authorized = owner ? target != MarketDemandDO.STATUS_REJECTED
+                : status != MarketDemandDO.STATUS_DRAFT && (target == MarketDemandDO.STATUS_REJECTED
+                || target == MarketDemandDO.STATUS_CLOSED && matchPermission);
+        boolean stateAllowed = switch (target) {
+            case MarketDemandDO.STATUS_CLOSED -> List.of(0, 1, 2, 3).contains(status);
+            case MarketDemandDO.STATUS_CANCELLED -> status == 0 || status == 1;
+            case MarketDemandDO.STATUS_REJECTED -> status == 1 || status == 2;
+            default -> throw new IllegalArgumentException("Unexpected close target " + target);
+        };
 
-        if (allowed) {
+        if (authorized && stateAllowed) {
             allowOneWrite(Mutation.CLOSE, 1);
             service.closeDemand(closeRequest(target, "权限矩阵"));
             Write write = onlyWrite(Mutation.CLOSE);
             assertSnapshot(write.condition(), original);
             assertMutationPayload(Mutation.CLOSE, write, target, "权限矩阵");
         } else {
-            assertError(MARKET_DEMAND_FORBIDDEN,
+            assertError(authorized ? MARKET_DEMAND_STATUS_DENY : MARKET_DEMAND_FORBIDDEN,
                     () -> service.closeDemand(closeRequest(target, "权限矩阵")));
             assertOnlyRead();
         }
@@ -335,7 +341,7 @@ class MarketDemandMutationTest extends BaseMockitoUnitTest {
 
     @Test
     void authorizedNonOwnerCloseRetainsNullOwnerPredicate() {
-        MarketDemandDO original = load(MarketDemandDO.STATUS_DRAFT);
+        MarketDemandDO original = load(MarketDemandDO.STATUS_PUBLISHED);
         original.setApplyUserId(null);
         when(objectGuard.hasPermission(MarketObjectGuard.PERM_DEMAND_MATCH)).thenReturn(true);
         allowOneWrite(Mutation.CLOSE, 1);
@@ -639,7 +645,7 @@ class MarketDemandMutationTest extends BaseMockitoUnitTest {
         EDIT("updateDemand", MarketDemandSaveReqVO.class, List.of(0, 1, 2)),
         DELETE("deleteDemand", Long.class, List.of(0, 5)),
         PUBLISH("publishDemand", Long.class, List.of(0)),
-        CLOSE("closeDemand", MarketDemandCloseReqVO.class, OPEN_STATUSES);
+        CLOSE("closeDemand", MarketDemandCloseReqVO.class, List.of(0, 1, 2, 3));
 
         private final String method;
         private final Class<?> requestType;

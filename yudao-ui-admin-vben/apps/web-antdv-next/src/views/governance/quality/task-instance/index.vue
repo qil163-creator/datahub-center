@@ -52,6 +52,10 @@ const ETL_BATCH_STATE_LABELS: Record<string, string> = { QUEUED: '已受理' };
 function statusOption(value?: string) {
   return STATUS_OPTIONS.find((item) => item.value === value);
 }
+function priorityLabel(priority?: string) {
+  return new Map([['HIGH', '高'], ['MID', '中'], ['LOW', '低']]).get(priority ?? '') ?? '-';
+}
+
 function runTypeLabel(value?: string) {
   return (
     RUN_TYPE_OPTIONS.find((item) => item.value === value)?.label ?? value ?? '-'
@@ -370,7 +374,22 @@ watch(
         <DescriptionsItem label="运行次数">
           {{ detail?.runCount ?? '-' }}
         </DescriptionsItem>
-        <DescriptionsItem label="开始时间">
+        <DescriptionsItem label="Worker 分组">
+          {{ detail?.workerGroup ?? '-' }}
+        </DescriptionsItem>
+        <DescriptionsItem label="任务优先级">
+          {{ priorityLabel(detail?.priority) }}
+        </DescriptionsItem>
+        <DescriptionsItem label="执行尝试次数">
+          {{ detail?.attemptCount ?? '-' }}
+        </DescriptionsItem>
+        <DescriptionsItem label="最早可执行时间">
+          {{ formatDateTime(detail?.dueAt) || '-' }}
+        </DescriptionsItem>
+        <DescriptionsItem label="首次执行时间">
+          {{ formatDateTime(detail?.firstStartTime ?? detail?.startTime) || '-' }}
+        </DescriptionsItem>
+        <DescriptionsItem label="本次开始时间">
           {{ formatDateTime(detail?.startTime) || '-' }}
         </DescriptionsItem>
         <DescriptionsItem label="结束时间">

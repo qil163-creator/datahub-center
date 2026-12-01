@@ -82,7 +82,7 @@ function addRule(rule: QualityRuleApi.Rule) {
     ruleName: rule.ruleName,
     ruleType: rule.ruleType,
     qualityDim: rule.qualityDim,
-    weight: 1,
+    weight: '1.00',
   });
 }
 
@@ -101,7 +101,7 @@ async function handleSave() {
       ruleSetId: ruleSet.value!.id!,
       items: selectedItems.value.map((item) => ({
         ruleId: item.ruleId,
-        weight: item.weight ?? 1,
+        weight: item.weight ?? '1.00',
       })),
     });
     message.success('保存成功');
@@ -209,8 +209,10 @@ defineExpose({ open });
               <InputNumber
                 v-model:value="selectedItems[index]!.weight"
                 :min="0"
+                :max="999999.99"
                 :precision="2"
-                :step="0.1"
+                :step="0.01"
+                string-mode
                 size="small"
               />
             </template>

@@ -147,6 +147,53 @@ class MasterDataWorkflowPostgreSqlTest {
     }
 
     @Test
+    void approvalPageProjectsCurrentPageKeysAndLoadsFullChangeOnlyForDetail() throws Exception {
+        var single = request("9007199254740993");
+        single.setRows(List.of(Map.of("code", "9007199254740993", "name", "snapshot-" + "x".repeat(50000))));
+        Long id = workflow.submit(single).getId();
+        var batch = request("B1");
+        batch.setRows(List.of(Map.of("code", "B1", "name", "row one"), Map.of("code", "B2", "name", "row two")));
+        Long batchId = workflow.submit(batch).getId();
+
+        var filter = new MasterApprovalPageReqVO();
+        filter.setPageSize(1);
+        filter.setStatus("PENDING");
+        filter.setModelId(1L);
+        filter.setOperation("CREATE");
+        var first = workflow.page(filter);
+        assertEquals(2L, first.getTotal());
+        assertEquals(batchId, first.getList().getFirst().getId());
+        assertEquals("2条数据", first.getList().getFirst().getDataId());
+
+        filter.setPageNo(2);
+        var item = workflow.page(filter).getList().getFirst();
+        assertEquals(id, item.getId());
+        assertEquals("9007199254740993", item.getDataId());
+        String json = cn.iocoder.yudao.framework.common.util.json.JsonUtils.toJsonString(item);
+        assertFalse(json.contains("snapshot-"));
+        assertFalse(json.contains("beforeRows"));
+        assertFalse(json.contains("requestId"));
+        var detail = workflow.get(id);
+        assertEquals(single.getRows(), detail.getRows());
+        assertEquals(Collections.singletonList(null), detail.getBeforeRows());
+
+        // 历史空行键数组仍依据快照行数，复合主键和已删除模型与原详情显示一致。
+        sql("UPDATE dh_governance_master_data_change SET row_keys_json = '[]' WHERE id = " + batchId);
+        sql("UPDATE dh_governance_master_column SET pk = 1 WHERE master_model_id = 1 AND name = 'name'");
+        sql("UPDATE dh_governance_master_model SET deleted = 1 WHERE id = 1");
+        var legacy = workflow.page(filter).getList().getFirst();
+        assertEquals(workflow.get(id).getDataId(), legacy.getDataId());
+        assertEquals("已删除模型", legacy.getModelName());
+        filter.setPageNo(1);
+        assertEquals("2条数据", workflow.page(filter).getList().getFirst().getDataId());
+        filter.setPageNo(3);
+        assertTrue(workflow.page(filter).getList().isEmpty());
+        assertEquals(2L, workflow.page(filter).getTotal());
+        filter.setStatus("REJECTED");
+        assertEquals(0L, workflow.page(filter).getTotal());
+    }
+
+    @Test
     void unknownResolveChecksObservedSnapshotAndClearsPersistedError() {
         models.updateById(MasterModelDO.builder().id(1L).approvalEnabled(false).build());
         externalResult = new GuardedMutationResult(UNKNOWN, WRITE_FAILED);

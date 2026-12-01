@@ -21,10 +21,10 @@ public class SupplyAppRespVO {
     @Schema(description = "应用图标地址")
     private String icon;
 
-    @Schema(description = "应用 AppKey（认证标识）")
+    @Schema(description = "应用 AppKey，创建时返回，查询时须有应用修改权限")
     private String appKey;
 
-    @Schema(description = "应用秘钥 AppSecret（签名认证用）")
+    @Schema(description = "签名凭据 AppSecret，仅创建时返回")
     private String secret;
 
     @Schema(description = "描述")

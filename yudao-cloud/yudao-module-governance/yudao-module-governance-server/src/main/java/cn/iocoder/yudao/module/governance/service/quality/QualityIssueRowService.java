@@ -5,6 +5,7 @@ import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.issue.*;
+import cn.iocoder.yudao.module.governance.controller.admin.quality.vo.workorder.QualityWorkOrderSaveReqVO;
 import cn.iocoder.yudao.module.governance.dal.dataobject.quality.*;
 import cn.iocoder.yudao.module.governance.dal.mysql.quality.*;
 import jakarta.annotation.Resource;
@@ -47,6 +48,15 @@ public class QualityIssueRowService {
     private QualityTaskEvaluationService evaluationService;
 
     @Resource
+    private QualityWorkOrderService workOrders;
+
+    @Resource
+    private QualityWorkOrderMapper workOrderMapper;
+
+    @Resource
+    private QualityWorkOrderIssueMapper workOrderIssues;
+
+    @Resource
     private PlatformTransactionManager transactionManager;
 
     /**
@@ -78,8 +88,7 @@ public class QualityIssueRowService {
      * 受理质量问题数据行行级处理操作并保存结果。
      */
     public void act(QualityIssueRowActionReqVO request) {
-        if (!Set.of("IGNORE", "REMARK").contains(Objects.toString(request.getAction(), ""))
-                || request.getRows() == null || request.getRows().isEmpty() || request.getRows().size() > 100
+        if (request.getRows() == null || request.getRows().isEmpty() || request.getRows().size() > 100
                 || ("REMARK".equals(request.getAction()) && (request.getRemark() == null
                 || request.getRemark().isBlank() || request.getRemark().length() > 500))) {
             throw exception(QUALITY_ISSUE_ACTION_INVALID);
@@ -95,22 +104,81 @@ public class QualityIssueRowService {
                     || !Objects.equals(row.getRevision(), visible.get(row.getRowKey()).getRevision())) {
                 throw exception(QUALITY_ISSUE_ROW_STALE);
             }
+            nextState(request.getAction(), visible.get(row.getRowKey()).getState());
         }
         String remark = request.getRemark() == null ? "" : request.getRemark().trim();
         String correlation = UUID.randomUUID().toString();
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-            for (var row : request.getRows()) {
+            var orderedRows = distinct.stream().sorted().map(visible::get).toList();
+            Map<String, Long> repairOrders = "RETRY_REPAIR".equals(request.getAction())
+                    ? resolveRepairOrders(observation, orderedRows) : Map.of();
+            for (var row : orderedRows) {
+                String next = nextState(request.getAction(), row.getState());
+                Long orderId = repairOrders.getOrDefault(row.getRowKey(), row.getWorkOrderId());
                 states.ensureState(observation.issueId(), row.getRowKey(), observation.actor().toString());
                 if (states.compareAndSet(observation.issueId(), row.getRowKey(), row.getRevision(),
-                        request.getAction(), remark, observation.actor().toString()) != 1) {
+                        request.getAction(), remark, observation.actor().toString(), row.getState(), next, orderId) != 1) {
                     throw exception(QUALITY_ISSUE_ROW_STALE);
                 }
-                // 与状态同事务提交，备注只记录摘要，不把源数据或备注明文扩散到日志。
-                states.recordAction(observation.issueId(), row.getRowKey(), observation.actor(),
-                        request.getAction(), visible.get(row.getRowKey()).getState(), row.getRevision(),
-                        DigestUtil.sha256Hex(remark), correlation);
+                if (states.recordAction(observation.issueId(), row.getRowKey(), observation.actor(),
+                        request.getAction(), row.getState(), row.getRevision(), DigestUtil.sha256Hex(remark),
+                        correlation, next, orderId) != 1) {
+                    throw exception(QUALITY_ISSUE_ROW_STALE);
+                }
             }
         });
+    }
+
+    /** 只允许当前处置状态支持的命令；备注保留已有状态与工单。 */
+    private static String nextState(String action, String before) {
+        String after = switch (Objects.toString(action, "")) {
+            case "IGNORE" -> "UNPROCESSED".equals(before) ? "IGNORED" : null;
+            case "DEFER" -> "UNPROCESSED".equals(before) ? "DEFERRED" : null;
+            case "RETRY_REPAIR" -> "UNPROCESSED".equals(before) ? "PENDING_REPAIR" : null;
+            case "UNDO_IGNORE" -> "IGNORED".equals(before) ? "UNPROCESSED" : null;
+            case "UNDO_DEFER" -> "DEFERRED".equals(before) ? "UNPROCESSED" : null;
+            case "RETURN" -> "PENDING_REPAIR".equals(before) ? "UNPROCESSED" : null;
+            case "REMARK" -> before;
+            default -> null;
+        };
+        if (after == null) {
+            throw exception(QUALITY_ISSUE_ACTION_INVALID);
+        }
+        return after;
+    }
+
+    /** 同批首次提交共用一张问题工单，退回后仍有效的原单继续跟进。 */
+    private Map<String, Long> resolveRepairOrders(Observation observation, List<QualityIssueRowPageRespVO.Row> rows) {
+        Set<Long> openOrders = new HashSet<>();
+        for (Long id : rows.stream().map(QualityIssueRowPageRespVO.Row::getWorkOrderId)
+                .filter(Objects::nonNull).distinct().sorted().toList()) {
+            var order = workOrderMapper.selectByIdForUpdate(id);
+            if (order != null && Objects.equals(order.getCreatorUserId(), observation.actor())
+                    && !QualityWorkOrderDO.STATUS_PROCESSED.equals(order.getOrderStatus())
+                    && workOrderIssues.selectListByWorkOrderId(id).stream()
+                        .anyMatch(link -> Objects.equals(link.getIssueId(), observation.issueId()))) {
+                openOrders.add(id);
+            }
+        }
+        long newCount = rows.stream().filter(row -> !openOrders.contains(row.getWorkOrderId())).count();
+        Long newOrderId = null;
+        if (newCount > 0) {
+            var order = new QualityWorkOrderSaveReqVO();
+            order.setOrderName("问题明细重新修复 - 问题 #" + observation.issueId());
+            order.setTaskId(observation.taskId());
+            order.setIssueIds(List.of(observation.issueId()));
+            order.setDescription("问题明细批量重新修复，共 " + newCount + " 条。请在问题工单中跟进整改，涉及源数据修改时发起修复工单。");
+            newOrderId = workOrders.createWorkOrder(order);
+            if (newOrderId == null || newOrderId <= 0) {
+                throw exception(QUALITY_ISSUE_ACTION_INVALID);
+            }
+        }
+        Map<String, Long> ordersByRow = new HashMap<>();
+        for (var row : rows) {
+            Long previous = row.getWorkOrderId();
+            ordersByRow.put(row.getRowKey(), openOrders.contains(previous) ? previous : newOrderId);
+        }
+        return ordersByRow;
     }
 
     /**
@@ -135,7 +203,7 @@ public class QualityIssueRowService {
             if (issueId != null) {
                 throw exception(QUALITY_ISSUE_NOT_EXISTS);
             }
-            return new Observation(actor, null, fields, List.of(), false);
+            return new Observation(actor, null, null, fields, List.of(), false);
         }
         if (matches.size() != 1) {
             throw exception(QUALITY_ISSUE_ACCESS_FORBIDDEN);
@@ -201,6 +269,7 @@ public class QualityIssueRowService {
                 row.setState(saved.getState());
                 row.setRevision(saved.getRevision());
                 row.setRemark(saved.getRemark());
+                row.setWorkOrderId(saved.getWorkOrderId());
             }
         }
         List<String> columns = new ArrayList<>();
@@ -211,7 +280,7 @@ public class QualityIssueRowService {
             columns.addAll(rows.getFirst().getValues().keySet());
         }
         // 只展示当前用户真实拿到的列，防止通过历史字段泄漏被禁止的列名。
-        return new Observation(actor, issue.getId(), List.copyOf(columns), rows, truncated);
+        return new Observation(actor, issue.getId(), issue.getTaskId(), List.copyOf(columns), rows, truncated);
     }
 
     /** 规则集缺少可核验的行处置身份，只展示当前用户通过受管接口取得的列和值。 */
@@ -233,10 +302,10 @@ public class QualityIssueRowService {
             row.setProcessable(false);
             display.add(row);
         }
-        return new Observation(actor, issue.getId(), List.copyOf(columns), display, display.size() == READ_LIMIT);
+        return new Observation(actor, issue.getId(), issue.getTaskId(), List.copyOf(columns), display, display.size() == READ_LIMIT);
     }
 
-    private record Observation(Long actor, Long issueId, List<String> columns,
+    private record Observation(Long actor, Long issueId, Long taskId, List<String> columns,
                                List<QualityIssueRowPageRespVO.Row> rows, boolean truncated) {
 
     }

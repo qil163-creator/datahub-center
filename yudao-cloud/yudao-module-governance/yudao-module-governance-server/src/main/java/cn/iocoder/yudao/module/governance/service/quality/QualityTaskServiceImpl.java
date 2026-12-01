@@ -383,6 +383,7 @@ public class QualityTaskServiceImpl implements QualityTaskService {
         if (StrUtil.isBlank(task.getPriority())) {
             task.setPriority("MID");
         }
+        task.setWorkerGroup(StrUtil.blankToDefault(StrUtil.trim(task.getWorkerGroup()), "default"));
         if (task.getRetryCount() == null) {
             task.setRetryCount(0);
         }
@@ -414,6 +415,12 @@ public class QualityTaskServiceImpl implements QualityTaskService {
         }
         if (reqVO.getTaskStatus() != null && !List.of(0, 1).contains(reqVO.getTaskStatus())) {
             throw exception(AUDIT_RULE_CONFIG_INVALID, "任务状态不合法");
+        }
+        if (StrUtil.isNotBlank(reqVO.getPriority()) && !List.of("HIGH", "MID", "LOW").contains(reqVO.getPriority())) {
+            throw exception(AUDIT_RULE_CONFIG_INVALID, "请选择高、中或低优先级");
+        }
+        if (reqVO.getWorkerGroup() != null && reqVO.getWorkerGroup().trim().length() > 64) {
+            throw exception(AUDIT_RULE_CONFIG_INVALID, "Worker 分组最多 64 个字符");
         }
         if (reqVO.getRetryCount() != null && (reqVO.getRetryCount() < 0 || reqVO.getRetryCount() > 10)
                 || reqVO.getRetryInterval() != null && (reqVO.getRetryInterval() < 0 || reqVO.getRetryInterval() > 1440)

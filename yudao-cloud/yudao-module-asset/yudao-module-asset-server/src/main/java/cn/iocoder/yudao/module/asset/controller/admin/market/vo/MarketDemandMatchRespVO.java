@@ -5,6 +5,7 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Schema(description = "管理后台 - 需求匹配结果")
 @Data
@@ -31,6 +32,9 @@ public class MarketDemandMatchRespVO {
     private Integer status;
 
     private Long applyId;
+
+    @Schema(description = "需求方确认使用已有授权的物理列")
+    private List<String> linkedGrantColumns;
 
     private Long matcherUserId;
 

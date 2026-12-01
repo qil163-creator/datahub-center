@@ -173,6 +173,17 @@ class MarketDemandContributionTest extends BaseMockitoUnitTest {
         verifyNoInteractions(objectGuard, assetMapper, matchMapper, replyMapper, notifyHelper);
     }
 
+    @ParameterizedTest
+    @EnumSource(Contribution.class)
+    void acceptedDemandRejectsNewContributionsBeforeAnyWrite(Contribution contribution) {
+        load(MarketDemandDO.STATUS_MATCHED).setAcceptanceStatus(MarketDemandDO.ACCEPTANCE_DONE);
+
+        assertError(MARKET_DEMAND_STATUS_DENY, () -> invoke(contribution));
+
+        verifyDemandReadOnly();
+        verifyNoInteractions(objectGuard, assetMapper, matchMapper, replyMapper, notifyHelper);
+    }
+
     static Stream<Arguments> closedStates() {
         return Stream.of(Contribution.values()).flatMap(contribution -> Stream.of(null, -1, 0, 4, 5, 6, 99)
                 .map(status -> Arguments.of(contribution, status)));
@@ -753,7 +764,7 @@ class MarketDemandContributionTest extends BaseMockitoUnitTest {
         demand.setStatus(status);
         demand.setApplyUserId(22L);
         demand.setApplyDeptId(220L);
-        demand.setAcceptanceStatus(MarketDemandDO.ACCEPTANCE_DONE);
+        demand.setAcceptanceStatus(MarketDemandDO.ACCEPTANCE_NONE);
         demand.setAcceptedApplyId(81L);
         demand.setAcceptedTime(ACCEPTED_TIME);
         demand.setTitle("读取时标题 ' 保留原文");

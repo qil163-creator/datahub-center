@@ -46,7 +46,11 @@ class SupplyLegacyGrantBoundaryTest extends SharingPostgresSupport {
     @org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
     static class TxConfig { }
 
-    public static class PermissionGate {
+    public static class PermissionGate extends cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkServiceImpl {
+        PermissionGate() {
+            super(null);
+        }
+
         String allowed;
         public boolean hasAnyPermissions(String... required) {
             return allowed != null && java.util.Arrays.asList(required).contains(allowed);

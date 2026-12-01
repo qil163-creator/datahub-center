@@ -58,8 +58,8 @@ class QualityIssueRowPostgreSqlTest {
     private boolean ignore(String key, int revision) {
         return Boolean.TRUE.equals(transaction.execute(status -> {
             states.ensureState(1L, key, "11");
-            if (states.compareAndSet(1L, key, revision, "IGNORE", "", "11") != 1) { status.setRollbackOnly(); return false; }
-            states.recordAction(1L, key, 11L, "IGNORE", "UNPROCESSED", revision, KEY, UUID.randomUUID().toString());
+            if (states.compareAndSet(1L, key, revision, "IGNORE", "", "11", "UNPROCESSED", "IGNORED", null) != 1) { status.setRollbackOnly(); return false; }
+            states.recordAction(1L, key, 11L, "IGNORE", "UNPROCESSED", revision, KEY, UUID.randomUUID().toString(), "IGNORED", null);
             return true;
         }));
     }
@@ -76,8 +76,8 @@ class QualityIssueRowPostgreSqlTest {
     @Test void auditConstraintFailureRollsBackStateAndNewRow() throws Exception {
         assertThrows(RuntimeException.class, () -> transaction.executeWithoutResult(status -> {
             states.ensureState(1L, KEY, "11");
-            assertEquals(1, states.compareAndSet(1L, KEY, 0, "IGNORE", "", "11"));
-            states.recordAction(1L, KEY, 11L, "IGNORE", "UNPROCESSED", 0, "invalid-digest", "batch");
+            assertEquals(1, states.compareAndSet(1L, KEY, 0, "IGNORE", "", "11", "UNPROCESSED", "IGNORED", null));
+            states.recordAction(1L, KEY, 11L, "IGNORE", "UNPROCESSED", 0, "invalid-digest", "batch", "IGNORED", null);
         }));
         assertEquals(0, number("SELECT count(*) FROM dh_governance_quality_issue_row_state"));
         assertEquals(0, number("SELECT count(*) FROM dh_governance_quality_issue_row_audit"));
@@ -86,9 +86,9 @@ class QualityIssueRowPostgreSqlTest {
         assertTrue(ignore(SECOND, 0));
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
             states.ensureState(1L, KEY, "11");
-            assertEquals(1, states.compareAndSet(1L, KEY, 0, "IGNORE", "", "11"));
-            states.recordAction(1L, KEY, 11L, "IGNORE", "UNPROCESSED", 0, KEY, "batch");
-            if (states.compareAndSet(1L, SECOND, 0, "IGNORE", "", "11") != 1) throw new IllegalStateException("陈旧修订号");
+            assertEquals(1, states.compareAndSet(1L, KEY, 0, "IGNORE", "", "11", "UNPROCESSED", "IGNORED", null));
+            states.recordAction(1L, KEY, 11L, "IGNORE", "UNPROCESSED", 0, KEY, "batch", "IGNORED", null);
+            if (states.compareAndSet(1L, SECOND, 0, "IGNORE", "", "11", "UNPROCESSED", "IGNORED", null) != 1) throw new IllegalStateException("陈旧修订号");
         }));
         assertEquals(1, number("SELECT count(*) FROM dh_governance_quality_issue_row_state"));
         assertEquals(1, number("SELECT count(*) FROM dh_governance_quality_issue_row_audit"));

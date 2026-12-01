@@ -113,22 +113,22 @@ function reset() {
   assetKeyword.value = '';
   modalApi.unlock();
 }
-async function loadAssets(append = false) {
+async function loadAssets(pageNo = 1) {
   if (!opened || !allowed.value) return;
   const ticket = assetReads.next();
   assetsLoading.value = true;
   try {
     const data = await getSensitiveAssetOptions({
-      pageNo: assetPage.value,
+      pageNo,
       pageSize: 50,
       keyword: assetKeyword.value.trim() || undefined,
     });
     if (!ticket.isCurrent() || !opened) return;
-    assets.value = append ? [...assets.value, ...data.list] : data.list;
+    assetPage.value = pageNo;
+    assets.value = pageNo > 1 ? [...assets.value, ...data.list] : data.list;
     assetTotal.value = data.total;
   } catch {
     if (ticket.isCurrent() && opened) {
-      if (append) assetPage.value = Math.max(1, assetPage.value - 1);
       error.value = '资产候选读取失败，可重新搜索。';
     }
   } finally {
@@ -138,6 +138,9 @@ async function loadAssets(append = false) {
 function searchAssets(keyword: string) {
   clearTimeout(searchTimer);
   assetReads.invalidate();
+  assets.value = [];
+  assetTotal.value = 0;
+  assetsLoading.value = true;
   assetKeyword.value = keyword;
   assetPage.value = 1;
   searchTimer = setTimeout(() => {
@@ -153,8 +156,7 @@ function loadMore(event: { target?: EventTarget | null }) {
     element.scrollHeight - element.scrollTop - element.clientHeight > 20
   )
     return;
-  assetPage.value += 1;
-  void loadAssets(true);
+  void loadAssets(assetPage.value + 1);
 }
 async function loadColumns(assetId: SensitiveListApi.Id) {
   const ticket = columnReads.next();

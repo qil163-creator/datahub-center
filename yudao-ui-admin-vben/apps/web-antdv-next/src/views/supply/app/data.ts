@@ -139,6 +139,7 @@ export function useGridColumns(): VxeTableGridOptions<SupplyAppApi.App>['columns
     {
       field: 'appKey',
       title: 'AppKey',
+      slots: { default: 'app-key' },
       minWidth: 300,
       showOverflow: false,
     },

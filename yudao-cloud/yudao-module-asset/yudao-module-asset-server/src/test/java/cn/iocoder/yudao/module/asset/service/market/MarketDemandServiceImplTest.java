@@ -318,6 +318,20 @@ class MarketDemandServiceImplTest {
         verifyNoInteractions(applyService, assetMapper, notifyHelper);
     }
 
+    @ParameterizedTest
+    @EnumSource(ConfirmMode.class)
+    void acceptedDemandRejectsAllPendingMatchDecisions(ConfirmMode mode) {
+        var fixture = readyConfirmation(MarketDemandDO.STATUS_MATCHED, mode);
+        fixture.demand().setAcceptanceStatus(MarketDemandDO.ACCEPTANCE_DONE);
+
+        assertEquals(MARKET_DEMAND_STATUS_DENY.getCode(),
+                assertThrows(ServiceException.class, () -> service.confirmMatch(fixture.request())).getCode());
+
+        verify(matchMapper, never()).update(isNull(), any(LambdaUpdateWrapper.class));
+        verify(demandMapper, never()).update(isNull(), any(LambdaUpdateWrapper.class));
+        verifyNoInteractions(applyService, assetMapper, notifyHelper);
+    }
+
     @ParameterizedTest(name = "confirm rejects match initial status {0}")
     @NullSource
     @ValueSource(ints = {MarketDemandMatchDO.STATUS_ACCEPTED, MarketDemandMatchDO.STATUS_REJECTED, 99})

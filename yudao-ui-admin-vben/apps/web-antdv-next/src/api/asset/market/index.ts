@@ -380,6 +380,7 @@ export namespace MarketApi {
     matchType?: number;
     matchScore?: number;
     matchNote?: string;
+    linkedGrantColumns?: string[];
     status?: number;
     applyId?: Id;
     matcherName?: string;
@@ -387,6 +388,15 @@ export namespace MarketApi {
     confirmTime?: number | string;
     confirmNote?: string;
     createTime?: number | string;
+  }
+
+  export interface DemandGrantOption {
+    applyId: Id;
+    applyNo: string;
+    title?: string;
+    approvedColumns: string[];
+    applyStartTime?: number | string;
+    applyEndTime?: number | string;
   }
 
   export interface DemandReply {
@@ -797,13 +807,22 @@ export function acceptMarketDemand(id: MarketApi.Id) {
   return requestClient.put(`/asset/market/demand/accept?id=${id}`);
 }
 
+export function getMarketDemandGrantOptions(matchId: MarketApi.Id) {
+  return requestClient.get<MarketApi.DemandGrantOption[]>(
+    '/asset/market/demand/match/grant-options',
+    { params: { matchId } },
+  );
+}
+
 export function confirmMarketDemandMatch(data: {
   confirmNote?: string;
   createApply?: boolean;
+  existingApplyId?: MarketApi.Id;
+  requiredColumns?: string[];
   id: MarketApi.Id;
   status: number;
 }) {
-  return requestClient.put('/asset/market/demand/match/confirm', data);
+  return requestClient.put<boolean>('/asset/market/demand/match/confirm', data);
 }
 
 export function suggestMarketDemandAssets(demandId: MarketApi.Id) {

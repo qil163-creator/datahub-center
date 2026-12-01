@@ -56,7 +56,9 @@ class QualityIssueRowServiceTest {
         instance.setDefinitionSnapshot(JsonUtils.toJsonString(frozen));
         when(instances.selectById(3L)).thenReturn(instance);
         when(states.selectStates(anyLong(), any())).thenReturn(List.of());
-        when(states.compareAndSet(anyLong(), anyString(), anyInt(), anyString(), anyString(), anyString())).thenReturn(1);
+        when(states.compareAndSet(anyLong(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(), anyString(), nullable(Long.class))).thenReturn(1);
+        when(states.recordAction(anyLong(), anyString(), anyLong(), anyString(), anyString(), anyInt(),
+                anyString(), anyString(), anyString(), nullable(Long.class))).thenReturn(1);
         rows(List.of(Map.of("amount", new BigDecimal("9007199254740993.123456789"))));
     }
     @AfterEach void clear() { security.close(); }
@@ -192,12 +194,12 @@ class QualityIssueRowServiceTest {
         var order = inOrder(evaluations, transactions, states);
         order.verify(evaluations).readFrozenRows(any(), any(), eq(11L), eq(1000)); order.verify(transactions).getTransaction(any());
         order.verify(states).ensureState(5L, key, "11");
-        order.verify(states).compareAndSet(5L, key, 0, "IGNORE", "", "11");
-        order.verify(states).recordAction(eq(5L), eq(key), eq(11L), eq("IGNORE"), eq("UNPROCESSED"), eq(0), anyString(), anyString());
+        order.verify(states).compareAndSet(5L, key, 0, "IGNORE", "", "11", "UNPROCESSED", "IGNORED", null);
+        order.verify(states).recordAction(eq(5L), eq(key), eq(11L), eq("IGNORE"), eq("UNPROCESSED"), eq(0), anyString(), anyString(), eq("IGNORED"), isNull());
         order.verify(transactions).commit(any());
-        when(states.compareAndSet(anyLong(), anyString(), anyInt(), anyString(), anyString(), anyString())).thenReturn(0);
+        when(states.compareAndSet(anyLong(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(), anyString(), nullable(Long.class))).thenReturn(0);
         assertThrows(ServiceException.class, () -> service.act(action(key, 0)));
         verify(transactions).rollback(any());
-        verify(states, times(1)).recordAction(anyLong(), anyString(), anyLong(), anyString(), anyString(), anyInt(), anyString(), anyString());
+        verify(states, times(1)).recordAction(anyLong(), anyString(), anyLong(), anyString(), anyString(), anyInt(), anyString(), anyString(), anyString(), nullable(Long.class));
     }
 }

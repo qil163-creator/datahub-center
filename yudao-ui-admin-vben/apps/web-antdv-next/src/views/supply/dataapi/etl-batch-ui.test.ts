@@ -6,12 +6,16 @@ import { message } from 'antdv-next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as databaseTypeApi from '#/api/dataforge/databasetype';
+import { getApiCategoryList } from '#/api/supply/apicategory';
 import * as api from '#/api/supply/dataapi';
 
 import ApiPage from './index.vue';
 import Wizard from './wizard.vue';
 
-const { query } = vi.hoisted(() => ({ query: vi.fn() }));
+const { query, hasAccessByCodes } = vi.hoisted(() => ({
+  query: vi.fn(),
+  hasAccessByCodes: vi.fn((_codes: string[]) => true),
+}));
 
 vi.mock('#/api/dataforge/databasetype', () => ({
   getDatabaseTypeSimpleList: vi.fn().mockResolvedValue([]),
@@ -140,7 +144,7 @@ vi.mock('@vben/icons', () => ({
   IconifyIcon: defineComponent({ render: () => null }),
 }));
 vi.mock('@vben/access', () => ({
-  useAccess: () => ({ hasAccessByCodes: () => true }),
+  useAccess: () => ({ hasAccessByCodes }),
 }));
 vi.mock('@vben/stores', () => ({
   useAccessStore: () => ({ accessToken: '1', refreshToken: undefined }),
@@ -327,7 +331,57 @@ afterEach(() => {
   app?.unmount();
   host?.remove();
   vi.clearAllMocks();
+  hasAccessByCodes.mockImplementation(() => true);
   vi.mocked(api.testDataApi).mockReset();
+});
+
+describe('API 管理权限', () => {
+  it('单独的 API 查看权限可以打开列表，不请求未授权的类目', async () => {
+    hasAccessByCodes.mockImplementation((codes) => codes.includes('supply:data-api:query'));
+    mount(ApiPage);
+    await flush();
+    expect(listVisible()).toBe(true);
+    expect(getApiCategoryList).not.toHaveBeenCalled();
+    expect(host.querySelector('[aria-label="搜索 API 服务类目"]')).toBeNull();
+  });
+
+  it('只读账号不能打开已有草稿的编辑向导或新建向导', async () => {
+    hasAccessByCodes.mockImplementation((codes) => codes.includes('supply:data-api:query'));
+    const view = mount(Wizard) as InstanceType<typeof Wizard>;
+    await view.open('32');
+    await view.open();
+    await flush();
+    expect(host.querySelector('.wizard')).toBeNull();
+    expect(api.getDataApi).not.toHaveBeenCalled();
+    expect(api.createDataApi).not.toHaveBeenCalled();
+    expect(api.updateDataApi).not.toHaveBeenCalled();
+  });
+
+  it('有 API 修改权且无类目查询权时沿用草稿原有类目，不能执行测试', async () => {
+    hasAccessByCodes.mockImplementation((codes) => codes.some((code) =>
+      ['supply:data-api:query', 'supply:data-api:update'].includes(code),
+    ));
+    vi.mocked(api.getDataApi).mockResolvedValueOnce({
+      id: '32', categoryId: '16', name: '验收草稿', path: '/acceptance', version: 'v1',
+      configType: 'SQL', databaseId: '1', sqlText: 'select 1', rowVersion: 2, draftRevision: 1,
+    });
+    const view = mount(Wizard) as InstanceType<typeof Wizard>;
+    await view.open('32');
+    await flush();
+    expect(getApiCategoryList).not.toHaveBeenCalled();
+    button('下一步').click();
+    await flush();
+    button('下一步').click();
+    await flush();
+    expect(currentStep()).toContain('测试');
+    expect([...host.querySelectorAll('button')].some((item) =>
+      item.textContent?.trim() === '只读试调',
+    )).toBe(false);
+    button('保存').click();
+    await flush();
+    expect(api.updateDataApi).toHaveBeenCalledWith(expect.objectContaining({ id: '32', categoryId: '16' }));
+    expect(api.testDataApi).not.toHaveBeenCalled();
+  });
 });
 
 describe('数据服务 API 的数据源选择加载与联动', () => {

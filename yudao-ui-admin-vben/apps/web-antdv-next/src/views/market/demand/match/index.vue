@@ -2,6 +2,7 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { MarketApi } from '#/api/asset/market';
 
+import { useAccess } from '@vben/access';
 import { Page, useVbenDrawer } from '@vben/common-ui';
 import { useUserStore } from '@vben/stores';
 
@@ -25,6 +26,7 @@ import {
 defineOptions({ name: 'MarketDemandMatch' });
 
 const userStore = useUserStore();
+const { hasAccessByCodes } = useAccess();
 
 const [DetailDrawer, detailDrawerApi] = useVbenDrawer({
   connectedComponent: DemandDetail,
@@ -60,7 +62,17 @@ const [Grid, gridApi] = useVbenVxeGrid({
   } as VxeTableGridOptions<MarketApi.Demand>,
 });
 
+function canMatch(row: MarketApi.Demand) {
+  return row.acceptanceStatus !== 1 && hasAccessByCodes(['asset:demand:match']);
+}
+
+function canReject(row: MarketApi.Demand) {
+  return canMatch(row) && [1, 2].includes(row.status ?? -1) &&
+    !sameResourceId(row.applyUserId, userStore.userInfo?.userId);
+}
+
 async function handleReject(row: MarketApi.Demand) {
+  if (!canReject(row)) return;
   await closeMarketDemand({
     id: row.id!,
     status: 6,
@@ -92,10 +104,10 @@ async function handleReject(row: MarketApi.Demand) {
         <TableAction
           :actions="[
             {
-              label: '对接',
+              label: canMatch(row) ? '对接' : '详情',
               type: 'link',
-              icon: 'lucide:link',
-              auth: ['asset:demand:match'],
+              icon: canMatch(row) ? 'lucide:link' : ACTION_ICON.VIEW,
+              auth: ['asset:demand:query'],
               onClick: () =>
                 detailDrawerApi.setData({ id: row.id, mode: 'match' }).open(),
             },
@@ -105,7 +117,7 @@ async function handleReject(row: MarketApi.Demand) {
               danger: true,
               icon: ACTION_ICON.CLOSE,
               auth: ['asset:demand:match'],
-              ifShow: [1, 2].includes(row.status ?? -1) && !sameResourceId(row.applyUserId, userStore.userInfo?.userId),
+              ifShow: canReject(row),
               popConfirm: {
                 title: '确认驳回该需求？需求方将看到无法供给。',
                 confirm: () => handleReject(row),

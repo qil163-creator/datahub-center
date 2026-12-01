@@ -3,6 +3,7 @@ import type { OperationState, WriteOperation } from '#/api/supply/operation';
 
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore } from '@vben/stores';
 
@@ -31,6 +32,10 @@ import { createLatestGuard } from '../../utils/latest';
 
 defineOptions({ name: 'SupplyWriteOperation' });
 const access = useAccessStore();
+const { hasAccessByCodes } = useAccess();
+const hasResolvePermission = computed(() =>
+  hasAccessByCodes(['supply:data-api:operation-resolve']),
+);
 const guard = createLatestGuard();
 let alive = true;
 const rows = ref<WriteOperation[]>([]);
@@ -58,7 +63,9 @@ const options = Object.entries(labels).map(([value, label]) => ({
   value,
   label,
 }));
-const canResolve = computed(() => selected.value?.state === 'UNKNOWN');
+const canResolve = computed(
+  () => selected.value?.state === 'UNKNOWN' && hasResolvePermission.value,
+);
 
 async function load(reset = true) {
   if (!alive) return;
@@ -94,7 +101,7 @@ function open(row: WriteOperation) {
   decision.value = 'CONFIRMED_SUCCEEDED';
 }
 async function save() {
-  if (!selected.value || saving.value || !canResolve.value) return;
+  if (!alive || !selected.value || saving.value || !canResolve.value) return;
   if (!reason.value.trim() || !evidence.value.trim()) {
     message.warning('请填写核查原因及目标库核查证据引用');
     return;
@@ -213,7 +220,11 @@ onBeforeUnmount(() => {
             @click="open(record)"
           >
             <template #icon><IconifyIcon icon="lucide:file-search" /></template>
-            详情 / 核查
+            {{
+              hasResolvePermission && record.state === 'UNKNOWN'
+                ? '详情 / 核查'
+                : '详情'
+            }}
           </Button>
         </template>
       </TableViewport>
@@ -226,7 +237,7 @@ onBeforeUnmount(() => {
     </Card>
     <Modal
       :open="!!selected"
-      title="写操作核查"
+      :title="canResolve ? '写操作核查' : '写操作详情'"
       :footer="null"
       :mask-closable="!saving"
       :closable="!saving"
@@ -271,7 +282,6 @@ onBeforeUnmount(() => {
             />
           </FormItem>
           <Button
-            v-access:code="'supply:data-api:operation-resolve'"
             type="primary"
             :loading="saving"
             @click="save"
@@ -279,6 +289,9 @@ onBeforeUnmount(() => {
             记录核查结论
           </Button>
         </Form>
+        <p v-else-if="selected.state === 'UNKNOWN'" class="datahub-popup-help">
+          等待有核查权限的人员登记结论。
+        </p>
         <p v-else class="datahub-popup-help">
           执行中的操作将在失联巡检后转为结果未知；已成功记录不允许改写。
         </p>

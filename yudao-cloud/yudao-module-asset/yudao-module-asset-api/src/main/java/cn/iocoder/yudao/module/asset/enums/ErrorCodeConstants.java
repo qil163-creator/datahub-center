@@ -138,6 +138,8 @@ public interface ErrorCodeConstants {
             "关闭需求只能使用已关闭、已撤销或已驳回");
     ErrorCode MARKET_DEMAND_ACCEPT_DENIED = new ErrorCode(1_500_027_008, "只有完成交付的需求才能验收为已解决");
 
+    ErrorCode MARKET_DEMAND_GRANT_UNAVAILABLE = new ErrorCode(1_500_027_009, "所选授权不满足当前需求的资产、字段范围或有效期要求");
+
     ErrorCode MARKET_APPLY_SUPPLEMENT_REQUIRED = new ErrorCode(1_500_026_022, "请按补正要求修订后重新提交");
     ErrorCode MARKET_APPLY_NOT_EFFECTIVE = new ErrorCode(1_500_026_023, "申请尚未形成有效授权");
     ErrorCode MARKET_APPLY_SCOPE_UNCONFIRMED = new ErrorCode(1_500_026_024,

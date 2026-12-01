@@ -24,4 +24,6 @@ public class QualityIssueRowStateDO extends BaseDO {
     private Integer revision;
 
     private String remark;
+
+    private Long workOrderId;
 }

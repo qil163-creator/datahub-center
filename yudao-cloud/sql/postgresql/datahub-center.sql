@@ -1,4 +1,4 @@
--- Included migrations through: 0313
+-- Included migrations through: 0316
 -- 0128 仅为首次统一前显式开启的测试数据清空；新库安装不执行清空，其结构与数据不受影响。
 -- 仅用于全新数据库，禁止在已有环境重复导入；已有库必须按编号执行增量迁移。
 -- 此基线供统一模型新版应用使用；旧版应用不兼容 0127 删除业务过程与业务对象后的结构。
@@ -69310,3 +69310,79 @@ END $$;
 CREATE OR REPLACE TRIGGER reset_static_task_schedule BEFORE UPDATE OF status, cron_expression
     ON dh_governance_safety_static_task FOR EACH ROW EXECUTE FUNCTION dh_reset_static_task_schedule();
 COMMIT;
+
+-- 0314：保存关联已有授权时确认的交付字段。
+ALTER TABLE "datahub-center".dh_market_demand_match ADD COLUMN IF NOT EXISTS linked_grant_columns text;
+COMMENT ON COLUMN "datahub-center".dh_market_demand_match.linked_grant_columns IS '需求方关联已有授权时确认的交付物理字段（JSON 数组）；其他匹配方式为空';
+
+-- 0315：问题明细处置与问题工单关联。
+ALTER TABLE "datahub-center".dh_governance_quality_issue_row_state
+    ADD COLUMN IF NOT EXISTS work_order_id bigint REFERENCES "datahub-center".dh_governance_quality_work_order(id),
+    DROP CONSTRAINT IF EXISTS dh_governance_quality_issue_row_state_state_check,
+    ADD CONSTRAINT dh_governance_quality_issue_row_state_state_check CHECK (state IN ('UNPROCESSED', 'IGNORED', 'DEFERRED', 'PENDING_REPAIR'));
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_issue_row_state.work_order_id IS '本行最近一次重新修复关联的问题工单编号';
+ALTER TABLE "datahub-center".dh_governance_quality_issue_row_audit
+    ADD COLUMN IF NOT EXISTS work_order_id bigint REFERENCES "datahub-center".dh_governance_quality_work_order(id),
+    DROP CONSTRAINT IF EXISTS dh_governance_quality_issue_row_audit_action_check,
+    ADD CONSTRAINT dh_governance_quality_issue_row_audit_action_check CHECK (action IN ('IGNORE', 'REMARK', 'DEFER', 'RETRY_REPAIR', 'UNDO_IGNORE', 'UNDO_DEFER', 'RETURN')),
+    DROP CONSTRAINT IF EXISTS dh_governance_quality_issue_row_audit_before_state_check,
+    ADD CONSTRAINT dh_governance_quality_issue_row_audit_before_state_check CHECK (before_state IN ('UNPROCESSED', 'IGNORED', 'DEFERRED', 'PENDING_REPAIR')),
+    DROP CONSTRAINT IF EXISTS dh_governance_quality_issue_row_audit_after_state_check,
+    ADD CONSTRAINT dh_governance_quality_issue_row_audit_after_state_check CHECK (after_state IN ('UNPROCESSED', 'IGNORED', 'DEFERRED', 'PENDING_REPAIR'));
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_issue_row_audit.work_order_id IS '本行最近一次重新修复关联的问题工单编号';
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_issue_row_state.state IS '问题行处置状态：未处理、已忽略、暂缓修复、已提交整改';
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_issue_row_audit.action IS '本次处置动作，包括备注、忽略、暂缓、重新修复、撤销与退回';
+
+-- BEGIN MIGRATION BASELINE SYNC 0316_governance_quality-task-dispatch.sql
+-- Migration: 0316_governance_quality-task-dispatch.sql
+-- Purpose: 持久化质量任务实例的分组、优先级、延时及重试领取进度。
+-- Depends on: 已有质量任务实例、冻结定义与运行租约字段。
+-- Target: PostgreSQL 数据中台现有库及新库基线。
+-- Repeatable: 可重复执行，仅首次为旧排队实例填充冻结配置和最早执行时间。
+-- Rollback: 先停止领取并处理等待中的实例，回退应用可保留新增字段；删除字段会丢失调度记录。
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE "datahub-center".dh_governance_quality_task_instance
+    ADD COLUMN IF NOT EXISTS worker_group varchar(64),
+    ADD COLUMN IF NOT EXISTS priority varchar(16),
+    ADD COLUMN IF NOT EXISTS due_at timestamp,
+    ADD COLUMN IF NOT EXISTS attempt_count integer,
+    ADD COLUMN IF NOT EXISTS first_start_time timestamp;
+ALTER TABLE "datahub-center".dh_governance_quality_task_instance
+    ALTER COLUMN worker_group SET DEFAULT 'default',
+    ALTER COLUMN priority SET DEFAULT 'MID',
+    ALTER COLUMN attempt_count SET DEFAULT 0;
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_task_instance.worker_group IS '实例冻结的执行 Worker 分组';
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_task_instance.priority IS '实例冻结的队列优先级：HIGH、MID、LOW';
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_task_instance.due_at IS '本次尝试最早可被 Worker 领取的时间';
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_task_instance.attempt_count IS '当前实例已开始执行的尝试次数';
+COMMENT ON COLUMN "datahub-center".dh_governance_quality_task_instance.first_start_time IS '当前实例第一次被领取的时间';
+
+-- 无有效冻结定义的旧实例仍可被领取并由执行器记录失败。
+CREATE OR REPLACE FUNCTION pg_temp.quality_dispatch_task(snapshot text) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+BEGIN
+    RETURN snapshot::jsonb -> 'task';
+EXCEPTION WHEN invalid_text_representation THEN
+    RETURN NULL;
+END $$;
+WITH queued AS MATERIALIZED (
+    SELECT id, pg_temp.quality_dispatch_task(definition_snapshot) AS task
+    FROM "datahub-center".dh_governance_quality_task_instance
+    WHERE deleted = 0 AND instance_status = 'QUEUED' AND due_at IS NULL
+)
+UPDATE "datahub-center".dh_governance_quality_task_instance i
+SET worker_group = COALESCE(NULLIF(trim(queued.task ->> 'workerGroup'), ''), 'default'),
+    priority = COALESCE(NULLIF(queued.task ->> 'priority', ''), 'MID'),
+    due_at = i.create_time + CASE WHEN (queued.task ->> 'delayExecTime') ~ '^[0-9]{1,4}$'
+        THEN (queued.task ->> 'delayExecTime')::int ELSE 0 END * interval '1 minute',
+    attempt_count = 0
+FROM queued WHERE i.id = queued.id;
+
+CREATE INDEX IF NOT EXISTS idx_quality_instance_ready
+    ON "datahub-center".dh_governance_quality_task_instance
+    (worker_group, (CASE priority WHEN 'HIGH' THEN 0 WHEN 'LOW' THEN 2 ELSE 1 END), due_at NULLS FIRST, id)
+    WHERE deleted = 0 AND instance_status = 'QUEUED';
+COMMIT;
+-- END MIGRATION BASELINE SYNC

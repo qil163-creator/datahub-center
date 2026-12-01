@@ -18,7 +18,6 @@ import { useAccess } from '@vben/access';
 import { confirm, Page, useVbenModal } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
-import { isEmpty } from '@vben/utils';
 
 import { Input, message, Spin, Tree } from 'antdv-next';
 
@@ -134,22 +133,29 @@ function handleDetail(row: GovernanceStandardTermApi.StandardTerm) {
   detailModalApi.setData(row).open();
 }
 async function handleDelete(row: GovernanceStandardTermApi.StandardTerm) {
-  await deleteStandardTerm(row.id!);
+  if (row.status !== 1 || row.id === undefined) return;
+  await deleteStandardTerm(row.id);
   message.success($t('ui.actionMessage.deleteSuccess', [row.name]));
   handleRefresh();
 }
-const checkedIds = ref<(number | string)[]>([]);
+const checkedRows = ref<GovernanceStandardTermApi.StandardTerm[]>([]);
+const canDeleteBatch = computed(() => checkedRows.value.length > 0
+  && checkedRows.value.every((row) => row.status === 1 && row.id !== undefined));
 function handleRowCheckboxChange({
   records,
 }: {
   records: GovernanceStandardTermApi.StandardTerm[];
 }) {
-  checkedIds.value = records.map((item) => item.id!);
+  checkedRows.value = [...records];
 }
 async function handleDeleteBatch() {
+  if (!canDeleteBatch.value) return;
+  const selected = checkedRows.value;
+  const owner = scope();
   await confirm($t('ui.actionMessage.deleteBatchConfirm'));
-  await deleteStandardTermList(checkedIds.value);
-  checkedIds.value = [];
+  if (owner !== scope() || selected !== checkedRows.value || !canDeleteBatch.value) return;
+  await deleteStandardTermList(selected.map((row) => row.id!));
+  checkedRows.value = [];
   message.success($t('ui.actionMessage.deleteSuccess'));
   handleRefresh();
 }
@@ -219,6 +225,7 @@ async function load() {
       loadTermUserList().catch(() => []),
     ]);
     if (current()) {
+      checkedRows.value = [];
       rows.value = result.list;
       total.value = result.total;
     }
@@ -269,7 +276,7 @@ async function reset() {
 function selectCategory(keys: (number | string)[]) {
   const key = String(keys[0] ?? 'all');
   selectedCategoryId.value = key === 'all' ? undefined : key;
-  checkedIds.value = [];
+  checkedRows.value = [];
   page.value = 1;
   void load();
 }
@@ -279,7 +286,7 @@ watch(
     requests.begin();
     categoryRequests.begin();
     selectedCategoryId.value = undefined;
-    checkedIds.value = [];
+    checkedRows.value = [];
     rows.value = [];
     total.value = 0;
     categories.value = [];
@@ -386,7 +393,7 @@ const { allExpanded, toggleExpand } = useTreeExpansion(
                 danger: true,
                 icon: ACTION_ICON.DELETE,
                 auth: ['governance:standard-term:delete'],
-                disabled: isEmpty(checkedIds),
+                disabled: !canDeleteBatch,
                 onClick: handleDeleteBatch,
               },
             ]"
@@ -414,7 +421,7 @@ const { allExpanded, toggleExpand } = useTreeExpansion(
                 type: 'link',
                 danger: true,
                 icon: ACTION_ICON.DELETE,
-                disabled: row.status === 0,
+                disabled: row.status !== 1,
                 auth: ['governance:standard-term:delete'],
                 popConfirm: {
                   title: $t('ui.actionMessage.deleteConfirm', [row.name]),

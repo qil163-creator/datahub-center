@@ -41,6 +41,7 @@ const expandedKeys = ref<(number | string)[]>([]);
 const selectedCategoryId = ref<number | string>();
 const categoryLoading = ref(false);
 let categoryRequest = 0;
+let active = true;
 
 const fullCategoryTree = computed(() => buildApiCategoryTree(categories.value));
 const categoryTree = computed(() =>
@@ -122,7 +123,11 @@ function handleDetail(row: SupplyApiLogApi.ApiLog) {
 }
 
 async function handleDelete(row: SupplyApiLogApi.ApiLog) {
-  await deleteApiLog(row.id!);
+  if (!active || !hasAccessByCodes(['supply:api-log:delete'])) return;
+  const id = parseResourceId(row.id);
+  if (!id) return;
+  await deleteApiLog(id);
+  if (!active) return;
   message.success('记录已删除');
   handleRefresh();
 }
@@ -186,6 +191,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  active = false;
   ++categoryRequest;
 });
 </script>

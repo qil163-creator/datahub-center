@@ -26,7 +26,7 @@ import AppList from '../index.vue';
 
 const harness = vi.hoisted(() => ({
   closeCurrentTab: vi.fn(),
-  row: { id: '9007199254740993', name: '测试应用', appStatus: 1 },
+  row: { id: '9007199254740993', name: '测试应用', appStatus: 1, appKey: 'app-key' },
   query: vi.fn(),
   state: {
     accessCodes: ['supply:app:query', 'supply:app:grant'],
@@ -133,7 +133,7 @@ vi.mock('@vben/stores', () => {
 vi.mock('@vben/access', () => ({
   useAccess: () => ({
     hasAccessByCodes: (codes: string[]) =>
-      codes.some((code) => harness.state.accessCodes.includes(code)),
+      codes.some((code) => useAccessStore().accessCodes.includes(code)),
   }),
 }));
 vi.mock('@vben/icons', () => ({ IconifyIcon: () => null }));
@@ -264,7 +264,7 @@ vi.mock('#/adapter/vxe-table', () => ({
       setup:
         (_, { slots }) =>
         () =>
-          h('div', slots.actions?.({ row: harness.row })),
+          h('div', [slots['app-key']?.({ row: harness.row }), slots.actions?.({ row: harness.row })]),
     }),
     { query: harness.query },
   ],
@@ -376,6 +376,21 @@ afterEach(() => {
 });
 
 describe('应用详情父子连接', () => {
+  it.each([
+    { codes: ['supply:app:query'], visible: false },
+    { codes: ['supply:app:query', 'supply:app:grant'], visible: false },
+    { codes: ['supply:app:query', 'supply:app:update'], visible: true },
+  ])('列表和详情按凭据管理权限展示 AppKey：$codes', async ({ codes, visible }) => {
+    useAccessStore().accessCodes = codes;
+    await flush();
+    expect(host.textContent?.includes('app-key')).toBe(visible);
+    await click('详情');
+    await expect.poll(() => vi.mocked(getSupplyApp).mock.calls.length).toBe(1);
+    await flush();
+    expect(host.textContent).toContain('测试应用');
+    expect(host.textContent?.includes('app-key')).toBe(visible);
+  });
+
   it('有修改权限时可暂停并恢复应用，撤销后隐藏入口', async () => {
     expect(host.textContent).not.toContain('暂停应用');
     useAccessStore().accessCodes = ['supply:app:query', 'supply:app:update'];
@@ -404,7 +419,7 @@ describe('应用详情父子连接', () => {
     expect(getSupplyApp).toHaveBeenCalledExactlyOnceWith(harness.row.id);
     expect(host.querySelector('[data-popup="drawer"]')).toBeNull();
     expect(host.textContent).toContain('测试应用');
-    expect(host.textContent).toContain('AppKey：app-key');
+    expect(host.textContent).toContain('AppKey：无查看权限');
     expect(host.textContent).toContain('应用描述');
     expect(host.textContent).not.toContain('刷新授权列表');
     expect(host.textContent).not.toContain('ETL 授权审计');

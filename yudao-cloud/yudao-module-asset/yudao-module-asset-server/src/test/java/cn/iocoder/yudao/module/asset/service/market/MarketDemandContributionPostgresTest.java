@@ -82,7 +82,7 @@ class MarketDemandContributionPostgresTest extends SharingPostgresSupport {
                   id bigint PRIMARY KEY DEFAULT nextval('dh_market_demand_match_seq'),
                   tenant_id bigint NOT NULL DEFAULT 1, demand_id bigint NOT NULL, asset_id bigint NOT NULL,
                   match_type int, match_score numeric, match_note varchar, status int, apply_id bigint,
-                  matcher_user_id bigint, confirm_user_id bigint, confirm_time timestamp, confirm_note varchar,
+                  matcher_user_id bigint, confirm_user_id bigint, confirm_time timestamp, confirm_note varchar, linked_grant_columns text,
                   creator varchar, updater varchar, create_time timestamp NOT NULL, update_time timestamp NOT NULL,
                   deleted smallint NOT NULL DEFAULT 0);
                 CREATE SEQUENCE dh_market_demand_reply_seq;

@@ -24,7 +24,7 @@ export namespace QualityRuleSetApi {
     ruleName?: string;
     ruleType?: string;
     qualityDim?: string;
-    weight?: number;
+    weight?: string;
   }
 }
 

@@ -13,6 +13,7 @@ import {
   watch,
 } from 'vue';
 
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore } from '@vben/stores';
 import { handleTree } from '@vben/utils';
@@ -90,6 +91,10 @@ watch(step, async () => {
   if (content.value) content.value.scrollTop = 0;
 });
 const form = reactive<SupplyDataApiApi.DataApi>({});
+const { hasAccessByCodes } = useAccess();
+const canReadCategories = computed(() => hasAccessByCodes(['supply:api-category:query']));
+const canSave = computed(() => hasAccessByCodes([form.id ? 'supply:data-api:update' : 'supply:data-api:create']));
+const canTest = computed(() => hasAccessByCodes(['supply:data-api:test']));
 /** INDICATOR 模式的配置编辑态；保存时序列化到 indicatorConfigJson。 */
 const indicatorConfig = ref(emptyIndicatorConfig());
 const declaredParamNames = computed(() =>
@@ -203,6 +208,8 @@ onDeactivated(() => {
 });
 
 async function open(id?: number | string, defaultCategoryId?: number | string) {
+  if (!hasAccessByCodes([id ? 'supply:data-api:update' : 'supply:data-api:create'])) return;
+  if (id && !hasAccessByCodes(['supply:data-api:query'])) return;
   invalidateRequests();
   step.value = 0;
   Object.keys(form).forEach((key) => Reflect.deleteProperty(form, key));
@@ -239,12 +246,12 @@ async function open(id?: number | string, defaultCategoryId?: number | string) {
   initializing.value = true;
   const isStale = openGuard.next();
   try {
-    const categories = await getApiCategoryList({});
+    const categories = canReadCategories.value ? await getApiCategoryList({}) : [];
     if (isStale()) {
       return;
     }
     categoryTree.value = handleTree(categories);
-    void loadDatabases();
+    if (hasAccessByCodes(['supply:data-api:query'])) void loadDatabases();
     if (id) {
       const data = await getDataApi(id);
       if (isStale()) {
@@ -577,6 +584,7 @@ const testResultColumns = computed(() => {
 });
 
 async function handleTest() {
+  if (!canTest.value || !visible.value) return;
   if (!validateStep2()) {
     return;
   }
@@ -624,7 +632,7 @@ async function handleTest() {
 /** ==================== 保存 ==================== */
 
 async function handleSave() {
-  if (saving.value) return;
+  if (busy.value || !visible.value || !canSave.value) return;
   if (!validateStep1() || !validateStep2()) {
     return;
   }
@@ -693,6 +701,7 @@ const getTitle = computed(() =>
               <label class="form-item__label form-item__label--required">API 类目</label>
               <TreeSelect
                 v-model:value="form.categoryId"
+                :disabled="!canReadCategories"
                 :field-names="{
                   children: 'children',
                   label: 'name',
@@ -700,7 +709,7 @@ const getTitle = computed(() =>
                 }"
                 :tree-data="categoryTree"
                 allow-clear
-                placeholder="请选择 API 类目"
+                :placeholder="canReadCategories ? '请选择 API 类目' : '需要类目查询权限才能选择'"
                 show-search
                 tree-default-expand-all
                 tree-node-filter-prop="name"
@@ -1324,7 +1333,7 @@ const getTitle = computed(() =>
           </div>
           <div class="mt-3">
             <Button
-              v-access:code="'supply:data-api:test'"
+              v-if="canTest"
               :loading="testing"
               type="primary"
               @click="handleTest"
@@ -1333,7 +1342,7 @@ const getTitle = computed(() =>
               只读试调
             </Button>
             <Button
-              v-if="form.configType === 'ETL_BATCH' && testResult?.hasMore"
+              v-if="canTest && form.configType === 'ETL_BATCH' && testResult?.hasMore"
               :disabled="testing"
               class="ml-2"
               @click="
@@ -1394,7 +1403,7 @@ const getTitle = computed(() =>
             下一步
           </Button>
           <Button
-            v-if="step > 0"
+            v-if="step > 0 && canSave"
             :loading="saving"
             :disabled="initializing"
             type="primary"

@@ -4,6 +4,7 @@ import type { SupplyApiCategoryApi } from '#/api/supply/apicategory';
 
 import { computed, ref } from 'vue';
 
+import { useAccess } from '@vben/access';
 import { useVbenModal } from '@vben/common-ui';
 import { CommonStatusEnum, DICT_TYPE } from '@vben/constants';
 import { getDictOptions } from '@vben/hooks';
@@ -27,6 +28,7 @@ defineOptions({ name: 'SupplyApiCategoryForm' });
 
 const emit = defineEmits(['success']);
 const editId = ref<SupplyApiCategoryApi.ApiCategory['id']>();
+const { hasAccessByCodes } = useAccess();
 const ready = ref(false);
 const loads = createLatestWins();
 
@@ -53,7 +55,7 @@ function useFormSchema(): VbenFormSchema[] {
       componentProps: {
         allowClear: false,
         api: async () => {
-          const data = await getApiCategoryList({});
+          const data = hasAccessByCodes(['supply:api-category:query']) ? await getApiCategoryList({}) : [];
           return [{ id: 0, name: '顶级节点', children: handleTree(data) }];
         },
         labelField: 'name',
@@ -132,7 +134,7 @@ const [Form, formApi] = useVbenForm({
 
 const [Modal, modalApi] = useVbenModal({
   async onConfirm() {
-    if (!ready.value) return;
+    if (!ready.value || !hasAccessByCodes([editId.value === undefined ? 'supply:api-category:create' : 'supply:api-category:update'])) return;
     const { valid } = await formApi.validate();
     if (!valid) {
       return;

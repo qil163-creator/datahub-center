@@ -16,7 +16,6 @@ import {
   Modal,
   Table,
   TextArea,
-  Tooltip,
 } from 'antdv-next';
 
 import { TableAction } from '#/adapter/vxe-table';
@@ -26,6 +25,7 @@ import { useObjectRequest } from '#/hooks/use-object-request';
 
 import { clearReactiveObject } from '../../../common/form-layout';
 import RepairForm from '../../repair-order/modules/form.vue';
+import WorkOrderResolution from '../../work-order/modules/resolution.vue';
 
 const access = useAccessStore();
 const emptyImage = '/images/quality-reference/empty.png';
@@ -56,6 +56,25 @@ const processing = ref(false);
 const remarkRow = ref<QualityIssueDataApi.SourceRow>();
 const remark = ref('');
 const repairRef = ref<InstanceType<typeof RepairForm>>();
+const workOrderRef = ref<InstanceType<typeof WorkOrderResolution>>();
+type RowAction = QualityIssueDataApi.RowActionRequest['action'];
+type BulkAction = Exclude<RowAction, 'REMARK'>;
+const stateLabels = {
+  UNPROCESSED: '未修复',
+  DEFERRED: '暂缓修复',
+  IGNORED: '已忽略',
+  PENDING_REPAIR: '已提交整改',
+};
+const actions = {
+  IGNORE: { label: '忽略问题', from: 'UNPROCESSED', success: '已忽略问题' },
+  RETRY_REPAIR: { label: '重新修复', from: 'UNPROCESSED', success: '已提交整改，可在关联问题工单中跟进' },
+  UNDO_IGNORE: { label: '撤销已忽略', from: 'IGNORED', success: '已撤销忽略' },
+  UNDO_DEFER: { label: '撤销暂缓修复', from: 'DEFERRED', success: '已撤销暂缓修复' },
+  RETURN: { label: '退回问题处理', from: 'PENDING_REPAIR', success: '已退回问题处理' },
+  DEFER: { label: '暂缓修复', from: 'UNPROCESSED', success: '已暂缓修复' },
+} as const;
+const bulkActions: BulkAction[] = ['IGNORE', 'RETRY_REPAIR', 'UNDO_IGNORE', 'UNDO_DEFER', 'RETURN'];
+const selectedRows = computed(() => rows.value.filter((row) => selectedKeys.value.includes(row.rowKey)));
 const canUpdate = computed(() =>
   hasAccessByCodes(['governance:quality-issue-data:update']),
 );
@@ -130,20 +149,16 @@ function reset() {
   clearReactiveObject(filters);
   void load(true);
 }
-function selectable(row: QualityIssueDataApi.SourceRow) {
-  return row.processable && row.state === 'UNPROCESSED';
+function eligible(action: RowAction, batch: QualityIssueDataApi.SourceRow[]) {
+  return canUpdate.value && !processing.value && !loading.value && batch.length > 0
+    && (action !== 'RETRY_REPAIR' || hasAccessByCodes(['governance:quality-work-order:create']))
+    && batch.every((row) => row.processable && (action === 'REMARK' || actions[action].from === row.state));
 }
 async function mutate(
-  action: 'IGNORE' | 'REMARK',
+  action: RowAction,
   selected: QualityIssueDataApi.SourceRow[],
 ) {
-  if (
-    !canUpdate.value ||
-    !rule.value ||
-    processing.value ||
-    selected.length === 0
-  )
-    return;
+  if (!rule.value || !eligible(action, selected)) return;
   const current = mutations.begin();
   processing.value = true;
   try {
@@ -159,21 +174,26 @@ async function mutate(
     });
     if (!current()) return;
     remarkRow.value = undefined;
-    message.success(action === 'IGNORE' ? '已忽略问题' : '备注已保存');
+    message.success(action === 'REMARK' ? '备注已保存' : actions[action].success);
     await load();
+  } catch {
+    // 请求层展示服务端错误，再读取已提交版本供重新选择。
+    if (current()) await load();
   } finally {
     if (current()) processing.value = false;
   }
 }
-function ignore(selected: QualityIssueDataApi.SourceRow[]) {
-  if (selected.length === 0) return;
+function confirmAction(action: BulkAction, selected: QualityIssueDataApi.SourceRow[]) {
+  if (!eligible(action, selected)) return;
   const current = mutations.begin();
   Modal.confirm({
-    title: `确认忽略选中的 ${selected.length} 条问题数据？`,
-    content: '忽略后仍保留问题记录和处置状态。',
+    title: `确认对选中的 ${selected.length} 条数据执行“${actions[action].label}”？`,
+    content: action === 'RETRY_REPAIR'
+      ? '提交到问题工单后可跟进整改。已有开放工单的行将继续使用原工单。'
+      : action === 'RETURN' ? '选中行将回到未处理状态，原问题工单仍可继续跟进。' : undefined,
     okText: '确定',
     cancelText: '取消',
-    onOk: () => current() && mutate('IGNORE', selected),
+    onOk: () => current() && mutate(action, selected),
   });
 }
 function openRemark(row: QualityIssueDataApi.SourceRow) {
@@ -196,14 +216,14 @@ const selection = computed(() => ({
     selectedKeys.value = keys.map(String);
   },
   getCheckboxProps: (row: QualityIssueDataApi.SourceRow) => ({
-    disabled: !canUpdate.value || !selectable(row) || processing.value,
+    disabled: !canUpdate.value || !row.processable || processing.value,
   }),
 }));
 const columns = computed(() => [
   { title: '问题数据', key: 'values', width: 300 },
   { title: '评测字段', key: 'fields', width: 300 },
   { title: '严重程度', key: 'severity', width: 100 },
-  { title: '是否已修复', key: 'state', width: 130 },
+  { title: '处置状态', key: 'state', width: 150 },
   { title: '错误示例', key: 'errorExample', width: 240 },
   { title: '修复建议', key: 'repairAdvice', width: 240 },
   { title: '检查时间', key: 'checkTime', width: 180 },
@@ -257,32 +277,16 @@ defineExpose({ open, close });
     </form>
     <div class="quality-problem-bulk">
       <Button
-        type="link"
-        danger
-        :loading="processing"
-        :disabled="!canUpdate || selectedKeys.length === 0"
-        @click="
-          ignore(
-            rows.filter(
-              (row) => selectedKeys.includes(row.rowKey) && selectable(row),
-            ),
-          )
-        "
-      >
-        − 批量忽略问题
-      </Button>
-      <Tooltip
-        v-for="action in [
-          '批量重新修复',
-          '批量撤销已忽略',
-          '批量撤销暂缓修复',
-          '批量退回问题处理',
-        ]"
+        v-for="action in bulkActions"
         :key="action"
-        title="该操作暂未开放"
+        type="link"
+        :danger="action === 'IGNORE'"
+        :disabled="!eligible(action, selectedRows)"
+        :title="`适用于：${stateLabels[actions[action].from]}`"
+        @click="confirmAction(action, selectedRows)"
       >
-        <span><Button type="link" disabled>⟳ {{ action }}</Button></span>
-      </Tooltip>
+        批量{{ actions[action].label }}
+      </Button>
     </div>
     <Alert
       v-if="truncated"
@@ -345,8 +349,16 @@ defineExpose({ open, close });
           <span
             :class="record.state === 'IGNORED' ? 'quality-problem-ignored' : ''"
           >
-            {{ record.state === 'IGNORED' ? '已忽略' : '未修复' }}
+            {{ stateLabels[record.state as QualityIssueDataApi.SourceRow['state']] }}
           </span>
+          <Button
+            v-if="record.workOrderId && hasAccessByCodes(['governance:quality-work-order:query'])"
+            type="link"
+            size="small"
+            @click="workOrderRef?.open(record.workOrderId)"
+          >
+            工单 WO-{{ record.workOrderId }}
+          </Button>
         </template>
         <template v-else-if="column.key === 'actions'">
           <TableAction
@@ -356,9 +368,18 @@ defineExpose({ open, close });
                 icon: 'lucide:circle-minus',
                 type: 'link',
                 auth: ['governance:quality-issue-data:update'],
-                disabled: !selectable(record) || processing,
-                ifShow: record.state !== 'IGNORED',
-                onClick: () => ignore([record]),
+                disabled: !eligible('IGNORE', [record]),
+                ifShow: record.state === 'UNPROCESSED',
+                onClick: () => confirmAction('IGNORE', [record]),
+              },
+              {
+                label: '暂缓修复',
+                icon: 'lucide:pause',
+                type: 'link',
+                auth: ['governance:quality-issue-data:update'],
+                ifShow: record.state === 'UNPROCESSED',
+                disabled: !eligible('DEFER', [record]),
+                onClick: () => confirmAction('DEFER', [record]),
               },
               {
                 label: '添加备注',
@@ -411,6 +432,7 @@ defineExpose({ open, close });
     </label>
   </Modal>
   <RepairForm ref="repairRef" />
+  <WorkOrderResolution v-if="visible" ref="workOrderRef" @saved="load()" />
 </template>
 
 <style scoped>

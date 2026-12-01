@@ -245,7 +245,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
               type: 'link',
               icon: ACTION_ICON.EDIT,
               auth: ['governance:quality-repair-order:update'],
-              ifShow: !['RUNNING', 'UNKNOWN', 'SUCCESS'].includes(row.execStatus),
+              ifShow: !['RUNNING', 'UNKNOWN', 'SUCCESS'].includes(row.execStatus ?? ''),
               onClick: () => formRef?.open(undefined, row.id),
             },
             {
@@ -316,7 +316,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
               danger: true,
               icon: ACTION_ICON.DELETE,
               auth: ['governance:quality-repair-order:delete'],
-              ifShow: !['RUNNING', 'UNKNOWN', 'SUCCESS'].includes(row.execStatus),
+              ifShow: !['RUNNING', 'UNKNOWN', 'SUCCESS'].includes(row.execStatus ?? ''),
               popConfirm: {
                 title: `确认删除修复工单「${row.orderTitle}」吗？`,
                 confirm: handleDelete.bind(null, row),

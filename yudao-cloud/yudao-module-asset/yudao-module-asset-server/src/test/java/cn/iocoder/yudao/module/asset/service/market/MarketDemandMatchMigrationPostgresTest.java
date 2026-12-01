@@ -47,6 +47,20 @@ class MarketDemandMatchMigrationPostgresTest extends SharingPostgresSupport {
         assertDuplicate("INSERT INTO dh_market_demand_match VALUES(2,10,20,0,NULL,0)");
     }
 
+    @Test
+    void linkedGrantScopeMigrationKeepsHistoricalLinksAndReplaysOverNewSelections() throws Exception {
+        sql("INSERT INTO dh_market_demand_match VALUES(1,1,10,20,1,99,0)");
+        migrate(MIGRATION);
+        String linkedGrantMigration = "0314_asset_demand-match-linked-grant.sql";
+        migrate(linkedGrantMigration);
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand_match WHERE id=1 AND apply_id=99"
+                + " AND linked_grant_columns IS NULL")).isOne();
+        sql("UPDATE dh_market_demand_match SET linked_grant_columns='[\"physical_id\"]' WHERE id=1");
+        migrate(linkedGrantMigration);
+        assertThat(scalar("SELECT count(*) FROM dh_market_demand_match WHERE id=1 AND apply_id=99"
+                + " AND linked_grant_columns::jsonb='[\"physical_id\"]'::jsonb")).isOne();
+    }
+
     static Stream<String> historicalPairs() {
         return Stream.of(0, 1, 2).flatMap(first -> Stream.of(0, 1, 2).map(second -> first + "," + second));
     }

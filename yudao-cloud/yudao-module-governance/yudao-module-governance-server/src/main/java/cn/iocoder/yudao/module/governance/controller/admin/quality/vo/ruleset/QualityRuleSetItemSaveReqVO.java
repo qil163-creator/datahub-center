@@ -2,6 +2,8 @@ package cn.iocoder.yudao.module.governance.controller.admin.quality.vo.ruleset;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
@@ -37,7 +39,9 @@ public class QualityRuleSetItemSaveReqVO {
         @NotNull(message = "规则ID不能为空")
         private Long ruleId;
 
-        @Schema(description = "权重", example = "1.00")
+        @Schema(description = "评分权重，缺省为 1，0 表示不贡献分值", example = "1.00")
+        @DecimalMin(value = "0", message = "规则权重不能为负数")
+        @Digits(integer = 6, fraction = 2, message = "规则权重最多 6 位整数和 2 位小数")
         private BigDecimal weight;
 
     }

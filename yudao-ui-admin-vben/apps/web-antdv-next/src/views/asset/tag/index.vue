@@ -205,7 +205,7 @@ async function loadRows() {
   loading.value = true;
   listError.value = '';
   selectedRowKeys.value = [];
-  gridApi.grid?.clearCheckboxRow();
+  gridApi.grid?.clearCheckboxRow?.();
   try {
     const data = await getAssetTagPage({
       pageNo: pagination.pageNo,

@@ -11,6 +11,7 @@ import { useAccessStore, useUserStore } from '@vben/stores';
 
 import {
   Button,
+  CheckboxGroup,
   Empty,
   Input,
   message,
@@ -23,13 +24,14 @@ import {
   acceptMarketDemand,
   confirmMarketDemandMatch,
   getMarketDemand,
+  getMarketDemandGrantOptions,
   getMarketResourcePage,
   matchMarketDemand,
   replyMarketDemand,
   suggestMarketDemandAssets,
 } from '#/api/asset/market';
 import { useObjectRequest } from '#/hooks/use-object-request';
-import { resourceIdKey } from '#/utils/resource-id';
+import { resourceIdKey, sameResourceId } from '#/utils/resource-id';
 import DetailFieldForm from '#/views/modeling/modelcommon/detail-field-form.vue';
 
 import {
@@ -61,16 +63,33 @@ const assetPage = ref(0);
 const assetTotal = ref(0);
 const assetsLoading = ref(false);
 const assetError = ref('');
+const grantMatchId = ref<MarketApi.Id>();
+const grantOptions = ref<MarketApi.DemandGrantOption[]>([]);
+const grantColumns = ref<Record<string, string[]>>({});
+const grantLoading = ref(false);
+const grantError = ref('');
+const confirmingMatch = ref(false);
 const mode = ref<'hall' | 'match' | 'mine'>('hall');
 const identity = ref('closed');
 const access = useAccessStore();
 const user = useUserStore();
 const { hasAccessByCodes } = useAccess();
+const openForMatching = computed(
+  () => detail.value.acceptanceStatus !== 1 && [1, 2, 3, 7].includes(detail.value.status ?? -1),
+);
+const canMatch = computed(
+  () => mode.value === 'match' && openForMatching.value && hasAccessByCodes(['asset:demand:match']),
+);
 const canConfirm = computed(
   () =>
     mode.value === 'mine' &&
-    [1, 2, 3, 7].includes(detail.value.status ?? -1) &&
+    !access.loginExpired &&
+    sameResourceId(detail.value.applyUserId, user.userInfo?.userId) &&
+    openForMatching.value &&
     hasAccessByCodes(['asset:demand:submit']),
+);
+const canAccept = computed(
+  () => canConfirm.value && [3, 7].includes(detail.value.status ?? -1),
 );
 const selectorOwner = computed(() =>
   JSON.stringify([
@@ -81,6 +100,10 @@ const selectorOwner = computed(() =>
     user.userRoles,
   ]),
 );
+const confirmRequest = useObjectRequest(() => selectorOwner.value, () => {
+  confirmingMatch.value = false;
+});
+const grantRequest = useObjectRequest(() => selectorOwner.value, resetGrants);
 const assetRequest = useObjectRequest(
   () => selectorOwner.value,
   () => {
@@ -150,7 +173,7 @@ function resetAssets() {
 }
 
 async function loadAssets(append = false) {
-  if (identity.value === 'closed' || access.loginExpired) return;
+  if (!canMatch.value || identity.value === 'closed' || access.loginExpired) return;
   const current = assetRequest.begin();
   const pageNo = append ? assetPage.value + 1 : 1;
   const keyword = assetKeyword.value.trim();
@@ -223,7 +246,35 @@ function openAssets(open: boolean) {
   }
 }
 
+function resetGrants() {
+  grantMatchId.value = undefined;
+  grantOptions.value = [];
+  grantColumns.value = {};
+  grantError.value = '';
+  grantLoading.value = false;
+}
+
+async function loadGrants(match: MarketApi.DemandMatch) {
+  if (!canConfirm.value || match.status !== 0 || !match.id || confirmingMatch.value) return;
+  const current = grantRequest.begin();
+  resetGrants();
+  grantMatchId.value = match.id;
+  grantLoading.value = true;
+  try {
+    const options = await getMarketDemandGrantOptions(match.id);
+    if (current()) grantOptions.value = options;
+  } catch {
+    if (current()) grantError.value = '未能读取可关联的授权。';
+  } finally {
+    if (current()) grantLoading.value = false;
+  }
+}
+
 function resetDetail() {
+  confirmRequest.begin();
+  grantRequest.begin();
+  resetGrants();
+  confirmingMatch.value = false;
   detail.value = {};
   suggestions.value = [];
   replyType.value = 1;
@@ -237,7 +288,7 @@ function resetDetail() {
 
 const fields = computed<DetailFieldItem[]>(() => {
   const row = detail.value;
-  return [
+  const result: DetailFieldItem[] = [
     { key: 'demandNo', label: '需求单号', value: row.demandNo },
     {
       key: 'status',
@@ -288,6 +339,13 @@ const fields = computed<DetailFieldItem[]>(() => {
       span: 2,
     },
   ];
+  if (row.acceptanceStatus === 1) {
+    result.push(
+      { key: 'acceptedTime', label: '验收时间', value: formatMarketTime(row.acceptedTime) },
+      { key: 'acceptedApplyId', label: '验收申请记录 ID', value: resourceIdKey(row.acceptedApplyId) || '-' },
+    );
+  }
+  return result;
 });
 
 const [Drawer, drawerApi] = useVbenDrawer({
@@ -321,13 +379,14 @@ async function load(id: MarketApi.Id) {
     const recommended = await suggestMarketDemandAssets(id).catch(() => []);
     if (!current()) return;
     suggestions.value = recommended ?? [];
-    await loadAssets();
+    if (canMatch.value) await loadAssets();
   } finally {
     if (current()) drawerApi.setState({ loading: false });
   }
 }
 
 async function submitReply() {
+  if (!canMatch.value) return;
   if (!detail.value.id || !replyContent.value.trim()) {
     message.warning('请填写响应内容');
     return;
@@ -348,6 +407,7 @@ async function submitReply() {
 }
 
 async function submitMatch(assetId?: MarketApi.Id) {
+  if (!canMatch.value) return;
   const id = assetId ?? matchAssetId.value;
   if (!detail.value.id || !id) {
     message.warning('请选择资产');
@@ -369,25 +429,53 @@ async function submitMatch(assetId?: MarketApi.Id) {
   await load(demandId);
 }
 
-async function confirm(match: MarketApi.DemandMatch, status: number) {
+async function confirm(
+  match: MarketApi.DemandMatch, status: number, grant?: MarketApi.DemandGrantOption,
+) {
+  if (!canConfirm.value || confirmingMatch.value || match.status !== 0 || !match.id) return;
+  if (grant && (!sameResourceId(grantMatchId.value, match.id)
+    || !grantOptions.value.some((option) => sameResourceId(option.applyId, grant.applyId)))) return;
+  const requiredColumns = grant ? grantColumns.value[resourceIdKey(grant.applyId)] ?? [] : [];
+  if (grant && (!requiredColumns.length
+    || new Set(requiredColumns).size !== requiredColumns.length
+    || !requiredColumns.every((field) => grant.approvedColumns.includes(field)))) return;
   const demandId = detail.value.id;
   if (!demandId) return;
-  const current = actionRequest.begin();
+  const current = confirmRequest.begin();
   const canRefresh = currentMutationScope;
-  await confirmMarketDemandMatch({
-    id: match.id!,
-    status,
-    createApply: status === 1,
-  });
-  if (canRefresh()) emit('success');
-  if (!current()) return;
-  message.success(status === 1 ? '已接受匹配，请到「我的资产 → 申请记录」查看并办理共享申请' : '已拒绝该匹配');
-  await load(demandId);
+  grantRequest.begin();
+  grantLoading.value = false;
+  confirmingMatch.value = true;
+  try {
+    const saved = await confirmMarketDemandMatch({
+      id: match.id,
+      status,
+      createApply: status === 1 && !grant,
+      ...(grant ? { existingApplyId: grant.applyId, requiredColumns: [...requiredColumns] } : {}),
+    }).catch((error: unknown) => {
+      if (!grant) throw error;
+      if (current()) {
+        grantOptions.value = [];
+        grantColumns.value = {};
+        grantError.value = '未能关联授权，请刷新候选记录后重试。';
+      }
+      return false;
+    });
+    if (!saved) return;
+    if (canRefresh()) emit('success');
+    if (!current()) return;
+    resetGrants();
+    if (grant) message.success('已关联已有授权，可继续确认验收');
+    else message.success(status === 1 ? '已接受匹配，请到「我的资产 → 申请记录」查看并办理共享申请' : '已拒绝该匹配');
+    await load(demandId);
+  } finally {
+    if (current()) confirmingMatch.value = false;
+  }
 }
 
 async function accept() {
   const demandId = detail.value.id;
-  if (!demandId) return;
+  if (!canAccept.value || confirmingMatch.value || !demandId) return;
   const current = actionRequest.begin();
   const canRefresh = currentMutationScope;
   await acceptMarketDemand(demandId);
@@ -401,15 +489,8 @@ async function accept() {
 <template>
   <Drawer class="w-[960px] max-w-full">
     <DetailFieldForm :fields="fields" class="mx-4" label-width="130px" />
-    <div
-      v-if="
-        canConfirm &&
-        detail.acceptanceStatus !== 1 &&
-        (detail.status === 3 || detail.status === 7)
-      "
-      class="mx-4 mt-3"
-    >
-      <Button type="primary" @click="accept">
+    <div v-if="canAccept" class="mx-4 mt-3">
+      <Button type="primary" :disabled="confirmingMatch" @click="accept">
         <template #icon><IconifyIcon icon="lucide:check" /></template>
         确认验收
       </Button>
@@ -420,8 +501,8 @@ async function accept() {
       <Tag
         v-for="item in suggestions"
         :key="item.id"
-        class="cursor-pointer"
-        @click="mode === 'match' && submitMatch(item.id)"
+        :class="{ 'cursor-pointer': canMatch }"
+        @click="canMatch && submitMatch(item.id)"
       >
         {{ item.assetName }}
       </Tag>
@@ -429,7 +510,7 @@ async function accept() {
     <Empty v-else class="mx-4 mt-2" description="暂无推荐资产" />
 
     <div
-      v-if="mode === 'match'"
+      v-if="canMatch"
       class="governance-modal-form governance-form-item-horizontal mx-4 mt-4"
     >
       <div class="text-base font-medium">匹配已有资产</div>
@@ -483,38 +564,90 @@ async function accept() {
       <div
         v-for="item in detail.matches"
         :key="item.id"
-        class="border-border flex items-center justify-between rounded border p-2"
+        class="border-border rounded border p-2"
       >
-        <div>
-          <div>{{ item.assetName }}</div>
-          <div class="text-muted-foreground text-xs">
-            {{ item.matchNote || '无说明' }} · {{ item.matcherName }} ·
-            {{ formatMarketTime(item.createTime) }}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div>{{ item.assetName }}</div>
+            <div class="text-muted-foreground text-xs">
+              {{ item.matchNote || '无说明' }} · {{ item.matcherName }} ·
+              {{ formatMarketTime(item.createTime) }}
+            </div>
+            <div v-if="item.applyId" class="text-muted-foreground text-xs">
+              关联申请记录 ID：{{ item.applyId }}
+            </div>
+            <div v-if="item.linkedGrantColumns?.length" class="text-sm">
+              本次交付字段：{{ item.linkedGrantColumns.join('、') }}
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <Tag :color="optionColor(MATCH_STATUS_OPTIONS, item.status)">
+              {{ optionLabel(MATCH_STATUS_OPTIONS, item.status) }}
+            </Tag>
+            <Button
+              v-if="canConfirm && item.status === 0"
+              size="small"
+              type="primary"
+              :disabled="confirmingMatch"
+              @click="confirm(item, 1)"
+            >
+              <template #icon><IconifyIcon icon="lucide:check" /></template>
+              接受并申请
+            </Button>
+            <Button
+              v-if="canConfirm && item.status === 0"
+              size="small"
+              :disabled="confirmingMatch"
+              @click="loadGrants(item)"
+            >
+              关联已有授权
+            </Button>
+            <Button
+              v-if="canConfirm && item.status === 0"
+              danger
+              size="small"
+              :disabled="confirmingMatch"
+              @click="confirm(item, 2)"
+            >
+              <template #icon><IconifyIcon icon="lucide:x" /></template>
+              拒绝
+            </Button>
           </div>
         </div>
-        <div class="flex items-center gap-2">
-          <Tag :color="optionColor(MATCH_STATUS_OPTIONS, item.status)">
-            {{ optionLabel(MATCH_STATUS_OPTIONS, item.status) }}
-          </Tag>
-          <Button
-            v-if="canConfirm && item.status === 0"
-            size="small"
-            type="primary"
-            @click="confirm(item, 1)"
-          >
-            <template #icon><IconifyIcon icon="lucide:check" /></template>
-            接受并申请
-          </Button>
-          <Button
-            v-if="canConfirm && item.status === 0"
-            danger
-            size="small"
-            @click="confirm(item, 2)"
-          >
-            <template #icon><IconifyIcon icon="lucide:x" /></template>
-            拒绝
-          </Button>
-        </div>
+        <section
+          v-if="canConfirm && item.status === 0 && sameResourceId(grantMatchId, item.id)"
+          aria-label="可关联的授权"
+          class="mt-3 border-t pt-3 text-sm"
+        >
+          <p>需求期望字段：{{ detail.expectedFields || '未填写' }}</p>
+          <p v-if="grantLoading" role="status">正在读取授权…</p>
+          <p v-else-if="grantError" role="alert">
+            {{ grantError }} <Button type="link" @click="loadGrants(item)">重试</Button>
+          </p>
+          <p v-else-if="!grantOptions.length">当前没有可关联的授权，可使用「接受并申请」。</p>
+          <ul v-else class="space-y-2">
+            <li v-for="grant in grantOptions" :key="grant.applyId" class="border-border rounded border p-2">
+              <div>{{ grant.applyNo }} · {{ grant.title || item.assetName }}</div>
+              <div>批准字段：{{ grant.approvedColumns.join('、') || '未列出字段' }}</div>
+              <div>有效期：{{ grant.applyStartTime == null ? '未指定起始时间' : formatMarketTime(grant.applyStartTime) }} 至 {{ grant.applyEndTime == null ? '长期' : formatMarketTime(grant.applyEndTime) }}</div>
+              <fieldset class="my-2">
+                <legend>本次交付的物理字段（至少选择一项）</legend>
+                <CheckboxGroup
+                  v-model:value="grantColumns[resourceIdKey(grant.applyId)]"
+                  :options="grant.approvedColumns"
+                  :disabled="confirmingMatch"
+                />
+              </fieldset>
+              <Button
+                size="small"
+                :disabled="confirmingMatch || !grantColumns[resourceIdKey(grant.applyId)]?.length"
+                @click="confirm(item, 1, grant)"
+              >
+                关联所选字段
+              </Button>
+            </li>
+          </ul>
+        </section>
       </div>
     </div>
     <Empty v-else class="mx-4" description="还没有匹配" />

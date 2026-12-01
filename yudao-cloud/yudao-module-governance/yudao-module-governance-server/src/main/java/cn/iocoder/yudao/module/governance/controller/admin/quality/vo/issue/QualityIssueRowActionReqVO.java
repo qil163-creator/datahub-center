@@ -20,7 +20,7 @@ public class QualityIssueRowActionReqVO {
     private Long issueId;
 
     @NotBlank
-    @Pattern(regexp = "IGNORE|REMARK")
+    @Pattern(regexp = "IGNORE|REMARK|DEFER|RETRY_REPAIR|UNDO_IGNORE|UNDO_DEFER|RETURN")
     private String action;
 
     @NotEmpty

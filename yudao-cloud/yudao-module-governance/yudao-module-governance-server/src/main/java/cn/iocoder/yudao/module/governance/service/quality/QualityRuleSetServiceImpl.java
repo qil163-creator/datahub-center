@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.invalidParamException;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertList;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.*;
 
@@ -175,6 +176,10 @@ public class QualityRuleSetServiceImpl implements QualityRuleSetService {
                 .map(QualityRuleDO::getId).collect(Collectors.toSet());
         if (reqVO.getItems().stream().anyMatch(item -> !selectableIds.contains(item.getRuleId()))) {
             throw exception(QUALITY_RULE_SET_RULE_UNAVAILABLE);
+        }
+        if (reqVO.getItems().stream().map(QualityRuleSetItemSaveReqVO.Item::getRuleId).distinct().count()
+                != reqVO.getItems().size()) {
+            throw invalidParamException("规则集中不能重复添加同一条规则");
         }
         // 全量覆盖：先删后插
         ruleSetItemMapper.deleteByRuleSetId(reqVO.getRuleSetId());

@@ -10,7 +10,7 @@ import Page from './index.vue';
 const state = vi.hoisted(() => ({
   access: { accessToken: 'a', refreshToken: 'r', loginExpired: false, accessCodes: ['governance:standard-term:query'] },
   user: { userInfo: { userId: '1' }, userRoles: ['reader'] },
-  getPage: vi.fn(), getCategories: vi.fn(), modalData: {} as Record<string, unknown>, gridData: [] as unknown[],
+  deleteTerms: vi.fn(), confirm: vi.fn(), getPage: vi.fn(), getCategories: vi.fn(), modalData: {} as Record<string, unknown>, gridData: [] as unknown[],
 }));
 vi.mock('@vben/access', () => ({ useAccess: () => ({ hasAccessByCodes: () => true }) }));
 vi.mock('@vben/stores', () => ({ useAccessStore: () => state.access, useUserStore: () => state.user }));
@@ -18,12 +18,12 @@ vi.mock('@vben/icons', () => ({ IconifyIcon: defineComponent(() => () => null) }
 vi.mock('@vben/utils', () => ({ isEmpty: (x: unknown[]) => x.length === 0 }));
 vi.mock('@vben/common-ui', () => ({
   Page: defineComponent({ setup: (_, { slots }) => () => h('main', slots.default?.()) }),
-  confirm: vi.fn(),
+  confirm: state.confirm,
   useVbenModal: () => [defineComponent(() => () => null), { setData(data: Record<string, unknown>) { state.modalData = data; return this; }, open() {}, close() {} }],
 }));
 vi.mock('#/hooks/use-object-detail-query', () => ({ useObjectDetailQuery: vi.fn() }));
 vi.mock('#/locales', () => ({ $t: (s: string) => s }));
-vi.mock('#/api/governance/standardterm', () => ({ getStandardTermPage: state.getPage, getStandardTermCategories: state.getCategories, deleteStandardTerm: vi.fn(), deleteStandardTermList: vi.fn() }));
+vi.mock('#/api/governance/standardterm', () => ({ getStandardTermPage: state.getPage, getStandardTermCategories: state.getCategories, deleteStandardTerm: vi.fn(), deleteStandardTermList: state.deleteTerms }));
 vi.mock('./data', () => ({ loadTermUserList: async () => [], useGridColumns: () => [], useGridFormSchema: () => [] }));
 vi.mock('./modules/form.vue', () => ({ default: defineComponent(() => () => null) }));
 vi.mock('./modules/detail.vue', () => ({ default: defineComponent(() => () => null) }));
@@ -58,6 +58,11 @@ vi.mock('#/adapter/vxe-table', () => ({
   }],
 }));
 
+let vm: {
+  canDeleteBatch: boolean;
+  handleDeleteBatch: () => Promise<void>;
+  handleRowCheckboxChange: (event: { records: { id: string; status: number }[] }) => void;
+};
 let app: App;
 let host: HTMLDivElement;
 async function flush() { await Promise.resolve(); await nextTick(); await Promise.resolve(); await nextTick(); }
@@ -74,11 +79,23 @@ beforeEach(() => {
   state.gridData = []; state.modalData = {};
   state.getPage.mockResolvedValue({ list: [], total: 0 });
   state.getCategories.mockResolvedValue([{ id: '9007199254740993', categoryName: '水务' }, { id: '9007199254740994', parentId: '9007199254740993', categoryName: '河流' }]);
-  host = document.createElement('div'); document.body.append(host); app = createApp(Page); app.mount(host);
+  host = document.createElement('div'); document.body.append(host); app = createApp(Page); vm = (app.mount(host).$ as unknown as { setupState: typeof vm }).setupState;
 });
 afterEach(() => { app.unmount(); host.remove(); });
 
 describe('业务术语树联动', () => {
+  it('混选启用术语时禁用批删，全部停用才删除', async () => {
+    await flush();
+    vm.handleRowCheckboxChange({ records: [{ id: '13', status: 0 }, { id: '14', status: 1 }] });
+    expect(vm.canDeleteBatch).toBe(false);
+    await vm.handleDeleteBatch();
+    expect(state.confirm).not.toHaveBeenCalled();
+    expect(state.deleteTerms).not.toHaveBeenCalled();
+    vm.handleRowCheckboxChange({ records: [{ id: '14', status: 1 }] });
+    expect(vm.canDeleteBatch).toBe(true);
+    await vm.handleDeleteBatch();
+    expect(state.deleteTerms).toHaveBeenCalledExactlyOnceWith(['14']);
+  });
   it('选择父类后以无损编号筛选，选择根节点恢复全部，新建默认继承所选类目', async () => {
     await flush();
     click('水务'); await flush();

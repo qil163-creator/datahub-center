@@ -57,14 +57,15 @@ public class QualityIssueDataController {
     }
 
     /**
-     * 忽略问题行或添加备注。
+     * 处置问题明细。
      */
     @PostMapping("/row-action")
-    @LogRecord(type = "数据治理-数据质量-问题数据", subType = "忽略问题行或添加备注",
+    @LogRecord(type = "数据治理-数据质量-问题数据", subType = "处置问题明细",
             bizNo = "{{(#request.auditLogId) ?: 0}}", success = "处理了检测报告【{getQualityAuditLogName{#request.auditLogId}}】的问题行，处理动作【{{#request.action == 'IGNORE' ? '忽略' : (#request.action == 'REMARK' ? '添加备注' : #request.action)}}】",
             extra = "BUSINESS_OPERATION", successCondition = "{{#_ret.code == 0 && #_ret.data != false}}")
-    @Operation(summary = "忽略问题行或添加备注")
-    @PreAuthorize("@ss.hasPermission('governance:quality-issue-data:update')")
+    @Operation(summary = "处置问题明细")
+    @PreAuthorize("@ss.hasPermission('governance:quality-issue-data:update') and "
+            + "(#request.action != 'RETRY_REPAIR' or @ss.hasPermission('governance:quality-work-order:create'))")
     public CommonResult<Boolean> rowAction(@Valid @RequestBody QualityIssueRowActionReqVO request) {
         issueRowService.act(request);
         return success(true);

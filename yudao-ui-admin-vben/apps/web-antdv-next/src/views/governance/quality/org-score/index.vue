@@ -100,7 +100,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
       },
       {
         field: 'passRuleCount',
-        title: '达标规则数/总规则数',
+        title: '达标/已执行规则数',
         width: 160,
         slots: { default: 'ruleCount' },
       },
@@ -158,7 +158,7 @@ onMounted(async () => {
     <div class="flex h-full min-h-0 flex-col gap-3">
       <PageGuide
         guide-id="governance.quality-org-score.prerequisites"
-        message="评分计算依赖于已执行的质量检测结果记录，请确保在选择的日期范围内，该规则集下的检测任务已执行完成。"
+        message="选择有检测结果的周期。得分率按达标规则权重之和除以已执行规则权重之和计算，同一规则只计一次。已执行规则的总权重为零时不生成评分。"
         show-icon
         type="info"
       />
@@ -180,6 +180,7 @@ onMounted(async () => {
           <template #scoreRate="{ row }">
             <Progress
               :percent="Number(row.scoreRate ?? 0)"
+              :format="() => `${Number(row.scoreRate ?? 0).toFixed(2)}%`"
               :status="Number(row.scoreRate ?? 0) < 60 ? 'exception' : 'normal'"
               size="small"
             />

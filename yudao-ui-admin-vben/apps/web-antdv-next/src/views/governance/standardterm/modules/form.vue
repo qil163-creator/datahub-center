@@ -21,13 +21,16 @@ import { GOVERNANCE_MODAL_FORM } from '#/views/governance/common/form-layout';
 import { useFormSchema } from '../data';
 
 const emit = defineEmits(['success']);
-const formData = ref<GovernanceStandardTermApi.StandardTerm>();
+const editId = ref<GovernanceStandardTermApi.StandardTerm['id']>();
+const ready = ref(false);
+const saving = ref(false);
 const identity = ref('closed');
 const request = useObjectRequest(() => identity.value, () => {
-  formData.value = undefined;
+  ready.value = false;
+  saving.value = false;
 });
 const getTitle = computed(() => {
-  return formData.value?.id
+  return editId.value !== undefined
     ? $t('ui.actionTitle.edit', ['业务术语'])
     : $t('ui.actionTitle.create', ['业务术语']);
 });
@@ -39,56 +42,73 @@ const [Form, formApi] = useVbenForm({
 
 const [Modal, modalApi] = useVbenModal({
   async onConfirm() {
-    const { valid } = await formApi.validate();
-    if (!valid) {
-      return;
-    }
-    const current = request.begin();
+    if (!ready.value || saving.value) return;
+    const current = request.capture();
+    const id = editId.value;
+    saving.value = true;
     modalApi.lock();
-    const values =
-      (await formApi.getValues()) as GovernanceStandardTermApi.StandardTerm;
-    const data = { ...values, termCategoryId: values.termCategoryId ?? null };
     try {
-      await (formData.value?.id
-        ? updateStandardTerm(data)
-        : createStandardTerm(data));
+      const { valid } = await formApi.validate();
+      if (!valid || !current()) return;
+      const values = (await formApi.getValues()) as GovernanceStandardTermApi.StandardTerm;
+      if (!current()) return;
+      const data = { ...values, id, termCategoryId: values.termCategoryId ?? null };
+      if (id === undefined) {
+        await createStandardTerm(data);
+      } else {
+        await updateStandardTerm(data);
+      }
       if (!current()) return;
       await modalApi.close();
       emit('success');
       message.success($t('ui.actionMessage.operationSuccess'));
     } finally {
-      if (current()) modalApi.unlock();
+      if (current()) {
+        saving.value = false;
+        modalApi.unlock();
+      }
     }
   },
   async onOpenChange(isOpen: boolean) {
     if (!isOpen) {
       identity.value = 'closed';
       request.begin();
-      formData.value = undefined;
+      editId.value = undefined;
       modalApi.unlock();
       await formApi.reset();
       return;
     }
     const data = modalApi.getData() as GovernanceStandardTermApi.StandardTerm;
-    identity.value = data?.id ? String(data.id) : 'new';
+    editId.value = data?.id;
+    identity.value = data?.id === undefined ? 'new' : String(data.id);
+    ready.value = false;
+    saving.value = false;
     const current = request.begin();
-    if (!data || !data.id) {
+    if (editId.value === undefined) {
       await formApi.setValues({
         status: CommonStatusEnum.ENABLE,
         termCategoryId: data?.termCategoryId,
       });
+      if (current()) ready.value = true;
       return;
     }
     modalApi.lock();
     try {
-      const result = await getStandardTerm(data.id);
+      const result = await getStandardTerm(editId.value);
       if (!current()) return;
-      formData.value = result;
+      if (!result || String(result.id) !== identity.value) {
+        message.warning('术语不存在，请刷新列表后重试');
+        await modalApi.close();
+        return;
+      }
       await formApi.setValues({
-        ...formData.value,
-        categoryId: formData.value.categoryId === null || formData.value.categoryId === undefined ? undefined : String(formData.value.categoryId),
-        termCategoryId: formData.value.termCategoryId === null || formData.value.termCategoryId === undefined ? undefined : String(formData.value.termCategoryId),
+        ...result,
+        categoryId: result.categoryId === null || result.categoryId === undefined ? undefined : String(result.categoryId),
+        termCategoryId: result.termCategoryId === null || result.termCategoryId === undefined ? undefined : String(result.termCategoryId),
       });
+      if (current()) ready.value = true;
+    } catch {
+      if (current()) await modalApi.close();
     } finally {
       if (current()) modalApi.unlock();
     }
@@ -97,7 +117,7 @@ const [Modal, modalApi] = useVbenModal({
 </script>
 
 <template>
-  <Modal :title="getTitle" class="w-[800px]">
+  <Modal :confirm-disabled="!ready || saving" :title="getTitle" class="w-[800px]">
     <Form class="mx-4" />
   </Modal>
 </template>

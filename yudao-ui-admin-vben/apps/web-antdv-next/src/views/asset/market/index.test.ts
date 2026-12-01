@@ -130,7 +130,6 @@ interface State {
   loadAssets: () => Promise<void>;
   refresh: () => void;
   search: () => void;
-  selectTopic: (key: string) => void;
   selectCategory: (keys: MarketApi.Id[]) => void;
   setSort: (value: 'LATEST' | 'POPULAR') => void;
   toggleFavorite: (row: MarketApi.Resource) => Promise<void>;
@@ -458,16 +457,37 @@ describe('asset marketplace', () => {
     expect(marketCount(-1)).toBe('--');
     expect(marketCount(undefined)).toBe('--');
   });
-  it('专题切换保持排序和资产筛选，回到第一页刷新', async () => {
+  it('使用后台专题与真实数量，切换和取消类目筛选时保持其他筛选', async () => {
+    const id = '9007199254740993';
+    mock.topics.mockResolvedValue([{ id, name: '综合决策', assetCount: '42' }]);
     mount();
     await flush();
+    const button = host.querySelector<HTMLButtonElement>('.mart-topic')!;
+    expect(button.textContent).toBe('综合决策42');
     state.query.sort = 'FAVORITE';
+    state.query.favoriteOnly = true;
     state.query.pageNo = 2;
-    state.selectTopic('NEW');
+    button.click();
     await flush();
     expect(mock.page).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sort: 'FAVORITE', pageNo: 1 }),
+      expect.objectContaining({ sort: 'FAVORITE', pageNo: 1, marketCategoryId: id, favoriteOnly: true }),
     );
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    button.click();
+    await flush();
+    expect(state.query.marketCategoryId).toBeUndefined();
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+  });
+  it('切换登录身份后忽略前一身份迟到的专题', async () => {
+    const old = deferred<MarketApi.MartTopic[]>();
+    mock.topics.mockReturnValueOnce(old.promise).mockResolvedValueOnce([]);
+    mount();
+    mock.user.userInfo = { userId: '2' };
+    await flush();
+    old.resolve([{ id: '99', name: '旧专题', assetCount: 2 }]);
+    await flush();
+    expect(host.querySelector('.mart-topic')).toBeNull();
+    expect(host.textContent).toContain('暂无专题');
   });
   it('显示文件真实名称类型与服务标识', async () => {
     mock.page.mockResolvedValue({

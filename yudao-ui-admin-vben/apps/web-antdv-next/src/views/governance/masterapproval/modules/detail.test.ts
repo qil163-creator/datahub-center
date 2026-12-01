@@ -1,13 +1,18 @@
 /* eslint-disable vue/one-component-per-file -- 用独立的控件替身验证审批弹窗交互。 */
+import type { PropType } from 'vue';
+
+import type { DetailFieldItem } from '#/views/modeling/modelcommon/detail-field-form.vue';
+
 import { createApp, defineComponent, h, nextTick } from 'vue';
 
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import Detail from './detail.vue';
 
 const api = vi.hoisted(() => ({
   approve: vi.fn(),
   get: vi.fn(),
+  id: '42',
   open: undefined as ((open: boolean) => Promise<void>) | undefined,
   reconcile: vi.fn(),
   success: vi.fn(),
@@ -35,7 +40,7 @@ vi.mock('@vben/common-ui', () => ({
             h('div', slots.default?.()),
       }),
       {
-        getData: () => ({ id: '42' }),
+        getData: () => ({ id: api.id }),
         lock: vi.fn(),
         unlock: vi.fn(),
         setState: vi.fn(),
@@ -52,10 +57,14 @@ vi.mock('#/api/governance/mastermanage', () => ({
 }));
 vi.mock('#/views/modeling/modelcommon/detail-field-form.vue', () => ({
   default: defineComponent({
-    setup:
-      (_, { slots }) =>
-      () =>
-        h('div', slots.status?.()),
+    props: {
+      fields: { type: Array as PropType<DetailFieldItem[]>, required: true },
+    },
+    setup: (props, { slots }) => () =>
+      h('div', [
+        slots.status?.(),
+        ...props.fields.map((field) => h('div', String(field.value ?? ''))),
+      ]),
   }),
 }));
 vi.mock('antdv-next', () => {
@@ -84,6 +93,55 @@ vi.mock('antdv-next', () => {
     Tag: container,
     message: { success: api.success, warning: api.warning },
   };
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.id = '42';
+});
+
+it('打开时按申请编号加载前后快照，忽略上一次打开的迟到响应', async () => {
+  const host = document.createElement('div');
+  const app = createApp(Detail);
+  app.directive('access', {});
+  app.mount(host);
+  try {
+    expect(api.get).not.toHaveBeenCalled();
+    let finishFirst!: (detail: object) => void;
+    api.get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishFirst = resolve;
+      }),
+    );
+    const first = api.open!(true);
+    expect(api.get).toHaveBeenCalledWith('42');
+    await api.open!(false);
+    api.id = '9007199254740997';
+    api.get.mockResolvedValueOnce({
+      id: api.id,
+      status: 'APPLIED',
+      operation: 'UPDATE',
+      beforeRows: [{ region: '原区域' }],
+      rows: [{ region: '新区域' }],
+    });
+    await api.open!(true);
+    expect(api.get).toHaveBeenLastCalledWith('9007199254740997');
+    finishFirst({ id: '42', rows: [{ region: '上一申请的区域' }] });
+    await first;
+    await nextTick();
+    expect(host.textContent).toContain('原区域');
+    expect(host.textContent).toContain('新区域');
+    expect(host.textContent).not.toContain('上一申请的区域');
+
+    await api.open!(false);
+    api.get.mockRejectedValueOnce(new Error('详情请求失败'));
+    await api.open!(true);
+    await nextTick();
+    expect(host.textContent).toContain('审批详情加载失败');
+    expect(host.textContent).not.toContain('新区域');
+  } finally {
+    app.unmount();
+  }
 });
 
 it('人工审批按实际写入结果提示，执行中允许同步查看最终状态', async () => {

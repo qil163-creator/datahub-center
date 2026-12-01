@@ -27,11 +27,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.function.Function;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertMap;
-import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertMultiMap;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertSet;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.*;
 
@@ -254,27 +252,34 @@ public class MasterDataChangeService {
     public MasterApprovalRespVO get(Long id) {
         requireActor();
         MasterDataChangeDO change = requireChange(id);
-        return approval(change, users(List.of(change)), modelMapper.selectById(change.getModelId()),
-                columnMapper::selectListByModelId);
+        return approval(change);
     }
 
     /**
      * 按筛选条件分页查询主数据变更。
      */
-    public PageResult<MasterApprovalRespVO> page(MasterApprovalPageReqVO req) {
+    public PageResult<MasterApprovalPageItemRespVO> page(MasterApprovalPageReqVO req) {
         requireActor();
-        PageResult<MasterDataChangeDO> page = changeMapper.selectPage(req);
+        PageResult<MasterApprovalPageRow> page = changeMapper.selectApprovalPage(req);
         if (page.getList().isEmpty()) {
             return PageResult.empty(page.getTotal());
         }
-        Set<Long> modelIds = convertSet(page.getList(), MasterDataChangeDO::getModelId);
-        var models = convertMap(modelMapper.selectByIds(modelIds), MasterModelDO::getId);
-        var primaryKeys = convertMultiMap(columnMapper.selectPrimaryByModelIds(modelIds),
-                MasterColumnDO::getMasterModelId);
-        Map<Long, AdminUserRespDTO> users = users(page.getList());
-        return new PageResult<>(page.getList().stream().map(change -> approval(change, users,
-                models.get(change.getModelId()), id -> primaryKeys.getOrDefault(id, List.of()))).toList(),
-                page.getTotal());
+        Set<Long> userIds = convertSet(page.getList(), MasterApprovalPageRow::getApplicantId);
+        userIds.addAll(convertSet(page.getList(), MasterApprovalPageRow::getReviewerId));
+        Map<Long, AdminUserRespDTO> users = approvalUsers(userIds);
+        return new PageResult<>(page.getList().stream().map(row -> {
+            var vo = BeanUtils.toBean(row, MasterApprovalPageItemRespVO.class);
+            vo.setApplicantName(userName(users, row.getApplicantId()));
+            vo.setReviewerName(userName(users, row.getReviewerId()));
+            if (row.getRowCount() == 1) {
+                Map<String, Object> key = row.getPrimaryKeyJson() == null ? Map.of()
+                        : JsonUtils.parseObject(row.getPrimaryKeyJson(), new TypeReference<TreeMap<String, Object>>() {});
+                vo.setDataId(approvalDataId(key));
+            } else {
+                vo.setDataId(row.getRowCount() + "条数据");
+            }
+            return vo;
+        }).toList(), page.getTotal());
     }
 
     /**
@@ -721,37 +726,39 @@ public class MasterDataChangeService {
     /**
      * 批量读取审批及变更相关用户信息。
      */
-    private Map<Long, AdminUserRespDTO> users(List<MasterDataChangeDO> changes) {
-        Set<Long> ids = new HashSet<>();
-        changes.forEach(c -> {
-            ids.add(c.getApplicantId());
-            if (c.getReviewerId() != null) {
-                ids.add(c.getReviewerId());
-            }
-        });
-        return ids.isEmpty() ? Map.of() : userApi.getUserMap(ids);
+    private Map<Long, AdminUserRespDTO> approvalUsers(Set<Long> userIds) {
+        userIds.remove(null);
+        return userIds.isEmpty() ? Map.of() : userApi.getUserMap(userIds);
     }
 
-    /**
-     * 组装主数据变更审批流程上下文。
-     */
-    private MasterApprovalRespVO approval(MasterDataChangeDO change, Map<Long, AdminUserRespDTO> users,
-            MasterModelDO model, Function<Long, List<MasterColumnDO>> modelColumns) {
+    private static String userName(Map<Long, AdminUserRespDTO> users, Long userId) {
+        AdminUserRespDTO user = userId == null ? null : users.get(userId);
+        return user == null ? null : user.getNickname();
+    }
+
+    /** 单主键直接显示值，复合主键按字段名排序输出。 */
+    private static String approvalDataId(Map<String, Object> sortedKey) {
+        return sortedKey.size() == 1 ? String.valueOf(sortedKey.values().iterator().next())
+                : JsonUtils.toJsonString(sortedKey);
+    }
+
+    /** 组装包含变更快照的审批详情。 */
+    private MasterApprovalRespVO approval(MasterDataChangeDO change) {
         MasterApprovalRespVO vo = BeanUtils.toBean(change, MasterApprovalRespVO.class);
+        MasterModelDO model = modelMapper.selectById(change.getModelId());
         vo.setModelName(model == null ? "已删除模型" : model.getTableCn());
-        AdminUserRespDTO applicant = users.get(change.getApplicantId());
-        AdminUserRespDTO reviewer = change.getReviewerId() == null ? null : users.get(change.getReviewerId());
-        vo.setApplicantName(applicant == null ? null : applicant.getNickname());
-        vo.setReviewerName(reviewer == null ? null : reviewer.getNickname());
+        Set<Long> userIds = new HashSet<>(Arrays.asList(change.getApplicantId(), change.getReviewerId()));
+        Map<Long, AdminUserRespDTO> users = approvalUsers(userIds);
+        vo.setApplicantName(userName(users, change.getApplicantId()));
+        vo.setReviewerName(userName(users, change.getReviewerId()));
         vo.setRows(rows(change.getRowsJson()));
         vo.setBeforeRows(rows(change.getBeforeJson()));
         if (vo.getRows().size() == 1) {
             Map<String, Object> key = new TreeMap<>();
-            modelColumns.apply(change.getModelId()).stream()
+            columnMapper.selectListByModelId(change.getModelId()).stream()
                     .filter(c -> Integer.valueOf(1).equals(c.getPk()))
                     .forEach(c -> key.put(c.getName(), vo.getRows().getFirst().get(c.getName())));
-            vo.setDataId(
-                    key.size() == 1 ? String.valueOf(key.values().iterator().next()) : JsonUtils.toJsonString(key));
+            vo.setDataId(approvalDataId(key));
         } else {
             vo.setDataId(vo.getRows().size() + "条数据");
         }

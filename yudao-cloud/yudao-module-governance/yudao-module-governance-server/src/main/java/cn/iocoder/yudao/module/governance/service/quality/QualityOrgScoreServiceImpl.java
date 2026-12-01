@@ -14,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.YearMonth;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -31,7 +30,7 @@ import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.QUALIT
  *
  * <p>评分口径：周期内该规则集下检测任务的规则执行结果，按机构（问题数据的 org_id，
  * 无机构维度时归入「全部机构」）聚合——规则在该机构下无未通过记录即视为达标，
- * 得分率 = 达标规则数 / 总规则数 × 100，按得分率排名
+ * 得分率 = 达标规则权重之和 / 已执行规则权重之和 × 100，按得分率排名
  *
  * @author Li
  */
@@ -104,13 +103,12 @@ public class QualityOrgScoreServiceImpl implements QualityOrgScoreService {
             throw exception(QUALITY_RULE_SET_NOT_EXISTS);
         }
         orgScoreMapper.deleteByRuleSetAndPeriod(ruleSetId, periodStart, periodEnd);
-        Set<Long> ruleIds = ruleSetItemMapper.selectListByRuleSetId(ruleSetId).stream()
-                .map(QualityRuleSetItemDO::getRuleId).collect(Collectors.toSet());
+        Map<Long, BigDecimal> weights = QualityRuleSetScore.weights(ruleSetItemMapper.selectListByRuleSetId(ruleSetId));
         // 该规则集下任务在周期内的检测结果
         List<Long> taskIds = taskMapper.selectList(new LambdaQueryWrapperX<QualityTaskDO>()
                         .eq(QualityTaskDO::getRuleSetId, ruleSetId)).stream()
                 .map(QualityTaskDO::getId).toList();
-        if (taskIds.isEmpty() || ruleIds.isEmpty()) {
+        if (taskIds.isEmpty() || weights.isEmpty()) {
             return 0;
         }
         List<QualityAuditLogDO> auditLogs = auditLogMapper.selectList(
@@ -127,21 +125,16 @@ public class QualityOrgScoreServiceImpl implements QualityOrgScoreService {
                         .in(QualityIssueDataDO::getTaskId, taskIds)
                         .ge(QualityIssueDataDO::getCheckTime, rangeStart)
                         .lt(QualityIssueDataDO::getCheckTime, rangeEnd));
-        Set<Long> executed = auditLogs.stream()
-                .filter(log -> QualityAuditLogDO.RESULT_PASS.equals(log.getResultType())
-                        || QualityAuditLogDO.RESULT_FAIL.equals(log.getResultType()))
-                .map(QualityAuditLogDO::getRuleId).filter(ruleIds::contains).collect(Collectors.toSet());
-        if (executed.isEmpty()) {
+        QualityRuleSetScore measured = QualityRuleSetScore.measure(weights, auditLogs);
+        if (measured.totalWeight().signum() == 0) {
             return 0;
         }
         record Organization(Long id, String code) {}
         Organization aggregate = new Organization(ORG_ALL, "ALL");
         Map<Organization, Set<Long>> failedByOrg = new LinkedHashMap<>();
-        failedByOrg.put(aggregate, auditLogs.stream()
-                .filter(log -> QualityAuditLogDO.RESULT_FAIL.equals(log.getResultType()))
-                .map(QualityAuditLogDO::getRuleId).filter(executed::contains).collect(Collectors.toSet()));
+        failedByOrg.put(aggregate, measured.failed());
         for (QualityIssueDataDO issue : issues) {
-            if (!executed.contains(issue.getRuleId()) || !QualityIssueDataDO.SCOPE_ORG.equals(issue.getStatScope())) {
+            if (!measured.measuredWeights().containsKey(issue.getRuleId()) || !QualityIssueDataDO.SCOPE_ORG.equals(issue.getStatScope())) {
                 continue;
             }
             String code = StrUtil.trimToNull(issue.getRegionCode());
@@ -153,18 +146,16 @@ public class QualityOrgScoreServiceImpl implements QualityOrgScoreService {
             failedByOrg.computeIfAbsent(organization, ignored -> new HashSet<>()).add(issue.getRuleId());
         }
         List<QualityOrgScoreDO> scores = new ArrayList<>();
-        long executedCount = executed.size();
+        long executedCount = measured.measuredWeights().size();
         failedByOrg.forEach((org, failed) -> {
             long passCount = executedCount - failed.size();
-            BigDecimal scoreRate = BigDecimal.valueOf(passCount * 100)
-                    .divide(BigDecimal.valueOf(executedCount), 2, RoundingMode.HALF_UP);
             scores.add(QualityOrgScoreDO.builder()
                     .ruleSetId(ruleSetId)
                     .periodStart(periodStart).periodEnd(periodEnd)
                     .orgId(Objects.requireNonNullElse(org.id(), ORG_ALL))
                     .orgName(org.equals(aggregate) ? "全部机构" : "机构-" + org.code())
                     .orgCode(org.code())
-                    .scoreRate(scoreRate)
+                    .scoreRate(measured.score(failed))
                     .passRuleCount(passCount)
                     .totalRuleCount(executedCount)
                     .build());

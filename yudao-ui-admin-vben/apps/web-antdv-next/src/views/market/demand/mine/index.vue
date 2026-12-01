@@ -151,7 +151,7 @@ async function handleDelete(row: MarketApi.Demand) {
               label: '关闭',
               type: 'link',
               icon: ACTION_ICON.CLOSE,
-              auth: ['asset:demand:close'],
+              auth: ['asset:demand:close', 'asset:demand:match'],
               ifShow: [1, 2, 3].includes(row.status ?? -1),
               popConfirm: {
                 title: '确认关闭该需求？',

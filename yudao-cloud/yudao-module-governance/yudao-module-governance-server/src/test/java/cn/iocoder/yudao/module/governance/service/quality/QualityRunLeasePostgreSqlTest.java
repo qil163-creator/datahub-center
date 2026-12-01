@@ -103,7 +103,7 @@ class QualityRunLeasePostgreSqlTest {
         ReflectionTestUtils.setField(executor, "issueDataMapper", sessions.getMapper(QualityIssueDataMapper.class));
         ReflectionTestUtils.setField(executor, "alertMapper", sessions.getMapper(QualityAlertMapper.class));
         ReflectionTestUtils.setField(executor, "auditSqlRegistry", new AuditSqlRegistry());
-        ReflectionTestUtils.setField(executor, "gateExecutor", workers);
+        ReflectionTestUtils.setField(executor, "workers", java.util.Map.of("default", workers));
         ReflectionTestUtils.setField(executor, "gateHeartbeat", heartbeat);
         recovery = new QualityRunService();
         ReflectionTestUtils.setField(recovery, "instanceMapper", instances);
