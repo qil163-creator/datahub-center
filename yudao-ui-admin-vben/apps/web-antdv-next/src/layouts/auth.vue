@@ -16,8 +16,8 @@ const logoDark = computed(() => preferences.logo.sourceDark);
     :app-name="appName"
     :logo="logo"
     :logo-dark="logoDark"
-    :page-description="$t('authentication.pageDesc')"
-    :page-title="$t('authentication.pageTitle')"
+    :page-description="$t('page.auth.platformDescription')"
+    :page-title="$t('page.auth.platformTitle')"
   >
     <!-- 自定义工具栏 -->
     <!-- <template #toolbar></template> -->

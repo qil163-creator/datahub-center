@@ -12,6 +12,7 @@ export const overridesPreferences = defineOverridesPreferences({
     accessMode: 'backend',
     /** 首页（登录后默认进入），与 router/routes/modules/home.ts 保持一致 */
     defaultHomePath: '/home',
+    layout: 'mixed-nav',
     name: import.meta.env.VITE_APP_TITLE,
     enableRefreshToken: true,
     /** 项目默认头像，放在 public 下，避免依赖 unpkg 外网资源 */

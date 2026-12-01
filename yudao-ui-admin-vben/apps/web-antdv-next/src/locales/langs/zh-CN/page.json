@@ -1,11 +1,15 @@
 {
   "auth": {
     "login": "登录",
+    "loginTitle": "登录数据中台",
+    "loginDescription": "请输入账号和密码",
     "register": "注册",
     "codeLogin": "验证码登录",
     "qrcodeLogin": "二维码登录",
     "forgetPassword": "忘记密码",
-    "profile": "个人中心"
+    "profile": "个人中心",
+    "platformTitle": "一站式数据中台",
+    "platformDescription": "覆盖数据研发、建模、治理、资产管理与数据服务"
   },
   "dashboard": {
     "home": "首页"

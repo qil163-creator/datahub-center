@@ -79,7 +79,14 @@ const [Grid, gridApi] = useVbenVxeGrid<CategoryNode>({
     submitOnEnter: true,
     commonConfig: { labelWidth: 140, componentProps: { class: 'w-full' } },
     wrapperClass: 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3',
-    schema: [{ fieldName: 'name', label: '数据填报类目名称', component: 'Input', componentProps: { allowClear: true, placeholder: '请输入数据填报类目名称' } }],
+    schema: [
+      {
+        fieldName: 'name',
+        label: '类目名称',
+        component: 'Input',
+        componentProps: { allowClear: true, placeholder: '请输入数据填报类目名称' },
+      },
+    ],
   },
   gridOptions: {
     height: 'auto',

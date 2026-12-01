@@ -84,7 +84,7 @@ export function useGridFormSchema(): VbenFormSchema[] {
   return [
     {
       fieldName: 'name',
-      label: '集市类目名称',
+      label: '类目名称',
       component: 'Input',
       componentProps: { placeholder: '请输入集市类目名称', allowClear: true },
     },

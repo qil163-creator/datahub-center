@@ -7,16 +7,19 @@ withDefaults(
   defineProps<{
     compact?: boolean;
     disabled?: boolean;
-    expanded: boolean;
+    expanded?: boolean;
     loading?: boolean;
     refreshLabel?: string;
+    showExpand?: boolean;
     showRefresh?: boolean;
   }>(),
   {
     compact: false,
     disabled: false,
+    expanded: false,
     loading: false,
     refreshLabel: '刷新树',
+    showExpand: true,
     showRefresh: true,
   },
 );
@@ -26,7 +29,7 @@ defineEmits<{ refresh: []; toggleExpand: [] }>();
 
 <template>
   <div class="tree-toolbar" :class="{ 'tree-toolbar--compact': compact }">
-    <Tooltip :title="expanded ? '全部收起' : '全部展开'">
+    <Tooltip v-if="showExpand" :title="expanded ? '全部收起' : '全部展开'">
       <Button
         size="middle"
         :title="expanded ? '全部收起' : '全部展开'"

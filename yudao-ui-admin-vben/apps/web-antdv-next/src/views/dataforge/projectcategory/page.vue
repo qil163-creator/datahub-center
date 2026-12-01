@@ -107,7 +107,7 @@ const [Grid, gridApi] = useVbenVxeGrid<CategoryNode>({
     schema: [
       {
         fieldName: 'name',
-        label: () => `${label.value}名称`,
+        label: '类目名称',
         component: 'Input',
         componentProps: () => ({
           allowClear: true,

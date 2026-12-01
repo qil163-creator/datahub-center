@@ -1,4 +1,8 @@
-import { initPreferences } from '@vben/preferences';
+import {
+  initPreferences,
+  preferences,
+  updatePreferences,
+} from '@vben/preferences';
 import { unmountGlobalLoading } from '@vben/utils';
 
 import { overridesPreferences } from './preferences';
@@ -20,6 +24,15 @@ async function initApplication() {
     namespace,
     overrides: overridesPreferences,
   });
+
+  const previousAppTitle = '数据中台项目';
+  const appTitle = import.meta.env.VITE_APP_TITLE;
+  if (preferences.app.name === previousAppTitle) {
+    updatePreferences({ app: { name: appTitle } });
+  }
+  if (preferences.copyright.companyName === previousAppTitle) {
+    updatePreferences({ copyright: { companyName: appTitle } });
+  }
 
   // 启动应用并挂载
   // vue应用主要逻辑及视图

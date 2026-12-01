@@ -124,7 +124,7 @@ VITE_GLOB_API_URL=/admin-api
 应用标题在 `apps/web-antdv-next/.env`：
 
 ```
-VITE_APP_TITLE=数据中台项目
+VITE_APP_TITLE=数据中台
 ```
 
 ## 构建

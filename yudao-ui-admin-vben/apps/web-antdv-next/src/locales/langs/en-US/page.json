@@ -1,11 +1,15 @@
 {
   "auth": {
     "login": "Login",
+    "loginTitle": "Sign in to DataHub",
+    "loginDescription": "Enter your username and password",
     "register": "Register",
     "codeLogin": "Code Login",
     "qrcodeLogin": "Qr Code Login",
     "forgetPassword": "Forget Password",
-    "profile": "Profile"
+    "profile": "Profile",
+    "platformTitle": "Unified Data Platform",
+    "platformDescription": "Data development, modeling, governance, asset management, and data services"
   },
   "dashboard": {
     "home": "Home"

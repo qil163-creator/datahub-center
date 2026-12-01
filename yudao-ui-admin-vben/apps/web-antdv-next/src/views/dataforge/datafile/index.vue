@@ -69,7 +69,6 @@ const {
   tree,
   treeLoading,
   directoryOperation,
-  allDirectoriesExpanded,
   busy,
   failures,
   editOpen,
@@ -360,9 +359,7 @@ function treeEntry(node: unknown) {
               <template #prefix><IconifyIcon icon="lucide:search" /></template>
             </Input>
             <TreeToolbar
-              :expanded="
-                allDirectoriesExpanded || directoryOperation === 'expand'
-              "
+              :show-expand="false"
               :loading="treeLoading || !!directoryOperation"
               :disabled="
                 !connection ||
@@ -370,7 +367,6 @@ function treeEntry(node: unknown) {
                 uploading ||
                 directoryOperation === 'refresh'
               "
-              @toggle-expand="manager.toggleExpandDirectories"
               @refresh="manager.refreshDirectories"
             />
           </div>

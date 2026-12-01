@@ -193,6 +193,13 @@ const formSchema = computed((): VbenFormSchema[] => {
       :qr-code-login-path="
         router.resolve({ path: '/auth/qrcode-login', query }).fullPath
       "
+      :show-code-login="false"
+      :show-doc-link="false"
+      :show-qrcode-login="false"
+      :show-register="false"
+      :show-third-party-login="false"
+      :sub-title="$t('page.auth.loginDescription')"
+      :title="$t('page.auth.loginTitle')"
       @submit="handleLogin"
       @third-login="handleThirdLogin"
     />

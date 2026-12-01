@@ -385,11 +385,7 @@ onActivated(() => {
     void loadRows();
   }
 });
-const { allExpanded, toggleExpand } = useTreeExpansion(
-  treeData,
-  expandedKeys,
-  categorySearch,
-);
+useTreeExpansion(treeData, expandedKeys, categorySearch);
 </script>
 
 <template>
@@ -419,9 +415,8 @@ const { allExpanded, toggleExpand } = useTreeExpansion(
               <template #prefix><CatalogIcon name="search" /></template>
             </Input>
             <TreeToolbar
-              :expanded="allExpanded"
               :loading="categoryLoading"
-              @toggle-expand="toggleExpand"
+              :show-expand="false"
               @refresh="loadCategories"
             />
           </div>

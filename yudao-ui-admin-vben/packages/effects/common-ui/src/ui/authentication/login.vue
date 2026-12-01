@@ -19,6 +19,7 @@ import ThirdPartyLogin from './third-party-login.vue';
 
 interface Props extends AuthenticationProps {
   formSchema?: VbenFormSchema[];
+  showDocLink?: boolean;
 }
 
 defineOptions({
@@ -33,6 +34,7 @@ const props = withDefaults(defineProps<Props>(), {
   qrCodeLoginPath: '/auth/qrcode-login',
   registerPath: '/auth/register',
   showCodeLogin: true,
+  showDocLink: true,
   showForgetPassword: true,
   showQrcodeLogin: true,
   showRegister: true,
@@ -198,6 +200,6 @@ defineExpose({
     </slot>
 
     <!-- 萌新必读 -->
-    <DocLink />
+    <DocLink v-if="showDocLink" />
   </div>
 </template>
