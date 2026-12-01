@@ -1,0 +1,8 @@
+services:
+  standalone:
+    volumes:
+      - ./dbswitch-run.sh:/opt/datahub/dbswitch/bin/run:ro
+      - ${DS_DBSWITCH_JAR:?设置 DS_DBSWITCH_JAR}:/opt/datahub/dbswitch/lib/runner.jar:ro
+      - ${DS_DBSWITCH_JAVA_HOME:?设置 DS_DBSWITCH_JAVA_HOME}:/opt/java25:ro
+      - ${DS_DBSWITCH_CONNECTIONS_FILE:?设置 DS_DBSWITCH_CONNECTIONS_FILE}:/opt/datahub/dbswitch/conf/connections.json:ro
+      - ${DS_DBSWITCH_DRIVERS_DIR:-./runtime/dbswitch-drivers}:/opt/datahub/dbswitch/drivers:ro

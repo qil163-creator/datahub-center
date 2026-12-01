@@ -1,0 +1,238 @@
+package cn.iocoder.yudao.module.dataforge.service.fullsync;
+
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
+import cn.iocoder.yudao.framework.etl.core.connection.EtlConnectionInfo;
+import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableColumnRespVO;
+import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableMetaRespVO;
+import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardConfigVO;
+import cn.iocoder.yudao.module.dataforge.service.access.config.AccessTableMapping;
+import cn.iocoder.yudao.module.dataforge.service.database.DatabaseService;
+import cn.iocoder.yudao.module.dataforge.service.etl.EtlConnectionResolverAdapter;
+import cn.iocoder.yudao.module.dataforge.service.integration.IntegrationRuntimeProperties;
+import cn.iocoder.yudao.module.dataforge.service.security.ExecutionAccessService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class FullSyncPlanCompilerTest {
+
+    @Mock private ExecutionAccessService access;
+    @Mock private EtlConnectionResolverAdapter connections;
+    @Mock private DatabaseService databases;
+    @Mock private FullSyncDsRuntime runtime;
+    @Mock private FullSyncProductCatalog catalogs;
+    private FullSyncPlanCompiler compiler;
+    private IntegrationRuntimeProperties properties;
+
+    @BeforeEach
+    void setUp() {
+        properties = new IntegrationRuntimeProperties();
+        properties.setDsProjectCode(123L);
+        properties.setTenantCode("datahub");
+        properties.setDatabaseBindings(Map.of(10L, binding(20), 11L, binding(21)));
+        compiler = new FullSyncPlanCompiler();
+        ReflectionTestUtils.setField(compiler, "access", access);
+        ReflectionTestUtils.setField(compiler, "connections", connections);
+        ReflectionTestUtils.setField(compiler, "databases", databases);
+        ReflectionTestUtils.setField(compiler, "properties", properties);
+        ReflectionTestUtils.setField(compiler, "runtime", runtime);
+        ReflectionTestUtils.setField(compiler, "catalogs", catalogs);
+    }
+
+    @Test
+    void compilesOneOrderedNativeTaskPerExactPhysicalMappingUsingAdministratorDatasourceIds() {
+        when(runtime.environmentCode("DATAX")).thenReturn(-1L);
+        allowPostgres("DATAX");
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        tablePair("items", "ods_items");
+        var config = config();
+        config.setDataxJobJson("{\"job\":{\"content\":[]}}");
+        config.setDsSourceDatasourceCode(1000001L);
+        config.setDsTargetDatasourceCode(1000002L);
+        config.setSourceSelectedTables(List.of("orders", "items"));
+        config.setConfigMap(Map.of("orders", target("ods_orders"), "items", target("ods_items")));
+
+        var plan = compiler.compile(9L, config);
+
+        assertEquals(2, plan.nodes().size());
+        assertFalse(plan.repeatable());
+        var first = plan.nodes().getFirst();
+        assertEquals("DATAX", first.taskType());
+        assertEquals(List.of(first.id()), plan.nodes().getLast().upstream());
+        assertEquals(20, first.parameters().get("dataSource"));
+        assertEquals(21, first.parameters().get("dataTarget"));
+        assertEquals(0, first.parameters().get("customConfig"));
+        assertNull(first.parameters().get("rawScript"));
+        assertTrue(first.parameters().get("sql").toString().contains("\"orders\""));
+        assertEquals("\"public\".\"ods_orders\"", first.parameters().get("targetTable"));
+        verify(access).requireDatabase(10L);
+        verify(access).requireDatabase(11L);
+    }
+
+    @Test
+    void periodicWritesUseManagedUpsertAndRejectMissingVerifiedWorkerPlugin() {
+        when(runtime.environmentCode("DATAX")).thenReturn(-1L);
+        allowPostgres("DATAX");
+        usePostgresConnections();
+        var config = config();
+        config.setExecutionMethod("CRON");
+        config.setTaskType(3);
+        config.setCron("0 0 3 * * ?");
+
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+        verifyNoInteractions(databases);
+
+        properties.setDataxUpsertWorkerGroups(Set.of("default"));
+        tablePair("orders", "ods_orders");
+        var plan = compiler.compile(9L, config);
+
+        assertTrue(plan.repeatable());
+        assertEquals("DATAX_UPSERT", plan.nodes().getFirst().taskType());
+        assertEquals(List.of("id"), plan.nodes().getFirst().parameters().get("upsertKeys"));
+    }
+
+    @Test
+    void rejectsUnverifiedDorisTargetBeforeReadingTableMetadata() {
+        when(runtime.environmentCode("DATAX")).thenReturn(-1L);
+        allowPostgres("DATAX");
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.POSTGRESQL));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.DORIS));
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config()));
+        verifyNoInteractions(databases);
+    }
+
+    @Test
+    void dbSwitchCompilesFixedWorkerCommandWithNoConnectionSecrets() {
+        when(runtime.environmentCode("DBSWITCH")).thenReturn(57L);
+        allowPostgres("DBSWITCH");
+        properties.setDbSwitchWorkerGroups(Set.of("default", "unmanaged"));
+        properties.setDbSwitchDatabaseIds(Set.of(10L, 11L));
+        properties.setDatabaseBindings(Map.of());
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        var config = config();
+        config.setEngine("DBSWITCH");
+        config.setBatchSize(512);
+
+        var plan = compiler.compile(9L, config);
+
+        assertEquals(List.of("default"), compiler.dbSwitchWorkerGroups());
+        assertFalse(plan.repeatable());
+        assertNull(plan.sourceDatasourceId());
+        assertEquals(57L, plan.environmentCode());
+        var node = plan.nodes().getFirst();
+        assertEquals("SHELL", node.taskType());
+        String command = node.parameters().get("rawScript").toString();
+        String prefix = "exec /opt/datahub/dbswitch/bin/run ";
+        assertTrue(command.startsWith(prefix));
+        String payload = command.substring(prefix.length());
+        assertTrue(payload.matches("[a-zA-Z0-9_-]+"));
+        var job = JsonUtils.parseObject(new String(Base64.getUrlDecoder().decode(payload), StandardCharsets.UTF_8),
+                Map.class);
+        assertEquals(Map.ofEntries(Map.entry("sourceDatabaseId", "10"), Map.entry("targetDatabaseId", "11"),
+                Map.entry("sourceProduct", "POSTGRESQL"), Map.entry("targetProduct", "POSTGRESQL"),
+                Map.entry("sourceSchema", "public"), Map.entry("sourceTable", "orders"),
+                Map.entry("targetSchema", "public"), Map.entry("targetTable", "ods_orders"),
+                Map.entry("columns", List.of("id")), Map.entry("batchSize", 512), Map.entry("upsertKeys", List.of())), job);
+
+        config.setExecutionMethod("CRON");
+        config.setTaskType(3);
+        config.setCron("0 0 3 * * ?");
+        var cron = compiler.compile(9L, config);
+        assertTrue(cron.repeatable());
+        assertEquals("SHELL", cron.nodes().getFirst().taskType());
+        String cronCommand = cron.nodes().getFirst().parameters().get("rawScript").toString();
+        var cronJob = JsonUtils.parseObject(new String(Base64.getUrlDecoder().decode(
+                cronCommand.substring(prefix.length())), StandardCharsets.UTF_8), Map.class);
+        assertEquals(List.of("id"), cronJob.get("upsertKeys"));
+    }
+
+    private void allowPostgres(String engine) {
+        var postgres = List.of("POSTGRESQL");
+        when(catalogs.products(engine)).thenReturn(new FullSyncProductCatalog.Products(
+                postgres, postgres, postgres, Map.of("POSTGRESQL", postgres)));
+    }
+
+    @Test
+    void dbSwitchRejectsUnconfiguredWorkerBeforeAccessingDatabase() {
+        when(runtime.environmentCode("DBSWITCH")).thenReturn(57L);
+        var config = config();
+        config.setEngine("DBSWITCH");
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+        verifyNoInteractions(access, connections, databases);
+    }
+
+    private void usePostgresConnections() {
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.POSTGRESQL));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.POSTGRESQL));
+    }
+
+    private void tablePair(String source, String target) {
+        when(databases.getTableMeta(10L, source)).thenReturn(table(source));
+        when(databases.getTableMeta(11L, target)).thenReturn(table(target));
+    }
+
+    private static DatabaseTableMetaRespVO table(String name) {
+        var column = new DatabaseTableColumnRespVO();
+        column.setFieldName("id");
+        column.setFieldTypeName("int8");
+        column.setNullable(false);
+        var meta = new DatabaseTableMetaRespVO();
+        meta.setSchemaName("public");
+        meta.setTableName(name);
+        meta.setTableType("TABLE");
+        meta.setColumns(List.of(column));
+        meta.setPrimaryKeys(List.of("id"));
+        return meta;
+    }
+
+    private static EtlConnectionInfo connection(long id, ProductTypeEnum product) {
+        var connection = new EtlConnectionInfo();
+        connection.setDatabaseId(id);
+        connection.setProductType(product);
+        connection.setSchema("public");
+        connection.setConfigurationRevision("revision-" + id);
+        return connection;
+    }
+
+    private static IntegrationRuntimeProperties.DatabaseBinding binding(int id) {
+        var binding = new IntegrationRuntimeProperties.DatabaseBinding();
+        binding.setDsDatasourceId(id);
+        binding.setDsType("POSTGRESQL");
+        return binding;
+    }
+
+    private static AccessTableMapping target(String tableName) {
+        var mapping = new AccessTableMapping();
+        mapping.setTargetTableName(tableName);
+        return mapping;
+    }
+
+    private static FullSyncWizardConfigVO config() {
+        var config = new FullSyncWizardConfigVO();
+        config.setSourceDatabaseId(10L);
+        config.setTargetDatabaseId(11L);
+        config.setSourceType(1);
+        config.setIncludeOrExclude(1);
+        config.setTargetSyncExit(true);
+        config.setSourceSelectedTables(List.of("orders"));
+        config.setConfigMap(Map.of("orders", target("ods_orders")));
+        return config;
+    }
+}

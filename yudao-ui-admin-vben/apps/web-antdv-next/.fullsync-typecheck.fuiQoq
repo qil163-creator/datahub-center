@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","include":["src/**/*.d.ts","src/api/dataforge/fullsync/**/*.ts","src/views/dataforge/fullsync/**/*.ts","src/views/dataforge/fullsync/**/*.vue"],"exclude":[]}
