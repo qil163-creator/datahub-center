@@ -2,7 +2,7 @@ import type { ImportedAssetApi } from '#/api/asset/dataasset/imported';
 
 import { describe, expect, it } from 'vitest';
 
-import { lineageGraph } from './lineage-data';
+import { lineageGraph, liveLineageData } from './lineage-data';
 import { qualityDimensions, qualityTrend } from './quality-presentation';
 
 describe('导入来源质量记录', () => {
@@ -99,4 +99,31 @@ describe('导入血缘拓扑', () => {
       ),
     ).toBe(true);
   });
+});
+
+it('保留实时血缘表关系、关联任务、大编号和覆盖范围', () => {
+  const source = '9223372036854775806';
+  const target = '9223372036854775807';
+  const graph = lineageGraph(liveLineageData({
+    rootNodeId: source,
+    truncated: true,
+    nodes: [
+      { id: source, nodeType: 'TABLE', depth: 0, schemaName: 'dwd', tableName: 'source' },
+      { id: target, nodeType: 'TABLE', depth: 1, schemaName: 'dws', tableName: 'result' },
+    ],
+    edges: [{
+      upstreamNodeId: source,
+      downstreamNodeId: target,
+      origins: ['PARSED'],
+      sources: [{ id: 1, sourceType: 'INTEGRATION_TASK', sourceId: 1017, sourceName: '同步任务' }],
+    }],
+  }));
+  expect(graph.nodes.map(({ current, label }) => [label, current])).toEqual([
+    ['dwd.source', true],
+    ['dws.result', false],
+    ['同步任务', false],
+  ]);
+  expect(graph.edges).toHaveLength(2);
+  expect(graph.hasMore).toBe(true);
+  expect(graph.global).toBe(false);
 });

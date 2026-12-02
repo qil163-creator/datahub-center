@@ -24,22 +24,24 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 任务运行失败通知：扫描平台失败运行 → 持久登记 → 租约认领后发送。
+ * 任务运行告警：观测执行证据后持久登记，按租约认领后发送。
  *
  * <p>失败事实来自已提交的运行记录本身，扫描按“运行实例 + 事件”去重，各执行器无需改动，重复或并发扫描只会命中唯一约束。
  * 远程发送始终在数据库事务之外：站内信带稳定幂等键（{@value #IDEMPOTENCY_PREFIX}记录编号），结果未确认时可安全重发；
- * 短信、邮件没有去重契约，结果未确认即转为“结果未知”，等待人工处置，绝不自动重发。通知只告知任务失败，不触发重跑。</p>
+ * 短信、邮件没有去重契约，结果未确认即转为“结果未知”，等待人工处置，绝不自动重发。</p>
  */
 @Slf4j
 @Service
 public class RunAlertService {
 
     static final String TEMPLATE_NOTIFY = "dataforge_run_failed";
+    static final String TEMPLATE_EVENT = "dataforge_run_event";
     static final String TEMPLATE_SMS = "dataforge_run_failed_sms";
     static final String TEMPLATE_MAIL = "dataforge_run_failed_mail";
     static final String IDEMPOTENCY_PREFIX = "dataforge:run-alert:";
@@ -59,7 +61,8 @@ public class RunAlertService {
             "DATA_ACCESS", "数据同步",
             "ETL", "可视化ETL",
             "INTEGRATION", "数据集成",
-            "JOB", "作业编排");
+            "JOB", "作业编排",
+            "FULL_SYNC", "整库同步");
 
     @Resource
     private RunAlertMapper alerts;
@@ -82,6 +85,9 @@ public class RunAlertService {
     @Resource
     private PlatformTransactionManager transactionManager;
 
+    @Resource
+    private RunAlertFullSyncProbe fullSyncProbe;
+
     /** 一轮执行结果 */
     public record RoundResult(boolean enabled, int registered, int delivered, int failed, int cleaned, long attention) {
 
@@ -94,7 +100,7 @@ public class RunAlertService {
             if (!enabled) {
                 return "任务失败通知已关闭";
             }
-            return "登记失败运行=" + registered + "，送达=" + delivered + "，未送达=" + failed
+            return "登记运行告警=" + registered + "，送达=" + delivered + "，未送达=" + failed
                     + "，清理=" + cleaned + "，待人工处置=" + attention;
         }
     }
@@ -110,7 +116,12 @@ public class RunAlertService {
         }
         properties.validate();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ROUND_BUDGET_SECONDS);
-        int registered = registerFailedRuns(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        int registered = registerFailedRuns(now);
+        registered += registerOperationalEvents(now);
+        if (System.nanoTime() < deadline) {
+            registered += registerEvents(fullSyncProbe.poll(now, properties, deadline));
+        }
         int delivered = 0;
         int failed = 0;
         for (RunAlertDO alert : alerts.selectDue(properties.getDispatchLimit())) {
@@ -136,8 +147,31 @@ public class RunAlertService {
      * @return 本轮登记的运行数
      */
     int registerFailedRuns(LocalDateTime now) {
-        List<RunAlertCandidate> runs = alerts.selectFailedRuns(now.minusHours(properties.getLookbackHours()),
-                properties.getScanLimit());
+        return registerEvents(alerts.selectFailedRuns(now.minusHours(properties.getLookbackHours()),
+                properties.getScanLimit()));
+    }
+
+    private int registerOperationalEvents(LocalDateTime now) {
+        LocalDateTime since = now.minusHours(properties.getLookbackHours());
+        int limit = properties.getScanLimit();
+        String localZone = ZoneId.systemDefault().getId();
+        int count = registerEvents(events(alerts.selectQueuedRuns(since,
+                now.minusMinutes(properties.getQueueGraceMinutes()), localZone, limit), RunAlertDO.EVENT_QUEUED));
+        count += registerEvents(events(alerts.selectMissedSlots(since,
+                now.minusMinutes(properties.getMissedGraceMinutes()), localZone, limit), RunAlertDO.EVENT_MISSED));
+        if (!properties.getExpectedOutputPipelineIds().isEmpty()) {
+            count += registerEvents(events(alerts.selectNoOutputRuns(since,
+                    properties.getExpectedOutputPipelineIds(), limit), RunAlertDO.EVENT_NO_OUTPUT));
+        }
+        return count;
+    }
+
+    private static List<RunAlertCandidate> events(List<RunAlertCandidate> events, String eventType) {
+        events.forEach(run -> run.setEventType(eventType));
+        return events;
+    }
+
+    private int registerEvents(List<RunAlertCandidate> runs) {
         if (runs.isEmpty()) {
             return 0;
         }
@@ -196,7 +230,10 @@ public class RunAlertService {
      * 没有启用接收人时登记一条死信，保证失败不会静默消失。
      */
     List<RunAlertDO> buildAlerts(RunAlertCandidate run, Map<Long, AdminUserRespDTO> users) {
-        String params = JsonUtils.toJsonString(templateParams(run));
+        Map<String, Object> template = templateParams(run);
+        // 旧短信和邮件模板继续使用既有字段；新事件通过站内信携带实例入口。
+        String params = JsonUtils.toJsonString(template);
+        String oldParams = JsonUtils.toJsonString(legacyTemplateParams(run));
         List<Long> receivers = candidateReceivers(run).stream().filter(users::containsKey)
                 .limit(properties.getMaxReceivers()).toList();
         List<RunAlertDO> rows = new ArrayList<>();
@@ -211,11 +248,13 @@ public class RunAlertService {
         for (Long receiver : receivers) {
             AdminUserRespDTO user = users.get(receiver);
             rows.add(row(run, receiver, RunAlertDO.CHANNEL_NOTIFY, params));
-            if (extra.contains(RunAlertProperties.CHANNEL_SMS) && StrUtil.isNotBlank(user.getMobile())) {
-                rows.add(row(run, receiver, RunAlertDO.CHANNEL_SMS, params));
-            }
-            if (extra.contains(RunAlertProperties.CHANNEL_MAIL) && StrUtil.isNotBlank(user.getEmail())) {
-                rows.add(row(run, receiver, RunAlertDO.CHANNEL_MAIL, params));
+            if (RunAlertDO.EVENT_FAILURE.equals(eventType(run))) {
+                if (extra.contains(RunAlertProperties.CHANNEL_SMS) && StrUtil.isNotBlank(user.getMobile())) {
+                    rows.add(row(run, receiver, RunAlertDO.CHANNEL_SMS, oldParams));
+                }
+                if (extra.contains(RunAlertProperties.CHANNEL_MAIL) && StrUtil.isNotBlank(user.getEmail())) {
+                    rows.add(row(run, receiver, RunAlertDO.CHANNEL_MAIL, oldParams));
+                }
             }
         }
         return rows;
@@ -228,7 +267,8 @@ public class RunAlertService {
                 .taskId(run.getTaskId())
                 .taskName(truncate(displayTaskName(run), 200))
                 .runName(truncate(StrUtil.blankToDefault(run.getRunName(), String.valueOf(run.getRunId())), 512))
-                .eventType(RunAlertDO.EVENT_FAILURE)
+                .eventType(eventType(run))
+                .eventKey(run.getEventKey())
                 .occurredTime(run.getOccurredTime())
                 .receiverUserId(receiver)
                 .channel(channel)
@@ -237,8 +277,8 @@ public class RunAlertService {
                 .build();
     }
 
-    /** 模板参数：只含类型、任务名、实例名和失败时间，不含错误详情与日志 */
-    static Map<String, Object> templateParams(RunAlertCandidate run) {
+    /** 旧渠道模板只发送已验证的概要信息。 */
+    private static Map<String, Object> legacyTemplateParams(RunAlertCandidate run) {
         Map<String, Object> params = new LinkedHashMap<>();
         String kindName = KIND_NAMES.getOrDefault(run.getSourceKind(), "数据研发");
         if ("ETL".equals(run.getSourceKind()) && StrUtil.isNotBlank(run.getIntegrationName())) {
@@ -249,6 +289,44 @@ public class RunAlertService {
         params.put("runName", truncate(StrUtil.blankToDefault(run.getRunName(), String.valueOf(run.getRunId())), 150));
         params.put("failTime", run.getOccurredTime() == null ? "-" : TIME_FORMAT.format(run.getOccurredTime()));
         return params;
+    }
+
+    /** 通知中的入口是平台内相对路径，最终访问仍由实例接口校验。 */
+    static Map<String, Object> templateParams(RunAlertCandidate run) {
+        var params = legacyTemplateParams(run);
+        String event = eventType(run);
+        params.put("eventName", switch (event) {
+            case RunAlertDO.EVENT_MISSED -> "超出计划宽限期且未受理";
+            case RunAlertDO.EVENT_QUEUED -> "排队超时";
+            case RunAlertDO.EVENT_NO_OUTPUT -> "目标批次未写入新行";
+            default -> "运行失败";
+        });
+        params.put("opsPath", link(run, event));
+        if (RunAlertDO.EVENT_MISSED.equals(event)) {
+            params.put("runName", "尚无实例");
+        }
+        params.put("version", run.getVersionId() == null ? "-" : run.getVersionId().toString());
+        return params;
+    }
+
+    private static String eventType(RunAlertCandidate run) {
+        return StrUtil.blankToDefault(run.getEventType(), RunAlertDO.EVENT_FAILURE);
+    }
+
+    private static String link(RunAlertCandidate run, String event) {
+        if ("FULL_SYNC".equals(run.getSourceKind()) && run.getDsInstanceId() != null) {
+            return "/develop/integrate/full-sync/detail/" + run.getTaskId()
+                    + "?tab=instances&instanceId=" + run.getDsInstanceId();
+        }
+        if (!KIND_NAMES.containsKey(run.getSourceKind())) {
+            return "";
+        }
+        String origin = "INTEGRATION".equals(run.getSourceKind()) ? "MANAGED" : "PLATFORM";
+        String path = "/develop/operations/instance/" + run.getSourceKind() + "/" + origin + "/";
+        if (RunAlertDO.EVENT_MISSED.equals(event)) {
+            return path + run.getTaskId() + "?scope=task";
+        }
+        return path + run.getRunId();
     }
 
     private static String displayTaskName(RunAlertCandidate run) {
@@ -354,7 +432,7 @@ public class RunAlertService {
         }
         NotifySendSingleToUserReqDTO request = new NotifySendSingleToUserReqDTO();
         request.setUserId(row.getReceiverUserId());
-        request.setTemplateCode(TEMPLATE_NOTIFY);
+        request.setTemplateCode(params.containsKey("eventName") ? TEMPLATE_EVENT : TEMPLATE_NOTIFY);
         request.setTemplateParams(params);
         request.setIdempotencyKey(IDEMPOTENCY_PREFIX + row.getId());
         return notifyClient.sendSingleMessageToAdmin(request);

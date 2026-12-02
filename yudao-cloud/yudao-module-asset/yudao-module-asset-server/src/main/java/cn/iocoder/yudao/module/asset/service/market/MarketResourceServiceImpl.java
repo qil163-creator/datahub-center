@@ -13,6 +13,7 @@ import cn.iocoder.yudao.module.asset.controller.admin.dataasset.vo.MarketConsume
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketEndpointBindReqVO;
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketEndpointRespVO;
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketResourceRespVO;
+import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketApiDocumentImpactRespVO;
 import cn.iocoder.yudao.module.asset.dal.dataobject.dataasset.DataAssetDO;
 import cn.iocoder.yudao.module.asset.dal.dataobject.market.MarketResourceApplyDO;
 import cn.iocoder.yudao.module.asset.dal.dataobject.market.MarketResourceEndpointDO;
@@ -42,6 +43,13 @@ import static cn.iocoder.yudao.module.asset.enums.ErrorCodeConstants.MARKET_APPL
 @Service
 @Validated
 public class MarketResourceServiceImpl implements MarketResourceService {
+
+    @Override
+    public MarketApiDocumentImpactRespVO listApiDocumentImpacts(Long apiId) {
+        var documents = endpointMapper.selectPublishedDocumentImpacts(apiId);
+        return new MarketApiDocumentImpactRespVO(
+                documents.stream().limit(100).toList(), documents.size() > 100);
+    }
 
     @Resource
     private DataAssetService dataAssetService;

@@ -23,6 +23,16 @@ import java.util.Map;
 @Mapper
 public interface DataAssetMapper extends BaseMapperX<DataAssetDO> {
 
+    default List<DataAssetDO> selectMetadataReferences(List<Long> metaTableIds, Long userId, Long deptId) {
+        if (metaTableIds.isEmpty()) return List.of();
+        var query = Wrappers.<DataAssetDO>lambdaQuery()
+                .select(DataAssetDO::getId, DataAssetDO::getMetaTableId, DataAssetDO::getAssetName)
+                .in(DataAssetDO::getMetaTableId, metaTableIds)
+                .orderByAsc(DataAssetDO::getId).last("LIMIT 101");
+        if (userId != null) applyMaintenanceScope(query, userId, deptId);
+        return selectList(query);
+    }
+
     /**
      * 按指定条件读取并锁定数据资产记录，供事务内一致性校验或修改使用。
      */

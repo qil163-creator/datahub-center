@@ -13,7 +13,7 @@ export namespace SystemNotifyMessageApi {
     templateNickname: string;
     templateContent: string;
     templateType: number;
-    templateParams: string;
+    templateParams: Record<string, unknown> | string;
     readStatus: boolean;
     readTime: Date;
     createTime: Date;

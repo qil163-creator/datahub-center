@@ -3,7 +3,9 @@ import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { DataforgeAccessApi } from '#/api/dataforge/access';
 
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { Page, useVbenDrawer } from '@vben/common-ui';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
@@ -13,11 +15,14 @@ import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe
 import {
   cancelAccess,
   deleteAccess,
+  getAccess,
   getAccessPage,
   releaseAccess,
   runAccess,
 } from '#/api/dataforge/access';
+import { useObjectRequest } from '#/hooks/use-object-request';
 import { $t } from '#/locales';
+import { parseLongRouteId } from '#/utils/resource-id';
 import { getRunState } from '#/views/dataforge/execution/run-status';
 import { useRunCommands } from '#/views/dataforge/execution/use-run-commands';
 
@@ -65,6 +70,23 @@ const [TaskDrawer, taskDrawerApi] = useVbenDrawer({
   connectedComponent: Task,
   destroyOnClose: true,
 });
+
+const route = useRoute();
+const { hasAccessByCodes } = useAccess();
+const linkedTaskId = computed(() => route.path === '/develop/integrate/access'
+  && hasAccessByCodes(['dataforge:access:query'])
+  ? parseLongRouteId(route.query.taskId) : undefined);
+const linkedTaskRequest = useObjectRequest(() => linkedTaskId.value);
+watch(linkedTaskId, async (id) => {
+  if (!id) return;
+  const current = linkedTaskRequest.begin();
+  try {
+    const task = await getAccess(id);
+    if (current()) handleTaskRecords(task);
+  } catch {
+    if (current()) message.error('无法读取告警中的数据同步任务');
+  }
+}, { immediate: true });
 
 /** 刷新表格 */
 function handleRefresh() {

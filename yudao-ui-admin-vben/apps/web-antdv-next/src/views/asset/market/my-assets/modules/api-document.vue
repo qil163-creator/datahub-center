@@ -2,12 +2,14 @@
 import type { MyAssetsApi } from '#/api/asset/my-assets';
 
 import { computed, h, onBeforeUnmount, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { useVbenDrawer } from '@vben/common-ui';
 import '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Alert, Empty, Spin, Table, Tag } from 'antdv-next';
+import { Alert, Button, Empty, message, Spin, Table, Tag } from 'antdv-next';
 
 import { getMyAssetApiDocument } from '#/api/asset/my-assets';
 import { TextEllipsisCell } from '#/components/text-ellipsis-cell';
@@ -20,12 +22,17 @@ import {
 defineOptions({ name: 'MyAssetApiDocument' });
 const emit = defineEmits<{ unavailable: [] }>();
 const access = useAccessStore();
+const router = useRouter();
+const { hasAccessByCodes } = useAccess();
 const user = useUserStore();
 const document = ref<MyAssetsApi.ApiDocument>();
 const currentId = ref<string>();
 const loading = ref(false);
+const navigating = ref(false);
 const loadError = ref('');
 const guard = createLatestWins();
+const canOpenWorkbench = computed(() =>
+  hasAccessByCodes(['supply:data-api:invoke']) && router.hasRoute('SupplyApiTest'));
 let alive = true;
 const owner = computed(() =>
   JSON.stringify([
@@ -70,6 +77,7 @@ function reset() {
   document.value = undefined;
   currentId.value = undefined;
   loading.value = false;
+  navigating.value = false;
   loadError.value = '';
 }
 function fieldText(
@@ -108,6 +116,28 @@ async function load() {
     if (ticket.isCurrent()) loading.value = false;
   }
 }
+async function openWorkbench() {
+  const current = document.value;
+  if (!current || navigating.value || !canOpenWorkbench.value) return;
+  navigating.value = true;
+  const ticket = guard.next();
+  try {
+    const latest = await getMyAssetApiDocument(current.applyId);
+    if (!ticket.isCurrent() || !canOpenWorkbench.value
+      || !sameResourceId(latest.applyId, current.applyId)
+      || !sameResourceId(latest.apiId, current.apiId)
+      || !sameResourceId(latest.releaseId, current.releaseId)) return;
+    const apiId = parseResourceId(latest.apiId);
+    const releaseId = parseResourceId(latest.releaseId);
+    if (apiId && releaseId) {
+      await router.push({ name: 'SupplyApiTest', query: { apiId, releaseId } });
+    }
+  } catch {
+    if (ticket.isCurrent()) message.warning('无法打开联调，请确认授权和发布版本后重试。');
+  } finally {
+    if (ticket.isCurrent()) navigating.value = false;
+  }
+}
 function open(id: MyAssetsApi.Id) {
   const key = parseResourceId(id);
   if (!alive || !key) return;
@@ -140,6 +170,9 @@ defineExpose({ open, close });
       />
       <div class="mb-6 flex flex-wrap items-center gap-2 rounded border p-3">
         <Tag color="blue">{{ document.method || '--' }}</Tag><code class="break-all">{{ document.path || '--' }}</code><span class="text-muted-foreground ml-auto text-xs">版本 {{ document.version || '--' }}</span>
+        <Button v-if="canOpenWorkbench && document.releaseId" size="small" type="primary" :loading="navigating" @click="openWorkbench">
+          进入联调
+        </Button>
       </div>
       <h3 class="mb-3 font-medium">请求参数</h3>
       <Table

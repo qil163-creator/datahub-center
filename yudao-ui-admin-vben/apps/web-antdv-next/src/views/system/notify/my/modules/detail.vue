@@ -1,15 +1,18 @@
 <script lang="ts" setup>
 import type { SystemNotifyMessageApi } from '#/api/system/notify/message';
 
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import { RouterLink } from 'vue-router';
 
 import { useVbenModal } from '@vben/common-ui';
 
 import { useDescription } from '#/components/description';
 
 import { useDetailSchema } from '../data';
+import { notificationOpsPath } from '../ops-link';
 
 const formData = ref<SystemNotifyMessageApi.NotifyMessage>();
+const opsPath = computed(() => notificationOpsPath(formData.value));
 
 const [Descriptions] = useDescription({
   bordered: true,
@@ -46,5 +49,8 @@ const [Modal, modalApi] = useVbenModal({
     :show-confirm-button="false"
   >
     <Descriptions :data="formData" />
+    <RouterLink v-if="opsPath" :to="opsPath" class="mt-4 inline-block" @click="modalApi.close()">
+      查看告警详情与日志
+    </RouterLink>
   </Modal>
 </template>

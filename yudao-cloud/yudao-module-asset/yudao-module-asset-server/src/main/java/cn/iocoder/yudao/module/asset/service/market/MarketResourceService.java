@@ -8,6 +8,7 @@ import cn.iocoder.yudao.module.asset.controller.admin.dataasset.vo.DataAssetPage
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketEndpointBindReqVO;
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketEndpointRespVO;
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketResourceRespVO;
+import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketApiDocumentImpactRespVO;
 
 import java.util.List;
 
@@ -49,5 +50,7 @@ public interface MarketResourceService {
      * 查询资源已绑定交付端点。
      */
     List<MarketEndpointRespVO> listEndpoints(Long assetId);
+
+    MarketApiDocumentImpactRespVO listApiDocumentImpacts(Long apiId);
 
 }

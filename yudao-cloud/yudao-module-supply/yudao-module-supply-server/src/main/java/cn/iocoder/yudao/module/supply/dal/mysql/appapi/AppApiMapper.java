@@ -99,6 +99,23 @@ public interface AppApiMapper extends BaseMapperX<AppApiDO> {
             """)
     long countOpenGrantReferences(@Param("apiId") long apiId);
 
+    record ReleaseImpact(Long appId, String appName, Integer protocolVersion, String approvedContractHash) { }
+
+    /** 使用应用管理相同的可见范围，只返回尚未关闭的授权与最少应用信息。 */
+    @Select("""
+            SELECT a.app_id AS "appId", p.name AS "appName", a.protocol_version AS "protocolVersion",
+                   a.approved_contract_hash AS "approvedContractHash"
+            FROM dh_supply_app_api a JOIN dh_supply_app p ON p.id=a.app_id AND p.deleted=0
+            WHERE a.api_id=#{apiId} AND a.deleted=0
+              AND ((a.protocol_version IS DISTINCT FROM 2 AND (a.grant_status IS NULL OR a.grant_status<>3))
+                OR (a.protocol_version=2 AND EXISTS (
+                      SELECT 1 FROM dh_supply_grant_source s
+                      WHERE s.app_id=a.app_id AND s.api_id=a.api_id
+                        AND s.deleted=0 AND s.source_status<>'REVOKED')))
+            ORDER BY a.app_id LIMIT 101
+            """)
+    List<ReleaseImpact> selectReleaseImpacts(@Param("apiId") long apiId);
+
     /**
      * 查询应用 API 授权的授权控制。
      *

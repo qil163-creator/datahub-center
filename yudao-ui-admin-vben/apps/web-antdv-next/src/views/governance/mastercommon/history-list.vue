@@ -14,7 +14,6 @@ import {
   getMasterApprovalPage,
   getMasterChangeLogPage,
 } from '#/api/governance/mastermanage';
-import PageGuide from '#/components/page-guide/index.vue';
 
 import Detail from '../masterapproval/modules/detail.vue';
 import ChangeDetail from '../masterchangelog/modules/detail.vue';
@@ -230,21 +229,6 @@ onMounted(load);
   <div class="flex h-full min-h-0 flex-col">
     <DetailModal @success="load" />
     <ChangeDetailModal />
-    <PageGuide
-      :guide-id="
-        approval
-          ? 'governance.master-approval.workflow'
-          : 'governance.master-change-log.read-only'
-      "
-      class="mb-3"
-      type="info"
-      show-icon
-      :message="
-        approval
-          ? '当模型开启了审批功能后，数据的新增、编辑、删除操作将进入此审批队列。审批通过后数据才会正式生效，驳回则撤销本次变更。'
-          : '变更日志自动记录主数据的每一次变更（新增、编辑、删除），便于追溯数据的历史变化。此页面为只读，无需手动操作。'
-      "
-    />
     <Grid
       class="min-h-0 flex-1"
       :table-title="approval ? '主数据审批' : '变更日志'"

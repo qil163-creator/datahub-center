@@ -63,7 +63,7 @@ import StatusBadge from './modules/status-badge.vue';
 
 import './style.css';
 
-const props = defineProps<{ jobId?: string; kind: Api.Kind }>();
+const props = defineProps<{ jobId?: string; kind: Api.DisplayKind }>();
 const emit = defineEmits<{ clearJobFilter: [] }>();
 const labels = computed(() => kindLabels[props.kind]);
 const compactColumns = computed(() => props.kind === 'JOB');
@@ -578,7 +578,6 @@ watch([loading, detailLoading], ([listLoading, itemLoading]) => gridApi.setLoadi
             </form>
           </section>
           <section class="qo-table-panel">
-
             <Grid class="qo-native-grid" :table-title="`${labels.title}列表`" :table-data="displayedRows">
               <template #toolbar-tools>
                 <button v-if="kind === 'JOB' && jobId" type="button" class="ml-2" @click="emit('clearJobFilter')">

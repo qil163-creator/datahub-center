@@ -26,7 +26,7 @@ public final class OpsInstanceModels {
 
         @Schema(description = "实例页面类型：INTEGRATION 集成任务、DEVELOPMENT 数据开发、DATA_ACCESS 数据同步、FULL_SYNC 整库同步")
         @NotBlank
-        @Pattern(regexp = "INTEGRATION|DEVELOPMENT|DATA_ACCESS|FULL_SYNC|JOB")
+        @Pattern(regexp = "INTEGRATION|DEVELOPMENT|DATA_ACCESS|FULL_SYNC|JOB|ETL")
         private String kind;
     }
 
@@ -69,7 +69,7 @@ public final class OpsInstanceModels {
     public static class PageReq extends PageParam {
 
         @NotBlank
-        @Pattern(regexp = "INTEGRATION|DEVELOPMENT|DATA_ACCESS|FULL_SYNC|JOB")
+        @Pattern(regexp = "INTEGRATION|DEVELOPMENT|DATA_ACCESS|FULL_SYNC|JOB|ETL")
         private String kind;
 
         @Size(max = 200)
@@ -173,6 +173,9 @@ public final class OpsInstanceModels {
         private Long duration;
 
         private Integer runCount;
+
+        @Schema(description = "运行冻结版本；历史来源未提供时为空")
+        private Long versionId;
 
         private Long dsProjectCode;
         private Long dsDefinitionCode;

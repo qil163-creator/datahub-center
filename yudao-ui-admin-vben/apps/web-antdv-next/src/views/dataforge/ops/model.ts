@@ -36,7 +36,7 @@ export function isActiveOpsInstance(record?: Pick<Api.Instance, 'queueState' | '
   if (record.queueState) return !terminalQueueStates.has(record.queueState);
   return ['RUNNING', 'UNKNOWN', 'WAITING'].includes(record.status);
 }
-export const kindLabels: Record<Api.Kind, { category: string; instance: string; title: string }> = {
+export const kindLabels: Record<Api.DisplayKind, { category: string; instance: string; title: string }> = {
   INTEGRATION: { category: '数据集成', instance: '任务实例', title: '数据集成实例' },
   DEVELOPMENT: { category: '数据开发', instance: '任务实例', title: '数据开发实例' },
   FULL_SYNC: { category: '整库同步', instance: '任务实例', title: '整库同步实例' },
@@ -169,7 +169,7 @@ export interface CategoryNode {
 /** 按名称搜索时保留祖先路径，类目 ID 全程使用字符串。 */
 export function buildCategoryTree(
   categories: Api.Category[],
-  kind: Api.Kind,
+  kind: Api.DisplayKind,
   keyword = '',
 ): CategoryNode[] {
   const nodes = new Map<string, CategoryNode>(

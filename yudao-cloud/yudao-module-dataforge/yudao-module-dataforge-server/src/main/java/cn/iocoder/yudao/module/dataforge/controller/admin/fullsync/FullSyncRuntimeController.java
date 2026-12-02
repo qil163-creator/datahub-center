@@ -39,6 +39,14 @@ public class FullSyncRuntimeController {
         return success(instances.page(id, req));
     }
 
+    @GetMapping("/{instanceId}")
+    @Operation(summary = "读取归属于指定整库同步任务的真实实例")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:query')")
+    public CommonResult<Instance> get(@PathVariable("id") @Positive Long id,
+            @PathVariable("instanceId") @Positive Integer instanceId) {
+        return success(instances.get(id, instanceId));
+    }
+
     @GetMapping("/{instanceId}/log")
     @Operation(summary = "读取整库同步实例的有界脱敏节点日志")
     @ApiAccessLog(responseEnable = false)

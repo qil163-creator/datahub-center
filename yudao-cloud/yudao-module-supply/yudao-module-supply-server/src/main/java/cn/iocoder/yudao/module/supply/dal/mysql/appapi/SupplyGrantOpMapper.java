@@ -46,9 +46,9 @@ public interface SupplyGrantOpMapper extends BaseMapperX<SupplyGrantOpDO> {
     /** 回执只能插入，不得用当前聚合反向重构或覆盖旧回执。 */
     @org.apache.ibatis.annotations.Insert("""
             INSERT INTO dh_supply_grant_op
-              (source_system,operation_id,payload_hash,aggregate_key,target_status,result_status,
+              (id,source_system,operation_id,payload_hash,aggregate_key,target_status,result_status,
                grant_id,error_code,protocol_version,source_revision,aggregate_revision,command_type,response_json)
-            VALUES (#{sourceSystem},#{operationId},#{payloadHash},#{aggregateKey},#{targetStatus},
+            VALUES (nextval('dh_supply_grant_op_seq'),#{sourceSystem},#{operationId},#{payloadHash},#{aggregateKey},#{targetStatus},
               #{resultStatus},#{grantId},#{errorCode},2,#{sourceRevision},#{aggregateRevision},
               #{commandType},CAST(#{responseJson,jdbcType=VARCHAR} AS jsonb))
             """)

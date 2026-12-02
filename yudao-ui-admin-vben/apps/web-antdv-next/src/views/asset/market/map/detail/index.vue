@@ -491,6 +491,9 @@ onUnmounted(() => {
           <LineageTab
             v-if="visited.lineage"
             v-show="activeTab === 'lineage'"
+            :active="activeTab === 'lineage'"
+            :allowed="hasAccessByCodes(['governance:lineage:query'])"
+            :meta-table-id="asset.metaTableId"
             :snapshot="detail.importedSnapshot"
             @refresh="loadDetail"
           />

@@ -30,6 +30,18 @@ public class RunAlertProperties {
     /** 只扫描失败时间在最近多少小时内的运行，1～168；首次启用时更早的失败不会补发 */
     private int lookbackHours = 24;
 
+    /** 已超过计划时点但尚未受理的宽限分钟数。 */
+    private int missedGraceMinutes = 15;
+
+    /** 已有实例长时间停在明确排队状态的阈值分钟数。 */
+    private int queueGraceMinutes = 30;
+
+    /** 约定每个周期都应向目标写入新行的可视化 ETL 流水线编号。 */
+    private Set<Long> expectedOutputPipelineIds = Set.of();
+
+    /** 每轮最多读取的整库同步工作流数量。 */
+    private int fullSyncProbeLimit = 3;
+
     /** 每轮最多登记的失败运行数，1～1000 */
     private int scanLimit = 200;
 
@@ -50,6 +62,11 @@ public class RunAlertProperties {
      */
     void validate() {
         require(lookbackHours >= 1 && lookbackHours <= 168, "lookbackHours 须在 1～168 之间");
+        require(missedGraceMinutes >= 1 && missedGraceMinutes <= 1440, "missedGraceMinutes 须在 1～1440 之间");
+        require(queueGraceMinutes >= 1 && queueGraceMinutes <= 1440, "queueGraceMinutes 须在 1～1440 之间");
+        require(expectedOutputPipelineIds.size() <= 1000
+                && expectedOutputPipelineIds.stream().allMatch(id -> id != null && id > 0), "产出流水线编号无效");
+        require(fullSyncProbeLimit >= 1 && fullSyncProbeLimit <= 10, "fullSyncProbeLimit 须在 1～10 之间");
         require(scanLimit >= 1 && scanLimit <= 1000, "scanLimit 须在 1～1000 之间");
         require(dispatchLimit >= 1 && dispatchLimit <= 500, "dispatchLimit 须在 1～500 之间");
         require(maxReceivers >= 1 && maxReceivers <= 10, "maxReceivers 须在 1～10 之间");

@@ -108,6 +108,23 @@ class MarketQuerySnapshotPostgresTest extends SharingPostgresSupport {
     }
 
     @Test
+    void apiDocumentUsesOnlyTheRequestedApprovalWhenTheAssetHasDifferentActivePolicies() throws Exception {
+        var requested = mapper.selectById(7L);
+        mapper.insert(MarketResourceApplyDO.builder().id(8L).assetId(5L).applyUserId(9L)
+                .status(2).ifAuth(1).paused(0).revision(1).sourceRevision(2L)
+                .purpose("另一个授权用途").snapshot(requested.getSnapshot().replace("\"Id\"", "\"Note\"")).build());
+
+        assertThatThrownBy(() -> service.requireQuerySnapshot(9L, 7L)).isInstanceOf(ServiceException.class);
+        var authorization = service.requireApiDocumentSnapshot(9L, 7L);
+        assertThat(authorization.grants()).extracting(MarketQuerySnapshot.Grant::applyId).containsExactly(7L);
+        assertThat(authorization.fieldScope().getColumns()).containsExactly("Id");
+        service.assertApiDocumentSnapshotCurrent(authorization);
+
+        sql("UPDATE dh_market_resource_apply SET if_auth=0 WHERE id=7");
+        assertChanged(() -> service.assertApiDocumentSnapshotCurrent(authorization));
+    }
+
+    @Test
     void anotherConnectionCanRevokeWhileQueryRunsAndResultIsDiscarded() throws Exception {
         var queryStarted = new CountDownLatch(1);
         try (var worker = Executors.newSingleThreadExecutor()) {

@@ -21,6 +21,8 @@ public class DataApiReleaseRespVO {
 
     private String contractHash;
 
+    private String testEvidenceHash;
+
     private String publisher;
 
     private LocalDateTime publishTime;

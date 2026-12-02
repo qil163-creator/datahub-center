@@ -152,6 +152,41 @@ class SyncBatchObservationServiceTest {
         var result = service.observe(request);
         assertTrue(result.unscopedRunsPresent()); assertEquals(1, result.batches().size());
     }
+
+    @Test void confirmedCompleteRunForOtherTablesDoesNotObscureTargetRun() {
+        var other = run(2);
+        other.setSyncEvidence(otherTableEvidence("2026-09-25T10:00", true, false));
+        when(runs.selectSyncObservations("20", 21)).thenReturn(List.of(other, run(1)));
+
+        var result = service.observe(request);
+
+        assertFalse(result.unscopedRunsPresent());
+        assertEquals(List.of(1L), result.batches().stream().map(SyncBatchObservationDTO.Batch::runId).toList());
+    }
+
+    @Test void otherTableRunDoesNotProveItsScopeWithCustomScriptsOrIncompleteEvidence() {
+        var other = run(2);
+        when(runs.selectSyncObservations("20", 21)).thenReturn(List.of(other, run(1)));
+        other.setSyncEvidence(otherTableEvidence("2026-09-25T10:00", true, true));
+        assertTrue(service.observe(request).unscopedRunsPresent());
+        other.setSyncEvidence(otherTableEvidence("2026-09-25T10:00", false, false));
+        assertTrue(service.observe(request).unscopedRunsPresent());
+        other.setSyncEvidence(otherTableEvidence("old-connection-revision", true, false));
+        assertTrue(service.observe(request).unscopedRunsPresent());
+        other.setSyncEvidence(otherTableEvidence("2026-09-25T10:00", true, false));
+        other.setOccupiesSlot(true);
+        assertTrue(service.observe(request).unscopedRunsPresent());
+    }
+
+    private static String otherTableEvidence(String targetRevision, boolean complete, boolean customScripts) {
+        var transfer = new SyncTableTransferDTO(1, "FULL_SCAN_TABLE", 2L, 2L, 2, 2, 0L, false, false, customScripts);
+        var table = new SyncBatchEvidenceDTO.Table("public", "from_other_table", "public", "other_table",
+                2L, true, transfer);
+        return JsonUtils.toJsonString(new SyncBatchEvidenceDTO(1, 2L, 1, 10L, 20L, "source-revision", targetRevision,
+                "POSTGRESQL", "POSTGRESQL", "public", "public", "plan", "TABLE_COPY", "CONFIRMED",
+                complete, 1L, 1L, 0L, List.of(table)));
+    }
+
     @Test void malformedAndStaleAttemptsAreUnproven() {
         var malformed = run(2); malformed.setSyncEvidence("{");
         var stale = run(1); stale.setAttemptCount(2);

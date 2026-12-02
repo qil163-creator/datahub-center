@@ -4,23 +4,26 @@ import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { runAccess } from '#/api/dataforge/access';
+import { getAccess, runAccess } from '#/api/dataforge/access';
 
 import ApiAccess from '../apiaccess/index.vue';
 import Access from './index.vue';
 
 const harness = vi.hoisted(() => ({
   access: {} as any, actions: [] as any[], gridOptions: {} as any,
+  route: { path: '/develop/integrate/access', query: {} as Record<string, string> },
   toolbarActions: [] as any[],
   row: { id: '9007199254740993', taskName: 'Example', runStatus: 3, engineType: 1 },
   open: vi.fn(), setData: vi.fn(), query: vi.fn(), success: vi.fn(),
 }));
+vi.mock('vue-router', () => ({ useRoute: () => harness.route }));
+vi.mock('@vben/access', () => ({ useAccess: () => ({ hasAccessByCodes: () => true }) }));
 vi.mock('@vben/stores', () => ({ useAccessStore: () => harness.access, useUserStore: () => ({ userInfo: { userId: 1 } }) }));
 vi.mock('@vben/common-ui', () => ({
   Page: (_: unknown, { slots }: SetupContext) => h('main', slots.default?.()),
   useVbenDrawer: () => [() => null, { setData: (data: unknown) => { harness.setData(data); return { open: harness.open }; }, close: vi.fn() }],
 }));
-vi.mock('antdv-next', () => ({ message: { success: harness.success, loading: () => vi.fn(), warning: vi.fn() }, Tag: () => null }));
+vi.mock('antdv-next', () => ({ message: { error: vi.fn(), success: harness.success, loading: () => vi.fn(), warning: vi.fn() }, Tag: () => null }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 vi.mock('./modules/form.vue', () => ({ default: defineComponent({
   props: { embedded: Boolean, initialData: { type: Object, default: undefined } },
@@ -44,7 +47,7 @@ vi.mock('#/adapter/vxe-table', () => ({
   },
 }));
 vi.mock('#/api/dataforge/access', () => ({
-  cancelAccess: vi.fn(), deleteAccess: vi.fn(), getAccessPage: vi.fn(), releaseAccess: vi.fn(),
+  cancelAccess: vi.fn(), deleteAccess: vi.fn(), getAccess: vi.fn(), getAccessPage: vi.fn(), releaseAccess: vi.fn(),
   runAccess: vi.fn(), stopAccess: vi.fn(),
 }));
 
@@ -54,7 +57,7 @@ const action = (label: string) => harness.actions.find((item) => item.label === 
 async function mountPage(component: Component) {
   host = document.createElement('div'); app = createApp(component); app.mount(host); await nextTick();
 }
-beforeEach(() => { vi.resetAllMocks(); harness.actions = []; harness.toolbarActions = []; harness.access = reactive({ accessToken: '1', refreshToken: undefined }); harness.row.runStatus = 3; harness.row.engineType = 1; });
+beforeEach(() => { vi.resetAllMocks(); harness.actions = []; harness.toolbarActions = []; harness.access = reactive({ accessToken: '1', refreshToken: undefined }); harness.route.query = {}; harness.row.runStatus = 3; harness.row.engineType = 1; });
 afterEach(() => { app?.unmount(); });
 
 describe.each([['data access', Access, '执行'], ['API access', ApiAccess, '执行一次']] as const)('%s entry', (_, component, runLabel) => {
@@ -89,6 +92,18 @@ describe.each([['data access', Access, '执行'], ['API access', ApiAccess, '执
 });
 
 describe('data sync execution', () => {
+  it('opens execution records when an alert selects an exact task without losing the ID', async () => {
+    const linked = { ...harness.row, id: '9007199254740995' };
+    harness.route.query = { taskId: linked.id };
+    vi.mocked(getAccess).mockResolvedValue(linked);
+
+    await mountPage(Access);
+
+    expect(getAccess).toHaveBeenCalledWith(linked.id);
+    expect(harness.setData).toHaveBeenCalledWith(linked);
+    expect(harness.open).toHaveBeenCalledOnce();
+  });
+
   it('实时任务可提交执行，并使用现有幂等命令接口', async () => {
     harness.row.engineType = 2;
     await mountPage(Access);

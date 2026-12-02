@@ -13,7 +13,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Objects;
@@ -59,14 +61,25 @@ public class FullSyncInstanceService {
                 JSONObject row = rows.getJSONObject(index);
                 Integer instanceId = row.getInt("id");
                 verifyWorkflow(wizard, row, instanceId);
-                String state = row.getStr("state");
-                instances.add(new Instance(instanceId, row.getStr("name"), status(state),
-                        time(row.get("startTime")), time(row.get("endTime")), canStop(state)));
+                instances.add(toInstance(row));
             }
             return new PageResult<>(instances, total);
         } catch (DolphinSchedulerException failure) {
             throw exception(FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED);
         }
+    }
+
+    /** 读取已核对工作流归属的单次运行及其真实版本。 */
+    public Instance get(Long id, Integer instanceId) {
+        return toInstance(requireOwnedInstance(requireWizard(id), instanceId));
+    }
+
+    private static Instance toInstance(JSONObject row) {
+        String state = row.getStr("state");
+        Integer version = row.getInt("workflowDefinitionVersion");
+        return new Instance(row.getInt("id"), row.getStr("name"), status(state),
+                time(row.get("startTime")), time(row.get("endTime")), canStop(state),
+                version != null && version > 0 ? version : null, time(row.get("commandStartTime")));
     }
 
     public Log log(Long id, Integer instanceId) {
@@ -210,7 +223,12 @@ public class FullSyncInstanceService {
         }
         if (value instanceof String text) {
             try {
-                return LocalDateTime.parse(text.replace(' ', 'T')).atZone(SCHEDULE_ZONE).toOffsetDateTime().toString();
+                var parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(
+                        text.replace(' ', 'T'), OffsetDateTime::from, LocalDateTime::from);
+                if (parsed instanceof OffsetDateTime offsetTime) {
+                    return offsetTime.toString();
+                }
+                return LocalDateTime.from(parsed).atZone(SCHEDULE_ZONE).toOffsetDateTime().toString();
             } catch (DateTimeParseException ignored) {
                 return null;
             }
@@ -218,7 +236,8 @@ public class FullSyncInstanceService {
         return null;
     }
 
-    public record Instance(Integer id, String name, String status, String startTime, String endTime, boolean canStop) {
+    public record Instance(Integer id, String name, String status, String startTime, String endTime, boolean canStop,
+                           Integer workflowVersion, String queuedTime) {
     }
 
     public record Log(String message, boolean available) {

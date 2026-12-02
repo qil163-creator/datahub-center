@@ -348,6 +348,15 @@ public class MarketAccessServiceImpl implements MarketAccessService {
      */
     @Override
     public MarketQuerySnapshot requireQuerySnapshot(Long userId, Long applyId) {
+        return requireQuerySnapshot(userId, applyId, true);
+    }
+
+    @Override
+    public MarketQuerySnapshot requireApiDocumentSnapshot(Long userId, Long applyId) {
+        return requireQuerySnapshot(userId, applyId, false);
+    }
+
+    private MarketQuerySnapshot requireQuerySnapshot(Long userId, Long applyId, boolean mergeSources) {
         requireQueryContext(userId);
         if (applyId == null || applyId <= 0) {
             throw exception(MARKET_APPLY_NOT_AUTHORIZED);
@@ -374,8 +383,9 @@ public class MarketAccessServiceImpl implements MarketAccessService {
             if (!isEffectiveAt(apply, now)) {
                 throw exception(MARKET_APPLY_NOT_AUTHORIZED);
             }
-            List<MarketResourceApplyDO> sources = applyMapper.selectQuerySources(asset.getId(),
-                    userId, now, MAX_QUERY_SOURCES + 1);
+            List<MarketResourceApplyDO> sources = mergeSources
+                    ? applyMapper.selectQuerySources(asset.getId(), userId, now, MAX_QUERY_SOURCES + 1)
+                    : List.of(apply);
             if (sources.size() > MAX_QUERY_SOURCES) {
                 throw exception(MARKET_APPLY_SCOPE_UNCONFIRMED);
             }
@@ -471,13 +481,22 @@ public class MarketAccessServiceImpl implements MarketAccessService {
      */
     @Override
     public void assertStillCurrent(MarketQuerySnapshot snapshot) {
+        assertStillCurrent(snapshot, true);
+    }
+
+    @Override
+    public void assertApiDocumentSnapshotCurrent(MarketQuerySnapshot snapshot) {
+        assertStillCurrent(snapshot, false);
+    }
+
+    private void assertStillCurrent(MarketQuerySnapshot snapshot, boolean mergeSources) {
         if (snapshot == null) {
             throw exception(MARKET_QUERY_AUTHORIZATION_CHANGED);
         }
         requireQueryContext(snapshot.userId());
         MarketQuerySnapshot current;
         try {
-            current = requireQuerySnapshot(snapshot.userId(), snapshot.applyId());
+            current = requireQuerySnapshot(snapshot.userId(), snapshot.applyId(), mergeSources);
         } catch (cn.iocoder.yudao.framework.common.exception.ServiceException invalid) {
             throw exception(MARKET_QUERY_AUTHORIZATION_CHANGED);
         }

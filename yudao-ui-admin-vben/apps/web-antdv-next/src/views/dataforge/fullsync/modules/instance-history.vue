@@ -8,6 +8,7 @@ import { useAccess } from '@vben/access';
 import { Alert, Button, message, Modal, Spin, Table } from 'antdv-next';
 
 import {
+  getWizardInstance,
   getWizardInstanceLog,
   getWizardInstances,
   stopWizardInstance,
@@ -18,12 +19,14 @@ import { useObjectRequest } from '#/hooks/use-object-request';
 import StatusBadge from '../../ops/modules/status-badge.vue';
 import { useFullSyncScope } from '../use-scope';
 
-const props = defineProps<{ taskId: Id }>();
+const props = defineProps<{ linkedInstanceId?: Id; taskId: Id }>();
 const { active, scope } = useFullSyncScope(() => props.taskId);
 const { hasAccessByCodes } = useAccess();
 const canRun = computed(() => hasAccessByCodes(['dataforge:full-sync:run']));
 const request = useObjectRequest(() => scope.value);
 const stopRequest = useObjectRequest(() => scope.value);
+const linkedRequest = useObjectRequest(() => [scope.value, props.linkedInstanceId]);
+const linkedFailed = ref(false);
 const rows = ref<FullSyncInstance[]>([]);
 const total = ref(0);
 const pageNo = ref(1);
@@ -43,6 +46,7 @@ const instancesActive = computed(() => rows.value.some((row) =>
 const columns = [
   { dataIndex: 'name', title: '实例名称', width: 290 },
   { key: 'status', title: '运行状态', width: 120 },
+  { dataIndex: 'workflowVersion', title: '调度版本', width: 100 },
   { dataIndex: 'startTime', title: '开始时间', width: 190 },
   { dataIndex: 'endTime', title: '结束时间', width: 190 },
   { key: 'actions', title: '操作', width: 170, fixed: 'right' as const },
@@ -85,7 +89,8 @@ async function loadLog() {
 
 function stop(instanceId: Id) {
   const canStop = () => active.value && canRun.value && stopping.value == null &&
-    rows.value.some((row) => String(row.id) === String(instanceId) && row.canStop === true);
+    [...rows.value, selected.value].some((row) =>
+      row && String(row.id) === String(instanceId) && row.canStop === true);
   if (!canStop()) return;
   const current = stopRequest.begin();
   Modal.confirm({
@@ -102,6 +107,15 @@ function stop(instanceId: Id) {
       } finally {
         if (current()) {
           await load();
+          if (current() && String(selected.value?.id) === String(instanceId)) {
+            try {
+              const latest = rows.value.find((row) => String(row.id) === String(instanceId))
+                ?? await getWizardInstance(props.taskId, instanceId);
+              if (current() && String(selected.value?.id) === String(instanceId)) selected.value = latest;
+            } catch {
+              if (current()) linkedFailed.value = true;
+            }
+          }
           if (current()) stopping.value = undefined;
         }
       }
@@ -115,6 +129,24 @@ watch(selected, () => {
   logFailed.value = false;
   if (selected.value) void loadLog();
 });
+
+async function openLinkedInstance() {
+  const instanceId = props.linkedInstanceId;
+  if (!active.value || !instanceId) return;
+  const current = linkedRequest.begin();
+  linkedFailed.value = false;
+  try {
+    const instance = await getWizardInstance(props.taskId, instanceId);
+    if (current()) selected.value = instance;
+  } catch {
+    if (current()) linkedFailed.value = true;
+  }
+}
+
+watch([scope, () => props.linkedInstanceId], () => {
+  linkedFailed.value = false;
+  if (props.linkedInstanceId) void openLinkedInstance();
+}, { immediate: true });
 
 watch([active, instancesActive, failed], ([enabled, running, queryFailed], _, onCleanup) => {
   if (!enabled || !running || queryFailed) return;
@@ -141,6 +173,9 @@ watch(scope, () => {
     <div class="mb-3 flex justify-end">
       <Button :loading="loading" @click="load()">刷新实例</Button>
     </div>
+    <Alert v-if="linkedFailed" class="mb-3" title="无法定位告警对应的调度实例" type="error" show-icon>
+      <template #action><Button size="small" @click="openLinkedInstance">重试</Button></template>
+    </Alert>
     <Alert v-if="failed" class="mb-3" title="同步实例读取失败，请重试" type="error" show-icon />
     <Table
       :columns="columns"
@@ -189,8 +224,25 @@ watch(scope, () => {
     :footer="null"
     @cancel="selected = undefined"
   >
-    <div class="mb-2 flex justify-end">
-      <Button :loading="logLoading" @click="loadLog">刷新日志</Button>
+    <div v-if="selected" class="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-3">
+        <span>实例 #{{ selected.id }}</span>
+        <span v-if="selected.status === 'STOP_REQUESTED'">停止中</span>
+        <StatusBadge v-else :status="selected.status" />
+        <span>调度版本 {{ selected.workflowVersion ?? '未提供' }}</span>
+      </div>
+      <div class="flex gap-2">
+        <Button :loading="logLoading" @click="loadLog">刷新日志</Button>
+        <Button
+          v-if="canRun && selected.canStop"
+          danger
+          :loading="String(stopping) === String(selected.id)"
+          :disabled="stopping != null"
+          @click="stop(selected.id)"
+        >
+          停止实例
+        </Button>
+      </div>
     </div>
     <Alert v-if="logFailed" title="执行日志读取失败，请重试" type="error" show-icon />
     <Spin v-else :spinning="logLoading">

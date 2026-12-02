@@ -200,7 +200,8 @@ public class DataApiExecutor {
         DataApiExecuteMode executeMode = mode == null ? DataApiExecuteMode.ADMIN_EXECUTE : mode;
         String testRunNo = executeMode == DataApiExecuteMode.DRAFT_READONLY_PREVIEW
                 ? IdUtil.getSnowflakeNextIdStr() : null;
-        String configHash = configHash(api);
+        String configHash = executeMode == DataApiExecuteMode.DRAFT_READONLY_PREVIEW
+                ? DataApiContract.configHash(api) : configHash(api);
         long start = System.currentTimeMillis();
         String rejectStage = "EXECUTE";
         cn.iocoder.yudao.module.supply.api.app.dto.SupplyQuotaDTO.Receipt quotaReceipt = null;

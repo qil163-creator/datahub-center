@@ -2,6 +2,7 @@
 import type { SupplyApiTestApi } from '#/api/supply/apitest';
 
 import { computed, ref } from 'vue';
+import { RouterLink } from 'vue-router';
 
 import { IconifyIcon } from '@vben/icons';
 
@@ -85,6 +86,18 @@ async function copyBody() {
         <span>{{ response.durationMs }} ms</span><span>{{ response.bodyBytes }} B</span><span class="response-panel__url" :title="response.url">{{
           response.url
         }}</span>
+      </div>
+      <div v-if="registeredApi && response.traceId" class="mb-2 flex flex-wrap gap-3 text-xs">
+        <span>追踪编号 <code>{{ response.traceId }}</code></span>
+        <span v-if="response.releaseId != null">实际发布快照 #{{ response.releaseId }}</span>
+        <span v-else>尚未取得网关发布记录</span>
+        <RouterLink
+          v-if="response.callLogId != null"
+          :to="`/supply/api-log/detail/${response.callLogId}`"
+          class="text-primary"
+        >
+          查看本次网关日志
+        </RouterLink>
       </div>
       <Alert
         v-if="businessResult && businessResult.code !== 0"

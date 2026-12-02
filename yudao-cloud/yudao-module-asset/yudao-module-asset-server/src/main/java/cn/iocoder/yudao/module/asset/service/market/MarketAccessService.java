@@ -55,6 +55,12 @@ public interface MarketAccessService {
     /** 以有效申请定位资产，合并同一主体、资产、兼容批准条件的所有有效来源并保留逐来源凭证。 */
     MarketQuerySnapshot requireQuerySnapshot(Long userId, Long applyId);
 
+    /** 使用本人指定的单条有效审批，保留文档对应应用、发布版本和批准列。 */
+    MarketQuerySnapshot requireApiDocumentSnapshot(Long userId, Long applyId);
+
+    /** 远程取回文档后，再核验同一条审批及资产绑定。 */
+    void assertApiDocumentSnapshotCurrent(MarketQuerySnapshot snapshot);
+
     /**
      * 校验市场访问的仍然当前，不满足约束时拒绝当前操作。
      */

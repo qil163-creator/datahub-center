@@ -1,19 +1,74 @@
 <script setup lang="ts">
 import type { ImportedAssetApi } from '#/api/asset/dataasset/imported';
+import type { GovernanceLineageApi } from '#/api/governance/lineage';
 
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
 import { useResizeObserver } from '@vueuse/core';
-import { Button, Empty, Tooltip } from 'antdv-next';
+import { Button, Empty, Spin, Tooltip } from 'antdv-next';
 
-import { lineageGraph } from './lineage-data';
+import { getLineageGraph, resolveLineageNode } from '#/api/governance/lineage';
+import { parseResourceId } from '#/utils/resource-id';
+
+import { lineageGraph, liveLineageData } from './lineage-data';
 
 defineOptions({ name: 'AssetMapLineageTab' });
-const props = defineProps<{ snapshot?: ImportedAssetApi.Snapshot }>();
+const props = defineProps<{
+  active?: boolean;
+  allowed?: boolean;
+  metaTableId?: GovernanceLineageApi.Id;
+  snapshot?: ImportedAssetApi.Snapshot;
+}>();
 const emit = defineEmits<{ refresh: [] }>();
-const graph = computed(() => lineageGraph(props.snapshot?.lineage));
+const live = shallowRef<GovernanceLineageApi.Graph>();
+const status = ref<'error' | 'idle' | 'loading' | 'ready'>('idle');
+const refreshCount = ref(0);
+const metaId = computed(() => parseResourceId(props.metaTableId));
+const hasLiveGraph = computed(() => !!live.value?.edges.length);
+const graph = computed(() =>
+  lineageGraph(hasLiveGraph.value && live.value ? liveLineageData(live.value) : props.snapshot?.lineage),
+);
+const emptyDescription = computed(() => {
+  if (metaId.value && !props.allowed) return '当前账号缺少治理血缘查看权限';
+  if (status.value === 'error') return '实时血缘读取失败';
+  return '暂无血缘数据';
+});
+const snapshotLabel = computed(() => {
+  if (graph.value.global) return '来源平台血缘参考（全局导入快照）';
+  return status.value === 'error' ? '实时血缘读取失败，上次导入快照' : '来源平台导入快照';
+});
+
+function refreshLineage() {
+  refreshCount.value++;
+  if (!metaId.value || !props.allowed) emit('refresh');
+}
+
+watch(
+  [() => props.active, () => props.allowed, metaId, refreshCount],
+  async ([active, allowed, id], _previous, onCleanup) => {
+    live.value = undefined;
+    status.value = 'idle';
+    if (!active || !allowed || !id) return;
+    const request = new AbortController();
+    onCleanup(() => request.abort());
+    status.value = 'loading';
+    try {
+      const node = await resolveLineageNode(id, request.signal);
+      if (request.signal.aborted) return;
+      const result = node
+        ? await getLineageGraph({ depth: 2, direction: 'BOTH', nodeId: node.id }, request.signal)
+        : undefined;
+      if (request.signal.aborted) return;
+      live.value = result;
+      status.value = 'ready';
+    } catch {
+      if (!request.signal.aborted) status.value = 'error';
+    }
+  },
+  { immediate: true },
+);
 const documentIcon = '/assets/qdata-market/icon-document.png';
 const zoom = ref(1);
 const canvas = ref<HTMLElement>();
@@ -88,11 +143,14 @@ watch(
 
 <template>
   <div class="lineage-tab">
+    <Spin v-if="status === 'loading'" class="lineage-tab__empty" />
     <Empty
-      v-if="!graph.nodes.length"
+      v-else-if="!graph.nodes.length"
       class="lineage-tab__empty"
-      description="暂无血缘数据"
-    />
+      :description="emptyDescription"
+    >
+      <Button v-if="status === 'error'" @click="refreshLineage">重试</Button>
+    </Empty>
     <template v-else>
       <div class="lineage-tab__toolbar">
         <Tooltip title="缩小">
@@ -116,11 +174,11 @@ watch(
           </Button>
         </Tooltip>
         <Tooltip title="刷新">
-          <Button aria-label="刷新" @click="emit('refresh')">
+          <Button aria-label="刷新" @click="refreshLineage">
             <IconifyIcon icon="lucide:refresh-cw" />
           </Button>
         </Tooltip>
-        <span class="lineage-tab__scope">{{ graph.global ? '来源平台血缘参考（全局初始图）' : '资产血缘'
+        <span class="lineage-tab__scope">{{ hasLiveGraph ? '治理实时血缘' : snapshotLabel
           }}<template v-if="graph.hasMore"> · 当前为部分节点</template></span>
       </div>
       <div ref="canvas" class="lineage-tab__canvas">

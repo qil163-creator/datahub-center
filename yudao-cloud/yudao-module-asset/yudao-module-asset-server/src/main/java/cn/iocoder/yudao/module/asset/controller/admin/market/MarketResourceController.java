@@ -9,11 +9,13 @@ import cn.iocoder.yudao.module.asset.controller.admin.dataasset.vo.DataAssetPage
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketEndpointBindReqVO;
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketEndpointRespVO;
 import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketResourceRespVO;
+import cn.iocoder.yudao.module.asset.controller.admin.market.vo.MarketApiDocumentImpactRespVO;
 import cn.iocoder.yudao.module.asset.service.market.MarketResourceService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -88,6 +90,13 @@ public class MarketResourceController {
     @PreAuthorize("@ss.hasPermission('asset:market:query')")
     public CommonResult<List<MarketEndpointRespVO>> listEndpoints(@RequestParam("assetId") Long assetId) {
         return success(marketResourceService.listEndpoints(assetId));
+    }
+
+    @GetMapping("/api-document-impacts")
+    @Operation(summary = "查询 API 绑定的已发布资产文档")
+    @PreAuthorize("@ss.hasPermission('asset:market:query') && @ss.hasPermission('supply:data-api:publish')")
+    public CommonResult<MarketApiDocumentImpactRespVO> listApiDocumentImpacts(@RequestParam("apiId") @Positive Long apiId) {
+        return success(marketResourceService.listApiDocumentImpacts(apiId));
     }
 
 }

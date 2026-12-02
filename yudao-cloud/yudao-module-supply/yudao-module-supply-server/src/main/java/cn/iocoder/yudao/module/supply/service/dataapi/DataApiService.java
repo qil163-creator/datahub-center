@@ -93,6 +93,8 @@ public interface DataApiService {
      */
     DataApiExecuteRespVO testDataApi(DataApiTestReqVO testReqVO, String callerIp);
 
+    DataApiPublishPreviewRespVO previewDataApiPublish(DataApiPublishReqVO reqVO);
+
     /**
      * 在线签名。v1 保持旧协议；v2 使用 HMAC-SM3。
      */

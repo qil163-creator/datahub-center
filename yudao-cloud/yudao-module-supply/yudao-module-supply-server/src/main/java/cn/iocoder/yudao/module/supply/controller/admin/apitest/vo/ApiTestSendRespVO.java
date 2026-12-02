@@ -11,6 +11,12 @@ import java.util.List;
 @Data
 public class ApiTestSendRespVO {
 
+    private Long releaseId;
+
+    private String traceId;
+
+    private Long callLogId;
+
     private Integer statusCode;
 
     private String statusText;

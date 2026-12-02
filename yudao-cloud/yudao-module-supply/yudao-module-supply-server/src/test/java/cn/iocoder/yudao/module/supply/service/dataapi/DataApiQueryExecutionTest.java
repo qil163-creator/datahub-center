@@ -37,7 +37,11 @@ class DataApiQueryExecutionTest {
         var service = draftService(runtime);
         var request = templateRequest("SELECT id FROM public.example "
                 + "<where><if test=\"name != null\">AND name=#{name}</if></where>");
-        assertEquals(List.of(Map.of("id", 7)), service.testDataApi(request, "127.0.0.1").getRows());
+        var result = service.testDataApi(request, "127.0.0.1");
+        assertEquals(List.of(Map.of("id", 7)), result.getRows());
+        DataApiDO testedApi = ReflectionTestUtils.invokeMethod(service, "convertToDO", request.getApi());
+        assertEquals(DataApiContract.configHash(testedApi), result.getConfigHash());
+        assertNotNull(result.getTestRunNo());
         verify(metadata).pageDataBySql(eq("jdbc:test"), eq("test"), eq(""),
                 argThat(sql -> sql.contains("WHERE name=?") && !sql.contains("<if") && !sql.contains("#{")),
                 eq(List.of("测站' OR 1=1 --")), eq(1), eq(10), isNull(), eq(30));

@@ -270,6 +270,41 @@ public final class SchemaChanges {
                 }
             }
         }
+        String databaseId = dorisVisibleDatabaseId(connection, schema, timeout);
+        if (databaseId == null) {
+            // 空库尚无用户可见表。保留管理员使用原生库编号进行首次建表的路径。
+            databaseId = dorisAdministrativeDatabaseId(connection, schema, timeout);
+        }
+        if (databaseId == null || !databaseId.matches("[1-9][0-9]{0,18}")) {
+            throw new SQLException("Doris database identity is unavailable");
+        }
+        return new DorisScope(cluster, databaseId, actor, version);
+    }
+
+    private static String dorisVisibleDatabaseId(Connection connection, String schema, int timeout) throws SQLException {
+        // 数据库编号来自权限可见的原生目录，筛选使用精确大小写并拒绝存在多个对象编号的结果。
+        try (var statement = connection.prepareStatement("""
+                SELECT DISTINCT DATABASE_ID FROM internal.information_schema.metadata_name_ids
+                 WHERE CATALOG_ID=0 AND CATALOG_NAME='internal' AND STRCMP(DATABASE_NAME,?)=0
+                 LIMIT 2
+                """)) {
+            statement.setQueryTimeout(timeout);
+            statement.setString(1, schema);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    return null;
+                }
+                String id = rows.getString(1);
+                if (id == null || rows.next()) {
+                    throw new SQLException("Doris visible database identity is ambiguous");
+                }
+                return id;
+            }
+        }
+    }
+
+    private static String dorisAdministrativeDatabaseId(Connection connection, String schema, int timeout)
+            throws SQLException {
         String databaseId = null;
         try (var statement = connection.createStatement()) {
             statement.setQueryTimeout(timeout);
@@ -289,10 +324,7 @@ public final class SchemaChanges {
                 }
             }
         }
-        if (databaseId == null || !databaseId.matches("[1-9][0-9]{0,18}")) {
-            throw new SQLException("Doris database identity is unavailable");
-        }
-        return new DorisScope(cluster, databaseId, actor, version);
+        return databaseId;
     }
 
     private static boolean dorisExists(Connection connection, String schema, String table, int timeout) throws SQLException {

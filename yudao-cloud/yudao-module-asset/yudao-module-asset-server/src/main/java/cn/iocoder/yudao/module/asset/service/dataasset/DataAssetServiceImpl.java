@@ -29,6 +29,7 @@ import cn.iocoder.yudao.module.asset.service.monitor.AssetMonitorService;
 import cn.iocoder.yudao.module.asset.service.quality.AssetQualityTaskService;
 import cn.iocoder.yudao.module.asset.service.market.MarketAccessService;
 import cn.iocoder.yudao.module.asset.service.security.AssetAccessGuard;
+import cn.iocoder.yudao.module.asset.api.metadata.AssetMetadataReferenceApi.Reference;
 import cn.iocoder.yudao.module.asset.service.term.AssetTermService;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseConnectionRespDTO;
@@ -136,6 +137,16 @@ public class DataAssetServiceImpl implements DataAssetService {
 
     @Resource
     private AssetImportSnapshotService importSnapshots;
+
+    @Override
+    public List<Reference> getMetadataTableReferences(List<Long> metaTableIds) {
+        var authorization = mapReadAuthorization();
+        boolean unrestricted = authorization.isSuperAdmin() || authorization.isOperator();
+        return assetMapper.selectMetadataReferences(metaTableIds, unrestricted ? null : authorization.getUserId(),
+                        authorization.getDeptId()).stream()
+                .map(asset -> new Reference(asset.getId(), asset.getMetaTableId(), asset.getAssetName()))
+                .toList();
+    }
 
     /**
      * 获得数据资产分页。

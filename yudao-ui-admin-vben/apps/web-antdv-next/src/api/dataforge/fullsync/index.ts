@@ -138,6 +138,7 @@ export interface FullSyncInstance {
   name: string;
   status: 'FAILURE' | 'RUNNING' | 'STOP_REQUESTED' | 'STOPPED' | 'SUCCESS' | 'UNKNOWN' | 'WAITING';
   canStop?: boolean;
+  workflowVersion?: number;
   startTime?: null | string;
   endTime?: null | string;
 }
@@ -287,6 +288,11 @@ export function getWizardInstances(id: Id, pageNo: number, pageSize: number) {
   return requestClient.get<PageResult<FullSyncInstance>>(
     `${base}/${encodeURIComponent(String(id))}/instances`,
     { params: { pageNo, pageSize } },
+  );
+}
+export function getWizardInstance(id: Id, instanceId: Id) {
+  return requestClient.get<FullSyncInstance>(
+    `${base}/${encodeURIComponent(String(id))}/instances/${encodeURIComponent(String(instanceId))}`,
   );
 }
 export function getWizardInstanceLog(id: Id, instanceId: Id) {

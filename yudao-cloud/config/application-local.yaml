@@ -3,3 +3,4 @@ spring:
     import:
       - "optional:file:///Users/lizhiqi/Documents/Workspace/DevSpace/datahub_projects/project-git/yudao-cloud/deploy/dolphinscheduler-local/runtime/dev-native/application-dolphinscheduler-private.yaml"
       - "optional:file:./deploy/dolphinscheduler-local/runtime/dbswitch-live/dataforge.properties"
+      - "optional:file:./deploy/dolphinscheduler-local/runtime/dev-native/workflow-local.properties"

@@ -6,6 +6,7 @@ spring:
       - optional:file:${user.home}/.local/share/datahub/sensitive-policy-tls/asset-sensitive-policy.properties
       - optional:file:${user.home}/.local/share/datahub/asset-term-tls/asset.properties
       - optional:file:${user.home}/.local/share/datahub/asset-file-delivery-tls/asset-delivery.properties
+      - optional:file:./deploy/xxl-job-local/runtime/workflow-local/asset.properties
   cloud:
     nacos:
       server-addr: 152.136.224.218:8848 # Nacos 服务器地址

@@ -29,12 +29,14 @@ export namespace SupplyApiTestApi {
     apis: Api[];
   }
   export interface Detail extends Api {
+    activeReleaseId?: number | string;
     requestParams: SupplyDataApiApi.ParamItem[];
     publicUrl: string;
   }
   export interface SendRequest {
     mode: 'EXTERNAL' | 'REGISTERED';
     apiId?: number | string;
+    expectedReleaseId?: number | string;
     url?: string;
     method: string;
     query: Pair[];
@@ -44,6 +46,9 @@ export namespace SupplyApiTestApi {
     followRedirects: boolean;
   }
   export interface Response {
+    callLogId?: number | string;
+    releaseId?: number | string;
+    traceId?: string;
     statusCode: number;
     statusText: string;
     headers: Pair[];

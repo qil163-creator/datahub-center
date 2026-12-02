@@ -23,9 +23,10 @@ import NodeConfigModal from './node-config-modal.vue';
 import ReferenceIcon from './reference-icon.vue';
 import StatusBadge from './status-badge.vue';
 
-const props = defineProps<{ record: Api.Instance }>();
+const props = defineProps<{ record: Api.Instance; openLogs?: boolean }>();
 const emit = defineEmits<{ back: []; refresh: [] }>();
-const tab = ref(props.record.kind === 'FULL_SYNC' ? 'log' : 'flow');
+const initialTab = () => props.openLogs || ['DATA_ACCESS', 'FULL_SYNC'].includes(props.record.kind) ? 'log' : 'flow';
+const tab = ref(initialTab());
 const zoom = ref(1);
 const keyword = ref('');
 const message = ref('');
@@ -49,7 +50,7 @@ const request = useObjectRequest(
 watch(
   () => rowIdentity(props.record),
   () => {
-    tab.value = props.record.kind === 'FULL_SYNC' ? 'log' : 'flow';
+    tab.value = initialTab();
     zoom.value = 1;
     keyword.value = '';
     message.value = '';
@@ -133,10 +134,10 @@ const date = displayDate;
             <td colspan="5">{{ record.description || '-' }}</td>
           </tr>
           <tr>
-            <th>创建人</th>
-            <td>{{ record.creatorName || '-' }}</td>
-            <th>创建时间</th>
-            <td>{{ date(record.createTime) }}</td>
+            <th>运行版本</th>
+            <td>{{ record.versionId ?? '未记录' }}</td>
+            <th>调度实例</th>
+            <td>{{ record.dsInstanceId ?? '-' }}</td>
             <th>更新时间</th>
             <td>{{ date(record.updateTime) }}</td>
           </tr>
@@ -146,7 +147,7 @@ const date = displayDate;
     <section class="qo-detail-body">
       <nav class="qo-tabs" aria-label="任务实例详情">
         <button
-          v-if="record.kind !== 'FULL_SYNC'"
+          v-if="!['DATA_ACCESS', 'FULL_SYNC'].includes(record.kind)"
           type="button"
           :class="{ active: tab === 'flow' }"
           @click="tab = 'flow'"

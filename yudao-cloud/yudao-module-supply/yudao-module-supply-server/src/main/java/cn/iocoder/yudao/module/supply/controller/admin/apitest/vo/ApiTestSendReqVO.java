@@ -24,6 +24,9 @@ public class ApiTestSendReqVO {
     @Schema(description = "登记 API 编号，REGISTERED 模式必填")
     private Long apiId;
 
+    @Schema(description = "联调页面读取的发布快照，保存配置变更后需重新加载")
+    private Long expectedReleaseId;
+
     @Schema(description = "外部 HTTP 地址，仅 EXTERNAL 模式使用")
     @Size(max = 8_192, message = "URL 不能超过 8192 个字符")
     private String url;

@@ -1,10 +1,14 @@
 package cn.iocoder.yudao.module.supply.service.dataapi;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
+import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiPublishReqVO;
 import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiSaveReqVO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiReleaseDO;
 import cn.iocoder.yudao.module.supply.dal.mysql.apicategory.ApiCategoryMapper;
+import cn.iocoder.yudao.module.supply.dal.mysql.apilog.ApiLogMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.appapi.AppApiMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiReleaseMapper;
@@ -13,13 +17,58 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DataApiPublishServiceTest {
+
+    @Test
+    void previewReadsCurrentSnapshotAndDoesNotMutateGrantsOrDraft() {
+        DataApiMapper mapper = mock(DataApiMapper.class);
+        DataApiReleaseMapper releases = mock(DataApiReleaseMapper.class);
+        DataApiDO active = onlineApi(4);
+        active.setResponseFieldsJson("[{\"name\":\"id\",\"dataType\":\"BIGINT\"}]");
+        DataApiDO candidate = onlineApi(4);
+        candidate.setResponseFieldsJson("[{\"name\":\"id\",\"dataType\":\"BIGINT\"},{\"name\":\"note\"}]");
+        DataApiDO row = onlineApi(4);
+        row.setActiveReleaseId(9L);
+        row.setDraftRevision(5);
+        row.setDraftJson(JsonUtils.toJsonString(DataApiContract.snapshot(candidate)));
+        when(mapper.selectById(1L)).thenReturn(row);
+        when(releases.selectById(9L)).thenReturn(DataApiReleaseDO.builder().id(9L).apiId(1L).revision(4)
+                .configJson(JsonUtils.toJsonString(DataApiContract.snapshot(active))).build());
+        var service = newService(mapper, releases);
+        var guards = mock(SecurityFrameworkService.class);
+        when(guards.hasPermission("supply:app:query")).thenReturn(true);
+        var grants = mock(AppApiMapper.class);
+        when(grants.selectReleaseImpacts(1L)).thenReturn(List.of(new AppApiMapper.ReleaseImpact(
+                30L, "测试应用", 0, DataApiContract.contractHash(active))));
+        var logs = mock(ApiLogMapper.class);
+        when(logs.selectMatchingDraftTest(1L, DataApiContract.configHash(candidate))).thenReturn("test-run");
+        ReflectionTestUtils.setField(service, "securityFrameworkService", guards);
+        ReflectionTestUtils.setField(service, "appApiMapper", grants);
+        ReflectionTestUtils.setField(service, "apiLogMapper", logs);
+        var req = new DataApiPublishReqVO();
+        req.setId(1L);
+        req.setExpectedRowVersion(4);
+        req.setExpectedDraftRevision(5);
+
+        var preview = service.previewDataApiPublish(req);
+        assertThat(preview.activeReleaseId()).isEqualTo(9L);
+        assertThat(preview.testedRunNo()).isEqualTo("test-run");
+        assertThat(preview.changes()).anyMatch(change -> "note".equals(change.name()) && "ADDED".equals(change.action()));
+        assertThat(preview.grants()).extracting("decision").containsExactly("REAUTHORIZE");
+        verify(mapper, never()).selectByIdForUpdate(1L);
+        verify(mapper, never()).clearDraftJson(1L);
+        req.setExpectedDraftRevision(4);
+        assertThatThrownBy(() -> service.previewDataApiPublish(req)).isInstanceOf(ServiceException.class);
+    }
 
     @Test
     void documentUsesReleaseWhileEditorKeepsDraftAndNewApiCanPreview() {
@@ -238,6 +287,7 @@ class DataApiPublishServiceTest {
         ReflectionTestUtils.setField(service, "dataApiReleaseMapper", releaseMapper);
         ReflectionTestUtils.setField(service, "apiCategoryMapper", mock(ApiCategoryMapper.class));
         ReflectionTestUtils.setField(service, "appApiMapper", mock(AppApiMapper.class));
+        ReflectionTestUtils.setField(service, "apiLogMapper", mock(ApiLogMapper.class));
         SupplyDataApiProperties properties = new SupplyDataApiProperties();
         properties.setForwardAllowHosts(java.util.Set.of("example.com"));
         ReflectionTestUtils.setField(service, "dataApiProperties", properties);

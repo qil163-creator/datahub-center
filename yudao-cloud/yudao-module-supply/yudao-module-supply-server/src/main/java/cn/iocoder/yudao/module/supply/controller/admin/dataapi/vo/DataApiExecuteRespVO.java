@@ -38,6 +38,9 @@ public class DataApiExecuteRespVO {
     @Schema(description = "测试运行编号（草稿试调）")
     private String testRunNo;
 
+    @Schema(description = "与测试配置相同的保存草稿修订号；测试未保存的配置时为空")
+    private Integer testedDraftRevision;
+
     @Schema(description = "本次执行配置摘要")
     private String configHash;
 

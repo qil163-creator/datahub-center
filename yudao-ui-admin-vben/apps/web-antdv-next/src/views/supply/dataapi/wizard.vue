@@ -1362,6 +1362,11 @@ const getTitle = computed(() =>
               {{ form.configType === 'ETL_BATCH' ? '本次' : '共' }}
               {{ testResult.total ?? testResult.rows?.length ?? 0 }} 条，耗时
               {{ testResult.durationMs }} 毫秒
+              <template v-if="testResult.testRunNo">
+                · 草稿试调 #{{ testResult.testRunNo }}
+                · {{ testResult.testedDraftRevision === undefined || testResult.testedDraftRevision === null
+                  ? '未匹配到保存草稿' : `保存修订 ${testResult.testedDraftRevision}` }}
+              </template>
             </span>
           </div>
           <Table

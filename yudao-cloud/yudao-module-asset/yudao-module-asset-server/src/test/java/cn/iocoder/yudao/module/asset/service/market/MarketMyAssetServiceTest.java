@@ -137,16 +137,17 @@ class MarketMyAssetServiceTest {
         var row = apiRow(); var authorization = authorization(row);
         when(mine.selectOwned(9L, 7L)).thenReturn(row);
         when(delivery.isConfirmedApply(row)).thenReturn(true);
-        when(access.requireQuerySnapshot(9L, 7L)).thenReturn(authorization);
+        when(access.requireApiDocumentSnapshot(9L, 7L)).thenReturn(authorization);
         when(supply.getPublishedApiDocument(21L)).thenReturn(CommonResult.success(document()));
         var result = service.apiDocument(7L);
+        assertThat(result.getReleaseId()).isEqualTo(31L);
         assertThat(result.getRequestParams()).extracting(item -> item.getName()).containsExactly("Id");
         assertThat(result.getResponseFields()).extracting(item -> item.getName()).containsExactly("publicId");
         assertThat(JsonUtils.toJsonString(result)).doesNotContain("databaseId", "schemaName", "tableName", "contractHash", "outputFieldMapping", "secret");
         var order = inOrder(supply, access);
-        order.verify(access).requireQuerySnapshot(9L, 7L);
+        order.verify(access).requireApiDocumentSnapshot(9L, 7L);
         order.verify(supply).getPublishedApiDocument(21L);
-        order.verify(access).assertStillCurrent(authorization);
+        order.verify(access).assertApiDocumentSnapshotCurrent(authorization);
     }
 
     @Test
@@ -161,14 +162,14 @@ class MarketMyAssetServiceTest {
         var row = apiRow(); var authorization = authorization(row);
         when(mine.selectOwned(9L, 7L)).thenReturn(row);
         when(delivery.isConfirmedApply(row)).thenReturn(true);
-        when(access.requireQuerySnapshot(9L, 7L)).thenReturn(authorization);
+        when(access.requireApiDocumentSnapshot(9L, 7L)).thenReturn(authorization);
         var changedRelease = document(); changedRelease.setActiveReleaseId(99L);
         when(supply.getPublishedApiDocument(21L)).thenReturn(CommonResult.success(changedRelease));
         assertThatThrownBy(() -> service.apiDocument(7L)).isInstanceOf(ServiceException.class);
         var changedBinding = document(); changedBinding.setSchemaName("another_schema");
         when(supply.getPublishedApiDocument(21L)).thenReturn(CommonResult.success(changedBinding));
         assertThatThrownBy(() -> service.apiDocument(7L)).isInstanceOf(ServiceException.class);
-        verify(access, never()).assertStillCurrent(any());
+        verify(access, never()).assertApiDocumentSnapshotCurrent(any());
     }
 
     @Test
@@ -176,9 +177,9 @@ class MarketMyAssetServiceTest {
         var row = apiRow(); var authorization = authorization(row);
         when(mine.selectOwned(9L, 7L)).thenReturn(row);
         when(delivery.isConfirmedApply(row)).thenReturn(true);
-        when(access.requireQuerySnapshot(9L, 7L)).thenReturn(authorization);
+        when(access.requireApiDocumentSnapshot(9L, 7L)).thenReturn(authorization);
         when(supply.getPublishedApiDocument(21L)).thenReturn(CommonResult.success(document()));
-        doThrow(new ServiceException(MARKET_QUERY_AUTHORIZATION_CHANGED)).when(access).assertStillCurrent(authorization);
+        doThrow(new ServiceException(MARKET_QUERY_AUTHORIZATION_CHANGED)).when(access).assertApiDocumentSnapshotCurrent(authorization);
         assertThatThrownBy(() -> service.apiDocument(7L)).isInstanceOf(ServiceException.class)
                 .extracting("code").isEqualTo(MARKET_QUERY_AUTHORIZATION_CHANGED.getCode());
     }

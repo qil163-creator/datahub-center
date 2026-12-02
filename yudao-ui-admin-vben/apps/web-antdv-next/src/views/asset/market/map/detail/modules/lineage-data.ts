@@ -1,3 +1,5 @@
+import type { GovernanceLineageApi } from '#/api/governance/lineage';
+
 export interface LineageNode {
   id: string;
   label: string;
@@ -11,6 +13,41 @@ export interface LineageEdge {
   id: string;
   source: string;
   target: string;
+}
+
+/** 把实时治理图投影到资产地图已经使用的图形布局。 */
+export function liveLineageData(graph: GovernanceLineageApi.Graph) {
+  const tasks = new Map<string, Record<string, unknown>>();
+  const relations: { source: string; target: string }[] = [];
+  for (const { upstreamNodeId, downstreamNodeId, sources } of graph.edges) {
+    const source = `node-${upstreamNodeId}`;
+    const target = `node-${downstreamNodeId}`;
+    if (sources.length === 0) relations.push({ source, target });
+    for (const task of sources) {
+      const id = `task-${upstreamNodeId}-${downstreamNodeId}-${task.sourceType}-${task.sourceId}`;
+      if (tasks.has(id)) continue;
+      tasks.set(id, {
+        graphId: id,
+        label: task.sourceName || `任务 #${task.sourceId}`,
+        subLabel: '血缘来源任务',
+      });
+      relations.push({ source, target: id }, { source: id, target });
+    }
+  }
+  return {
+    tables: graph.nodes.map((node) => ({
+      graphId: `node-${node.id}`,
+      label: node.displayName ||
+        [node.schemaName, node.tableName].filter(Boolean).join('.') ||
+        node.businessName ||
+        '未命名对象',
+      subLabel: node.businessName || (node.nodeType === 'TABLE' ? '数据表' : '外部数据集'),
+      current: String(node.id) === String(graph.rootNodeId),
+    })),
+    tasks: [...tasks.values()],
+    rels: relations,
+    hasMore: graph.truncated,
+  };
 }
 function objects(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value)

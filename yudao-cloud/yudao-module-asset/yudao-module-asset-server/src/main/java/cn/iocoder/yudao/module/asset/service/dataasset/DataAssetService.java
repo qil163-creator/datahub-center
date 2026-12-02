@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.asset.service.dataasset;
 
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.module.asset.api.metadata.AssetMetadataReferenceApi.Reference;
 import cn.iocoder.yudao.module.asset.controller.admin.dataasset.vo.*;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabasePreviewRespDTO;
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataTableRespDTO;
@@ -8,6 +9,8 @@ import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataTableRespDTO;
 import java.util.List;
 
 public interface DataAssetService {
+
+    List<Reference> getMetadataTableReferences(List<Long> metaTableIds);
 
     /**
      * 获得数据资产分页。

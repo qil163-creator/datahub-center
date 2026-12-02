@@ -165,6 +165,17 @@ class SupplyGrantCoordinatorTest extends SharingPostgresSupport {
     }
 
     @Test
+    void writesAndReplaysReceiptWhenIdHasNoDefault() throws Exception {
+        sql("ALTER TABLE dh_supply_grant_op ALTER COLUMN id DROP DEFAULT");
+        var command = grant("receipt-without-default", "source", 1);
+        var first = coordinator.apply(command);
+        assertThat(first.outcome()).isEqualTo(APPLIED);
+        assertThat(coordinator.apply(command)).isEqualTo(first);
+        assertThat(scalar("SELECT count(*) FROM dh_supply_grant_op WHERE id > 0 AND protocol_version=2"))
+                .isEqualTo(1);
+    }
+
+    @Test
     void failureSavingReceiptRollsBackSourceAndAggregate() throws Exception {
         sql("ALTER TABLE dh_supply_grant_op ADD CONSTRAINT fail_receipt CHECK(operation_id <> 'fail')");
         assertThatThrownBy(() -> coordinator.apply( grant("fail", "A", 1))).isInstanceOf(RuntimeException.class);

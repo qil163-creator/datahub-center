@@ -168,7 +168,7 @@ public class MarketMyAssetServiceImpl implements MarketMyAssetService {
             throw exception(MARKET_APPLY_NOT_AUTHORIZED);
         }
         // 远端文档读取前后分别复验本地批准；不在持锁事务内调用 Supply。
-        MarketQuerySnapshot authorization = accessService.requireQuerySnapshot(requireUserId(), applyId);
+        MarketQuerySnapshot authorization = accessService.requireApiDocumentSnapshot(requireUserId(), applyId);
         MarketQuerySnapshot.Grant entry = authorization.grants().stream().filter(grant -> grant.applyId() == applyId)
                 .findFirst().orElseThrow(() -> exception(MARKET_APPLY_NOT_AUTHORIZED));
         var document = supplyDataApiApi.getPublishedApiDocument(row.getApiId()).getCheckedData();
@@ -193,6 +193,7 @@ public class MarketMyAssetServiceImpl implements MarketMyAssetService {
         var result = new MarketMyAssetApiDocumentRespVO();
         result.setApplyId(applyId);
         result.setApiId(document.getId());
+        result.setReleaseId(document.getActiveReleaseId());
         result.setName(document.getName());
         result.setPath(document.getPath());
         result.setMethod(document.getMethod());
@@ -207,7 +208,7 @@ public class MarketMyAssetServiceImpl implements MarketMyAssetService {
         if (result.getResponseFields().isEmpty()) {
             throw exception(MARKET_APPLY_SCOPE_UNCONFIRMED);
         }
-        accessService.assertStillCurrent(authorization);
+        accessService.assertApiDocumentSnapshotCurrent(authorization);
         return result;
     }
 

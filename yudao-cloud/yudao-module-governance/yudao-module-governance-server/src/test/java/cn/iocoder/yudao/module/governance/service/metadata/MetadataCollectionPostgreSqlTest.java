@@ -317,6 +317,8 @@ class MetadataCollectionPostgreSqlTest {
         var permissions=mock(cn.iocoder.yudao.module.system.api.permission.PermissionApi.class);
         ReflectionTestUtils.setField(executor,"taskMapper",tasks); ReflectionTestUtils.setField(executor,"instanceMapper",instances);
         ReflectionTestUtils.setField(executor,"logMapper",logs); ReflectionTestUtils.setField(executor,"queue",queue);
+        ReflectionTestUtils.setField(executor, "changeAlerts",
+                mock(cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaChangeAlertMapper.class));
         ReflectionTestUtils.setField(executor,"permissions",permissions); ReflectionTestUtils.setField(executor,"files",files);
         ReflectionTestUtils.setField(executor,"transactionTemplate",transactions); executor.init(); return permissions;
     }

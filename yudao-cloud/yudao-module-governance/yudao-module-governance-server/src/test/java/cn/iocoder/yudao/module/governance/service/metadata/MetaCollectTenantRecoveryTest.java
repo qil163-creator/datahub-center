@@ -4,6 +4,7 @@ import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaCollectTas
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaCollectTaskMapper;
 import cn.iocoder.yudao.module.governance.job.metadata.MetaCollectTaskJob;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectExecutor;
+import cn.iocoder.yudao.module.governance.service.metadata.core.MetaChangeAlertDelivery;
 import com.xxl.job.core.context.XxlJobContext;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,6 +19,7 @@ import static org.mockito.Mockito.*;
 class MetaCollectTenantRecoveryTest {
     @Mock MetaCollectTaskMapper taskMapper;
     @Mock MetaCollectExecutor collectExecutor;
+    @Mock MetaChangeAlertDelivery changeAlerts;
     @InjectMocks MetaCollectTaskJob job;
     @AfterEach void clear() { TenantContextHolder.clear(); XxlJobContext.setXxlJobContext(null); }
     @Test void globalScanWithoutTenantContextContinuesAfterOneFailure() {
@@ -38,6 +40,7 @@ class MetaCollectTenantRecoveryTest {
         verify(collectExecutor).submitScheduled(eq(2L),any(),any());
         verify(collectExecutor).recoverAndDispatch();
         verify(collectExecutor).dispatchQueued();
+        verify(changeAlerts).deliverDue();
         assertThat(result.getHandleCode()).isEqualTo(XxlJobContext.HANDLE_CODE_FAIL);
         assertThat(result.getHandleMsg()).contains("已入队 1 个", "提交失败 1 个", "失败任务 [1]");
         assertThat(TenantContextHolder.isIgnore()).isFalse();

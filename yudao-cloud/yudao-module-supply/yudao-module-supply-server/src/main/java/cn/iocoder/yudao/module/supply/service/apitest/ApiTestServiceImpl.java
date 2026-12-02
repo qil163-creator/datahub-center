@@ -18,6 +18,7 @@ import cn.iocoder.yudao.module.supply.controller.admin.apitest.vo.ApiTestSendReq
 import cn.iocoder.yudao.module.supply.controller.admin.apitest.vo.ApiTestSendRespVO;
 import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.DataApiSaveReqVO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
+import cn.iocoder.yudao.module.supply.dal.mysql.apilog.ApiLogMapper;
 import cn.iocoder.yudao.module.supply.service.apicategory.ApiCategoryService;
 import cn.iocoder.yudao.module.supply.service.dataapi.DataApiService;
 import jakarta.annotation.Resource;
@@ -34,11 +35,13 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.DATA_API_CONFIG_INVALID;
@@ -65,6 +68,9 @@ public class ApiTestServiceImpl implements ApiTestService {
 
     @Resource
     private DataApiService dataApiService;
+
+    @Resource
+    private ApiLogMapper apiLogMapper;
 
     @Resource
     private ApiCategoryService apiCategoryService;
@@ -134,8 +140,14 @@ public class ApiTestServiceImpl implements ApiTestService {
         try {
             String target;
             SafeHttpExecutor.TargetPolicy policy;
+            DataApiDO registered = null;
             if ("REGISTERED".equals(reqVO.getMode())) {
-                target = registeredTarget(requirePublishedApi(reqVO.getApiId()));
+                registered = requirePublishedApi(reqVO.getApiId());
+                if (reqVO.getExpectedReleaseId() != null
+                        && !reqVO.getExpectedReleaseId().equals(registered.getActiveReleaseId())) {
+                    throw exception(DATA_API_REQUEST_INVALID, "发布快照已变化，请重新加载接口后再联调");
+                }
+                target = registeredTarget(registered);
                 policy = SafeHttpExecutor.fixedTarget(target);
             } else if ("EXTERNAL".equals(reqVO.getMode())) {
                 target = reqVO.getUrl();
@@ -145,6 +157,13 @@ public class ApiTestServiceImpl implements ApiTestService {
             }
             String url = appendQuery(target, reqVO.getQuery());
             List<SafeHttpExecutor.Header> headers = safeHeaders(reqVO.getHeaders());
+            String traceId = null;
+            if (registered != null) {
+                traceId = "apitest-" + UUID.randomUUID().toString().replace("-", "");
+                headers = new ArrayList<>(headers);
+                headers.removeIf(header -> "X-Trace-Id".equalsIgnoreCase(header.name()));
+                headers.add(new SafeHttpExecutor.Header("X-Trace-Id", traceId));
+            }
             byte[] body = reqVO.getBody() == null ? null : reqVO.getBody().getBytes(StandardCharsets.UTF_8);
             if (reqVO.getTimeoutSeconds() == null || reqVO.getFollowRedirects() == null) {
                 throw exception(DATA_API_REQUEST_INVALID, "超时或重定向选项缺失");
@@ -152,7 +171,18 @@ public class ApiTestServiceImpl implements ApiTestService {
             SafeHttpExecutor.Result response = SafeHttpExecutor.execute(new SafeHttpExecutor.Request(
                     url, reqVO.getMethod(), headers, body, reqVO.getTimeoutSeconds(),
                     reqVO.getFollowRedirects(), policy));
-            return convertResponse(response);
+            ApiTestSendRespVO result = convertResponse(response);
+            if (registered != null) {
+                result.setTraceId(traceId);
+                var log = apiLogMapper.selectRegisteredTestLog(registered.getId(), traceId);
+                if (log != null) {
+                    result.setReleaseId(log.getReleaseId());
+                    if (securityFrameworkService.hasPermission("supply:api-log:query")) {
+                        result.setCallLogId(log.getId());
+                    }
+                }
+            }
+            return result;
         } catch (SafeHttpExecutor.SafeHttpException ex) {
             switch (ex.reason()) {
                 case INVALID_REQUEST -> throw exception(DATA_API_REQUEST_INVALID,

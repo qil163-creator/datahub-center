@@ -13,6 +13,8 @@ public class MarketMyAssetApiDocumentRespVO {
 
     private Long apiId;
 
+    private Long releaseId;
+
     private String name;
 
     private String path;

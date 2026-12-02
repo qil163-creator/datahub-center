@@ -103,6 +103,7 @@ export namespace MyAssetsApi {
   export interface ApiDocument {
     applyId: Id;
     apiId: Id;
+    releaseId?: Id;
     name?: string;
     path?: string;
     method?: string;

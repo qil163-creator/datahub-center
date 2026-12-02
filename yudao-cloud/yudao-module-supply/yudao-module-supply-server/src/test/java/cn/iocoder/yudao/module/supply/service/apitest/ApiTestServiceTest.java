@@ -9,7 +9,9 @@ import cn.iocoder.yudao.module.supply.controller.admin.apitest.ApiTestController
 import cn.iocoder.yudao.module.supply.controller.admin.apitest.vo.ApiTestKeyValueVO;
 import cn.iocoder.yudao.module.supply.controller.admin.apitest.vo.ApiTestSendReqVO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.apicategory.ApiCategoryDO;
+import cn.iocoder.yudao.module.supply.dal.dataobject.apilog.ApiLogDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
+import cn.iocoder.yudao.module.supply.dal.mysql.apilog.ApiLogMapper;
 import cn.iocoder.yudao.module.supply.service.apicategory.ApiCategoryService;
 import cn.iocoder.yudao.module.supply.service.dataapi.DataApiService;
 import com.sun.net.httpserver.HttpServer;
@@ -35,6 +37,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -42,6 +46,7 @@ class ApiTestServiceTest {
     private DataApiService dataApiService;
     private ApiCategoryService categoryService;
     private SecurityFrameworkService securityService;
+    private ApiLogMapper apiLogMapper;
     private ApiTestServiceImpl service;
 
     @BeforeEach
@@ -49,18 +54,21 @@ class ApiTestServiceTest {
         dataApiService = mock(DataApiService.class);
         categoryService = mock(ApiCategoryService.class);
         securityService = mock(SecurityFrameworkService.class);
+        apiLogMapper = mock(ApiLogMapper.class);
         when(securityService.hasPermission("supply:data-api:invoke")).thenReturn(true);
         when(dataApiService.getPublicBaseUrl()).thenReturn("https://gateway.example.test/supply/gateway");
         service = new ApiTestServiceImpl();
         ReflectionTestUtils.setField(service, "dataApiService", dataApiService);
         ReflectionTestUtils.setField(service, "apiCategoryService", categoryService);
         ReflectionTestUtils.setField(service, "securityFrameworkService", securityService);
+        ReflectionTestUtils.setField(service, "apiLogMapper", apiLogMapper);
     }
 
 
     @Test
     void registeredRequestUsesPublishedTargetAndExplicitHeadersWithoutAdminContext() throws Exception {
         AtomicReference<String> observed = new AtomicReference<>();
+        AtomicReference<String> observedTrace = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/supply/gateway/services/v1/orders", exchange -> {
             observed.set(exchange.getRequestMethod() + "|" + exchange.getRequestURI().getRawQuery() + "|"
@@ -69,6 +77,7 @@ class ApiTestServiceTest {
                     + exchange.getRequestHeaders().getFirst("Cookie") + "|"
                     + exchange.getRequestHeaders().getFirst("tenant-id") + "|"
                     + exchange.getRequestHeaders().getFirst("login-user"));
+            observedTrace.set(exchange.getRequestHeaders().getFirst("X-Trace-Id"));
             exchange.getResponseHeaders().add("Set-Cookie", "one=1; HttpOnly");
             exchange.getResponseHeaders().add("Set-Cookie", "two=2; HttpOnly");
             byte[] response = "真实响应".getBytes(StandardCharsets.UTF_8);
@@ -81,6 +90,9 @@ class ApiTestServiceTest {
             when(dataApiService.getPublicBaseUrl()).thenReturn(
                     "http://127.0.0.1:" + server.getAddress().getPort() + "/supply/gateway");
             when(dataApiService.getPublishedDataApiEntity(1L)).thenReturn(api(1L));
+            when(apiLogMapper.selectRegisteredTestLog(eq(1L), anyString()))
+                    .thenReturn(ApiLogDO.builder().id(55L).releaseId(44L).build());
+            when(securityService.hasPermission("supply:api-log:query")).thenReturn(true, false);
             ApiTestSendReqVO request = request("REGISTERED", "POST");
             request.setApiId(1L);
             request.setUrl("http://169.254.169.254/ignored");
@@ -100,9 +112,24 @@ class ApiTestServiceTest {
             assertThat(response.getHeaders().stream().filter(header -> "Set-Cookie".equalsIgnoreCase(header.getName())))
                     .hasSize(2);
             assertThat(response.getUrl()).startsWith("http://127.0.0.1:" + server.getAddress().getPort());
+            assertThat(response.getTraceId()).isEqualTo(observedTrace.get()).startsWith("apitest-");
+            assertThat(response.getCallLogId()).isEqualTo(55L);
+            assertThat(response.getReleaseId()).isEqualTo(44L);
+            assertThat(service.send(request).getCallLogId()).isNull();
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void registeredSendRejectsStalePublishedRevisionBeforeHttp() {
+        DataApiDO released = api(1L);
+        released.setActiveReleaseId(44L);
+        when(dataApiService.getPublishedDataApiEntity(1L)).thenReturn(released);
+        ApiTestSendReqVO request = request("REGISTERED", "GET");
+        request.setApiId(1L);
+        request.setExpectedReleaseId(43L);
+        assertThatThrownBy(() -> service.send(request)).hasMessageContaining("发布快照已变化");
     }
 
     @Test
@@ -232,6 +259,7 @@ class ApiTestServiceTest {
     void minimalSpringContextWiresThinAdapterAndController() {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.registerBean(DataApiService.class, () -> dataApiService);
+            context.registerBean(ApiLogMapper.class, () -> apiLogMapper);
             context.registerBean(ApiCategoryService.class, () -> categoryService);
             context.registerBean(SecurityFrameworkService.class, () -> securityService);
             context.register(ApiTestServiceImpl.class, ApiTestController.class);

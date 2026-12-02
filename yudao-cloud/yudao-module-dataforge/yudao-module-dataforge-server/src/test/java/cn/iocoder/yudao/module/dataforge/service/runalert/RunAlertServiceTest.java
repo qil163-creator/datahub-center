@@ -127,8 +127,9 @@ class RunAlertServiceTest {
         etl.setIntegrationName("客户主题集成");
         Map<String, Object> params = RunAlertService.templateParams(etl);
 
-        assertEquals(Set.of("kindName", "taskName", "runName", "failTime"), params.keySet());
+        assertEquals(Set.of("kindName", "taskName", "runName", "failTime", "eventName", "opsPath", "version"), params.keySet());
         assertEquals("数据集成", params.get("kindName"));
+        assertEquals("/develop/operations/instance/ETL/PLATFORM/" + etl.getRunId(), params.get("opsPath"));
         assertEquals("客户主题集成", params.get("taskName"));
         assertEquals("2026-11-15 09:30:05", params.get("failTime"));
         assertEquals("可视化ETL", RunAlertService.templateParams(run("ETL", null, null, null, null)).get("kindName"));

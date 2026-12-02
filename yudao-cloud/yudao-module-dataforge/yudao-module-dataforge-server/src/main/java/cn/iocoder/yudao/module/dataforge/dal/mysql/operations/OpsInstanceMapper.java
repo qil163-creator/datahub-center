@@ -115,6 +115,9 @@ public interface OpsInstanceMapper extends BaseMapperX<OpsDevelopmentSnapshotDO>
     @Select("SELECT ds_project_code project_code,ds_instance_id instance_id,ds_workflow_code workflow_code FROM dh_dataforge_full_sync_wizard WHERE id=#{id} AND deleted=0 AND execution_mode IN ('DOLPHIN_DATAX','DOLPHIN_DBSWITCH','DOLPHIN_SEATUNNEL')")
     WizardTarget selectWizardTarget(@Param("id") Long id);
 
+    @SelectProvider(type = Sql.class, method = "version")
+    Long selectVersion(@Param("req") IdentityReq req);
+
     final class Sql {
 
         /**
@@ -130,7 +133,30 @@ public interface OpsInstanceMapper extends BaseMapperX<OpsDevelopmentSnapshotDO>
          * @param details 明细
          * @return SQL的投影文本
          */
+        public static String version(Map<String, Object> args) {
+            var req = (IdentityReq) args.get("req");
+            String projection = switch (req.getKind()) {
+                case "DEVELOPMENT" -> "SELECT version_id FROM dh_dataforge_dev_record";
+                case "DATA_ACCESS", "FULL_SYNC" -> "SELECT release_revision::bigint FROM dh_dataforge_access_task";
+                case "ETL", "INTEGRATION" -> "SELECT pipeline_revision::bigint FROM dh_dataforge_etl_record";
+                default -> throw new IllegalArgumentException("运行来源没有冻结版本");
+            };
+            return projection + " WHERE id=#{req.id} AND deleted=0";
+        }
+
         private static String projection(String kind, boolean details) {
+            if ("ETL".equals(kind)) {
+                return "SELECT r.id,'PLATFORM' origin,'ETL' kind,r.pipeline_id task_id,NULL::text category_id,"
+                        + "p.name task_name,coalesce(r.name,p.name) instance_name,'OFFLINE' task_type,"
+                        + "CASE WHEN r.scheduled_time IS NULL THEN 'START' ELSE 'SCHEDULE' END execution_type,"
+                        + "CASE r.run_status WHEN 1 THEN 'WAITING' WHEN 3 THEN 'SUCCESS' WHEN 4 THEN 'FAILURE' "
+                        + "WHEN 5 THEN 'STOPPED' ELSE 'RUNNING' END status,"
+                        + "r.start_time,r.end_time,greatest(0,extract(epoch FROM coalesce(r.end_time,localtimestamp)-r.start_time))::bigint duration,"
+                        + "NULL::text owner_name,r.creator creator_name,r.create_time,r.update_time,"
+                        + (details ? "p.description,r.config_json::text flow_json " : "NULL::text description,NULL::text flow_json ")
+                        + "FROM dh_dataforge_etl_record r JOIN dh_dataforge_etl_pipeline p ON p.id=r.pipeline_id "
+                        + "AND p.deleted=0 WHERE r.deleted=0";
+            }
             if ("JOB".equals(kind)) {
                 return "SELECT r.id,r.origin,'JOB' kind,r.job_id task_id,'platform:'||j.category_id category_id,"
                         + "j.name task_name,r.instance_name,NULL::text task_type,r.execution_type,r.status,r.start_time,r.end_time,r.duration,"

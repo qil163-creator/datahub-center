@@ -13,6 +13,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,6 +23,66 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(180)
 @EnabledIfSystemProperty(named = "datahub.test.doris.url", matches = "jdbc:mysql://127[.]0[.]0[.]1:[0-9]+/.*")
 class DorisSchemaSynchronizationDorisTest {
+
+    @Test void scopedPublisherConfirmsAndChangesExistingTableWithoutGlobalAdministration() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String schema = "model_acl_" + suffix;
+        String publisher = "publisher_" + suffix;
+        String password = UUID.randomUUID().toString();
+        String url = System.getProperty("datahub.test.doris.url");
+        try (var administrator = DriverManager.getConnection(url,
+                System.getenv().getOrDefault("DATAHUB_TEST_DORIS_USER", "root"),
+                System.getenv().getOrDefault("DATAHUB_TEST_DORIS_PASSWORD", ""))) {
+            sql(administrator, "CREATE DATABASE " + DorisNativeSchema.quote(schema));
+            try {
+                var database = new DatabaseDorisImpl();
+                var options = new MetadataReadOptions(MetadataReadOptions.Freshness.REQUIRE_FRESH, 60);
+                var id = column("id", "bigint", null, null, null, true);
+                var note = column("note", "int", null, null, null, false);
+                var create = SchemaSynchronization.createPlan(database, schema, "orders", "订单", List.of(id));
+                assertTrue(create.ready(), create.diagnostics().toString());
+                String targetKey = SchemaChanges.physicalTargetFingerprint(administrator, database, schema, "orders", options);
+                for (String statement : create.statements()) {
+                    sql(administrator, statement);
+                }
+                String table = DorisNativeSchema.relation(schema, "orders");
+                sql(administrator, "INSERT INTO " + table + " VALUES (17)");
+                sql(administrator, "CREATE USER '" + publisher + "' IDENTIFIED BY '" + password + "'");
+                try {
+                    sql(administrator, "GRANT SELECT_PRIV,ALTER_PRIV,CREATE_PRIV ON "
+                            + DorisNativeSchema.quote(schema) + ".* TO '" + publisher + "'");
+                    try (var connection = DriverManager.getConnection(url, publisher, password)) {
+                        assertThrows(SQLException.class, () -> sql(connection, "SHOW PROC '/dbs'"));
+                        assertEquals(targetKey, SchemaChanges.physicalTargetFingerprint(connection, database, schema, "orders", options));
+                        assertFalse(SchemaChanges.observe(connection, database, schema, "new_model", options)
+                                .precondition().tableExists());
+                        var before = SchemaChanges.observe(connection, database, schema, "orders", options);
+                        assertTrue(before.hasData());
+                        var desired = List.of(id, note);
+                        var modify = SchemaSynchronization.plan(connection, database, schema, "orders", "订单", desired, options);
+                        assertTrue(modify.ready(), modify.diagnostics().toString());
+                        var result = SchemaChanges.execute(connection, database,
+                                SchemaChanges.plan(database, schema, "orders", modify.statements()), before.precondition(), options,
+                                ignored -> { }, observed -> {
+                                    var remaining = SchemaSynchronization.plan(connection, database, schema, "orders", "订单", desired, options);
+                                    return remaining.ready() && remaining.statements().isEmpty();
+                                });
+                        assertEquals(SchemaChanges.Outcome.COMMITTED, result.outcome());
+                        try (var statement = connection.createStatement(); var rows = statement.executeQuery("SELECT id,note FROM " + table)) {
+                            assertTrue(rows.next());
+                            assertEquals(17L, rows.getLong(1));
+                            assertNull(rows.getObject(2));
+                            assertFalse(rows.next());
+                        }
+                    }
+                } finally {
+                    sql(administrator, "DROP USER '" + publisher + "'");
+                }
+            } finally {
+                sql(administrator, "DROP DATABASE " + DorisNativeSchema.quote(schema) + " FORCE");
+            }
+        }
+    }
 
     @Test void createThenAlterPreservesRowsPrecisionAndNativeLayout() throws Exception {
         String schema = "model_it_" + UUID.randomUUID().toString().replace("-", "");

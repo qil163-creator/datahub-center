@@ -31,6 +31,7 @@ export interface RequestAuth {
 
 export interface RequestDraft {
   apiId?: number | string;
+  expectedReleaseId?: number | string;
   auth: RequestAuth;
   bodyType: BodyType;
   cookies: KeyValueItem[];
@@ -390,6 +391,8 @@ export function buildSendRequest(draft: RequestDraft): SendRequest {
     const apiId = parseResourceId(draft.apiId);
     if (!apiId) throw new Error('请选择有效的已注册接口');
     request.apiId = apiId;
+    const releaseId = parseResourceId(draft.expectedReleaseId);
+    if (releaseId) request.expectedReleaseId = releaseId;
   } else if (draft.mode === 'EXTERNAL') {
     request.url = externalUrl(draft.url);
   } else {

@@ -107,6 +107,28 @@ export namespace SupplyDataApiApi {
     publishTime?: number | string;
     publisher?: string;
     revision?: number;
+    testEvidenceHash?: string;
+  }
+
+  export interface PublishPreview {
+    activeReleaseId?: Id;
+    activeRevision?: number;
+    draftConfigHash: string;
+    changes: {
+      section: string;
+      name: string;
+      action: 'ADDED' | 'MODIFIED' | 'REMOVED';
+      before?: string;
+      after?: string;
+    }[];
+    grants: {
+      appId: Id;
+      appName: string;
+      decision: 'CONTINUES' | 'REAUTHORIZE' | 'VERIFY_CALLER';
+    }[];
+    grantsReadable: boolean;
+    grantsTruncated: boolean;
+    testedRunNo?: string;
   }
 
   /** 数据表列元数据 */
@@ -130,6 +152,7 @@ export namespace SupplyDataApiApi {
     raw?: string;
     durationMs?: number;
     testRunNo?: string;
+    testedDraftRevision?: number;
     configHash?: string;
     executeMode?: string;
     operationId?: Id;
@@ -270,6 +293,17 @@ export function publishDataApi(
     expectedDraftRevision,
     id,
   });
+}
+
+export function previewDataApiPublish(
+  id: SupplyDataApiApi.Id,
+  expectedRowVersion: number,
+  expectedDraftRevision: number,
+) {
+  return requestClient.post<SupplyDataApiApi.PublishPreview>(
+    '/supply/data-api/publish/preview',
+    { expectedRowVersion, expectedDraftRevision, id },
+  );
 }
 
 export function rollbackDataApi(

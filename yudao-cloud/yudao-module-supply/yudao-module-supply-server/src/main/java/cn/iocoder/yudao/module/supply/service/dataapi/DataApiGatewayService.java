@@ -16,6 +16,7 @@ import cn.iocoder.yudao.module.supply.dal.mysql.appapi.AppApiMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.dataapi.DataApiReleaseMapper;
 import cn.iocoder.yudao.module.supply.service.app.SupplyGrantValidity;
+import cn.iocoder.yudao.module.supply.service.app.grant.SupplyGrantReadService;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import tools.jackson.core.type.TypeReference;
 import jakarta.annotation.Resource;
@@ -33,6 +34,7 @@ import java.util.Objects;
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.supply.enums.ErrorCodeConstants.*;
 import static cn.iocoder.yudao.module.supply.enums.dataapi.ErrorCodeConstants.OPERATION_SIGN_REQUIRED;
+import static cn.iocoder.yudao.module.supply.enums.grant.ErrorCodeConstants.*;
 
 /**
  * 数据服务对外网关：定位 API、认证应用并执行。
@@ -67,6 +69,9 @@ public class DataApiGatewayService {
 
     @Resource
     private AppApiMapper appApiMapper;
+
+    @Resource
+    private SupplyGrantReadService grantReadService;
 
     @Resource
     private DataApiExecutor dataApiExecutor;
@@ -227,6 +232,15 @@ public class DataApiGatewayService {
         if (appApi == null) {
             throw exception(DATA_API_NOT_AUTHORIZED);
         }
+        if (Integer.valueOf(2).equals(appApi.getProtocolVersion())) {
+            // v2 的旧状态位故意保持拒绝；网关只接受确认过的有效来源，执行器继续复核并约束实际查询。
+            var scope = grantReadService.snapshot(app.getId(), api.getId());
+            if (!scope.fieldScoped() || !Objects.equals(api.getRowVersion(), scope.apiControlVersion())
+                    || !Objects.equals(api.getContractHash(), scope.contractHash())) {
+                throw exception(GRANT_SCOPE_CHANGED);
+            }
+            return;
+        }
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), SupplyGrantValidity.ZONE);
         if (!SupplyGrantValidity.isEffective(app, appApi, now)) {
             throw exception(DATA_API_NOT_AUTHORIZED);
@@ -320,7 +334,9 @@ public class DataApiGatewayService {
             return "AUTH";
         }
         if (code.equals(DATA_API_NOT_AUTHORIZED.getCode())
-                || code.equals(SUPPLY_APP_DISABLED.getCode())) {
+                || code.equals(SUPPLY_APP_DISABLED.getCode())
+                || code.equals(GRANT_NOT_EFFECTIVE.getCode()) || code.equals(GRANT_SCOPE_CHANGED.getCode())
+                || code.equals(GRANT_SCOPE_UNCONFIRMED.getCode()) || code.equals(GRANT_SUBJECT_INVALID.getCode())) {
             return "GRANT";
         }
         if (code.equals(DATA_API_CONTRACT_MISMATCH.getCode())) {

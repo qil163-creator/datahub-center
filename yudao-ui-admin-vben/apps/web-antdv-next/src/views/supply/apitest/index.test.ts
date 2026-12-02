@@ -15,6 +15,7 @@ import {
 import Workbench from './index.vue';
 
 const harness = vi.hoisted(() => ({
+  query: {} as { apiId?: string; releaseId?: string },
   state: undefined as
     | undefined
     | {
@@ -23,6 +24,13 @@ const harness = vi.hoisted(() => ({
         refreshToken: string;
         userInfo: { userId: string };
       },
+}));
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: harness.query }),
+  RouterLink: defineComponent({
+    props: { to: String },
+    setup: (props, { slots }) => () => h('a', { href: props.to }, slots.default?.()),
+  }),
 }));
 vi.mock('@vben/stores', () => {
   harness.state = reactive({
@@ -211,6 +219,7 @@ const catalog: SupplyApiTestApi.Catalog = {
 };
 const detail: SupplyApiTestApi.Detail = {
   ...catalog.apis[0]!,
+  activeReleaseId: '9007199254740995',
   publicUrl: 'https://api.example.test/services/v1/sample',
   requestParams: [
     {
@@ -280,6 +289,8 @@ async function input(label: string, value: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  delete harness.query.apiId;
+  delete harness.query.releaseId;
   Object.assign(harness.state!, {
     accessToken: '1',
     refreshToken: '',
@@ -296,6 +307,34 @@ afterEach(() => {
 });
 
 describe('接口测试工作台', () => {
+  it('从授权文档直达登记接口并以实际日志回显发布快照', async () => {
+    harness.query.apiId = apiId;
+    harness.query.releaseId = '9007199254740995';
+    vi.mocked(sendApiTest).mockResolvedValueOnce({
+      ...response,
+      callLogId: '9007199254740997',
+      releaseId: '9007199254740995',
+      traceId: 'apitest-test-trace',
+    });
+    await mount();
+    expect(getApiTestDetail).toHaveBeenCalledWith(apiId, expect.any(AbortSignal));
+    await click('发送');
+    expect(sendApiTest).toHaveBeenCalledWith(
+      expect.objectContaining({ apiId, expectedReleaseId: '9007199254740995' }),
+      expect.any(AbortSignal),
+    );
+    expect(host.textContent).toContain('apitest-test-trace');
+    expect(host.textContent).toContain('实际发布快照 #9007199254740995');
+    expect(host.querySelector('a[href="/supply/api-log/detail/9007199254740997"]')).not.toBeNull();
+  });
+  it('资产链接绑定的发布快照发生变化时禁止发送', async () => {
+    harness.query.apiId = apiId;
+    harness.query.releaseId = '9007199254740996';
+    await mount();
+    expect(host.textContent).toContain('获批的发布版本已变更');
+    expect(button('发送').disabled).toBe(true);
+    expect(sendApiTest).not.toHaveBeenCalled();
+  });
   it('收起目录后可重新展开并继续使用', async () => {
     await mount();
     const catalogCard = host.querySelector<HTMLElement>('.api-workbench__catalog')!;

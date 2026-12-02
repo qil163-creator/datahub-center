@@ -65,7 +65,7 @@ vi.mock('antdv-next', () => {
 let app: App;
 let host: HTMLDivElement;
 const active = ref(true);
-const kind = ref<OpsInstanceApi.Kind>('INTEGRATION');
+const kind = ref<OpsInstanceApi.DisplayKind>('INTEGRATION');
 const jobId = ref<string>();
 async function flush() { await Promise.resolve(); await Promise.resolve(); await nextTick(); }
 beforeEach(() => {

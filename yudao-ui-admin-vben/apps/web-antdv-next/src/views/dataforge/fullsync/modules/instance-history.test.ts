@@ -10,6 +10,8 @@ import InstanceHistory from './instance-history.vue';
 const harness = vi.hoisted(() => ({
   canRun: true,
   confirm: vi.fn(),
+  instance: vi.fn(),
+  log: vi.fn(),
   page: vi.fn(),
   stop: vi.fn(),
 }));
@@ -18,7 +20,8 @@ vi.mock('@vben/access', () => ({
   useAccess: () => ({ hasAccessByCodes: () => harness.canRun }),
 }));
 vi.mock('#/api/dataforge/fullsync', () => ({
-  getWizardInstanceLog: vi.fn(),
+  getWizardInstance: harness.instance,
+  getWizardInstanceLog: harness.log,
   getWizardInstances: harness.page,
   stopWizardInstance: harness.stop,
 }));
@@ -60,8 +63,8 @@ let host: HTMLDivElement;
 
 const stopButtons = () => [...host.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '停止');
 
-async function mount() {
-  app = createApp(InstanceHistory, { taskId });
+async function mount(linkedInstanceId?: string) {
+  app = createApp(InstanceHistory, { taskId, linkedInstanceId });
   app.mount(host);
   await Promise.resolve();
   await nextTick();
@@ -100,5 +103,21 @@ describe('整库同步实例停止', () => {
     expect(host.textContent).toContain('RUNNING');
     expect(host.textContent).toContain('查看日志');
     expect(stopButtons()).toHaveLength(0);
+  });
+
+  it('告警直达实例当前页没有的日志并显示运行时工作流版本', async () => {
+    harness.instance.mockResolvedValue({
+      id: 888, name: '告警记录', status: 'FAILURE', canStop: false, workflowVersion: 12,
+    });
+    harness.log.mockResolvedValue({ available: true, message: '工作节点写入失败' });
+
+    await mount('888');
+    await Promise.resolve();
+    await nextTick();
+
+    expect(harness.instance).toHaveBeenCalledWith(taskId, '888');
+    expect(harness.log).toHaveBeenCalledWith(taskId, 888);
+    expect(host.textContent).toContain('调度版本 12');
+    expect(host.textContent).toContain('工作节点写入失败');
   });
 });

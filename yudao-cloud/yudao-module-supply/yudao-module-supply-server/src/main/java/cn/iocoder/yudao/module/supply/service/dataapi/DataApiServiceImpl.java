@@ -13,6 +13,7 @@ import cn.iocoder.yudao.module.supply.controller.admin.dataapi.vo.*;
 import cn.iocoder.yudao.module.supply.dal.dataobject.apicategory.ApiCategoryDO;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiDO;
 import cn.iocoder.yudao.module.supply.dal.mysql.apicategory.ApiCategoryMapper;
+import cn.iocoder.yudao.module.supply.dal.mysql.apilog.ApiLogMapper;
 import cn.iocoder.yudao.module.supply.dal.mysql.appapi.AppApiMapper;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.supply.dal.dataobject.dataapi.DataApiReleaseDO;
@@ -52,6 +53,9 @@ public class DataApiServiceImpl implements DataApiService {
 
     @Resource
     private AppApiMapper appApiMapper;
+
+    @Resource
+    private ApiLogMapper apiLogMapper;
 
     @Resource
     private SupplyDatabaseResolver databaseResolver;
@@ -628,8 +632,65 @@ public class DataApiServiceImpl implements DataApiService {
         DataApiExecuteRespVO result = dataApiExecutor.execute(dataApi, testReqVO.getParams(),
                 testReqVO.getPageNo(), testReqVO.getPageSize(), callerIp, false, true,
                 null, true, DataApiExecuteMode.DRAFT_READONLY_PREVIEW);
-        dataApi.setId(submittedId);
+        if (submittedId != null && StrUtil.isNotBlank(result.getTestRunNo())
+                && securityFrameworkService.hasAnyPermissions("supply:data-api:query", "supply:data-api:publish")) {
+            DataApiDO persisted = dataApiMapper.selectById(submittedId);
+            if (persisted != null) {
+                DataApiDO draft = overlayDraft(persisted);
+                if (DataApiDO.CONFIG_TYPE_ETL_BATCH.equals(draft.getConfigType())) {
+                    draft = DataApiEtlBatchService.applyPrepared(draft, etlBatches.prepare(draft, false));
+                }
+                if (DataApiContract.configHash(draft).equals(result.getConfigHash())
+                        && apiLogMapper.associateDraftTest(submittedId, result.getTestRunNo(), result.getConfigHash()) == 1) {
+                    result.setTestedDraftRevision(Objects.requireNonNullElse(persisted.getDraftRevision(), 0));
+                }
+            }
+        }
         return result;
+    }
+
+    @Override
+    public DataApiPublishPreviewRespVO previewDataApiPublish(DataApiPublishReqVO reqVO) {
+        DataApiDO current = validateDataApiExists(reqVO.getId());
+        assertRowVersion(current, reqVO.getExpectedRowVersion());
+        assertDraftRevision(current, reqVO.getExpectedDraftRevision());
+        var draft = overlayDraft(current);
+        if (DataApiDO.CONFIG_TYPE_ETL_BATCH.equals(draft.getConfigType())) {
+            draft = DataApiEtlBatchService.applyPrepared(draft, etlBatches.prepare(draft, false));
+        }
+        validateConfigComplete(draft);
+        var activeRelease = current.getActiveReleaseId() == null ? null
+                : dataApiReleaseMapper.selectById(current.getActiveReleaseId());
+        if (current.getActiveReleaseId() != null
+                && (activeRelease == null || !Objects.equals(current.getId(), activeRelease.getApiId()))) {
+            throw exception(DATA_API_RELEASE_NOT_EXISTS);
+        }
+        DataApiDO active = null;
+        if (activeRelease != null) {
+            active = BeanUtils.toBean(current, DataApiDO.class);
+            DataApiContract.applySnapshot(active, parseSnapshot(activeRelease.getConfigJson()));
+        }
+        var changes = DataApiReleaseDiff.compare(active, draft);
+        boolean wireChanged = active != null && !DataApiReleaseDiff.wire(active).equals(DataApiReleaseDiff.wire(draft));
+        String draftContract = DataApiContract.contractHash(draft);
+        boolean grantsReadable = securityFrameworkService.hasPermission("supply:app:query");
+        var grants = grantsReadable ? appApiMapper.selectReleaseImpacts(current.getId())
+                : List.<AppApiMapper.ReleaseImpact>of();
+        var impact = grants.stream().limit(100).map(grant ->
+                new DataApiPublishPreviewRespVO.Grant(grant.appId(), grant.appName(),
+                        reviewDecision(grant, draftContract, wireChanged))).toList();
+        String configHash = DataApiContract.configHash(draft);
+        return new DataApiPublishPreviewRespVO(current.getActiveReleaseId(),
+                activeRelease == null ? null : activeRelease.getRevision(), configHash, changes,
+                impact, grantsReadable, grants.size() > 100,
+                apiLogMapper.selectMatchingDraftTest(current.getId(), configHash));
+    }
+
+    static String reviewDecision(AppApiMapper.ReleaseImpact grant, String draftContract, boolean wireChanged) {
+        if (Integer.valueOf(2).equals(grant.protocolVersion()) || !draftContract.equals(grant.approvedContractHash())) {
+            return "REAUTHORIZE";
+        }
+        return wireChanged ? "VERIFY_CALLER" : "CONTINUES";
     }
 
     /**
@@ -751,6 +812,9 @@ public class DataApiServiceImpl implements DataApiService {
         release.setConfigJson(JsonUtils.toJsonString(DataApiContract.snapshot(source)));
         release.setConfigHash(DataApiContract.configHash(source));
         release.setContractHash(DataApiContract.contractHash(source));
+        if (apiLogMapper.selectMatchingDraftTest(locked.getId(), release.getConfigHash()) != null) {
+            release.setTestEvidenceHash(release.getConfigHash());
+        }
         Long userId = SecurityFrameworkUtils.getLoginUserId();
         release.setPublisher(userId == null ? null : String.valueOf(userId));
         release.setPublishTime(LocalDateTime.now());

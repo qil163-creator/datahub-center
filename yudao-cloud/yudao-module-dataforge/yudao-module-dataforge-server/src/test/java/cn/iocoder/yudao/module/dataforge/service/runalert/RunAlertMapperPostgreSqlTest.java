@@ -32,6 +32,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class RunAlertMapperPostgreSqlTest {
 
     private static final String MIGRATION = "sql/postgresql/migrations/0292_dataforge_run-failure-alert.sql";
+    private static final String OPERATIONAL_MIGRATION = "sql/postgresql/migrations/0319_dataforge_run-operational-alerts.sql";
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new cn.iocoder.yudao.module.dataforge.support.DataforgePostgreSqlContainer();
@@ -239,6 +241,7 @@ class RunAlertMapperPostgreSqlTest {
 
     private void migrate() throws Exception {
         db.execute(Files.readString(root().resolve(MIGRATION)));
+        db.execute(Files.readString(root().resolve(OPERATIONAL_MIGRATION)));
     }
 
     private void seedRuns(LocalDateTime now) {
@@ -264,6 +267,81 @@ class RunAlertMapperPostgreSqlTest {
         db.update("INSERT INTO dh_dataforge_job_record(id,job_id,origin,instance_name,status,end_time,update_time,execution_user_id) "
                 + "VALUES (501,5,'PLATFORM','夜间作业-1','FAILURE',?,?,53),(502,5,'SOURCE','迁入','FAILURE',?,?,53)",
                 failed.plusMinutes(5), failed, failed.plusMinutes(5), failed);
+    }
+
+    @Test
+    void scansOnlyActualQueueAndUnclaimedScheduleSlotsAndKeepsTheirKeysDistinct() throws Exception {
+        migrate();
+        LocalDateTime now = LocalDateTime.of(2026, 12, 2, 1, 14);
+        var old = now.minusHours(1);
+        String localZone = ZoneId.systemDefault().getId();
+        var shanghaiTime = old.atZone(ZoneId.of(localZone)).withZoneSameInstant(ZoneId.of("Asia/Shanghai"))
+                .toLocalDateTime();
+        db.update("INSERT INTO dh_dataforge_access(id,task_name,status,published_config_json,published_execution_user_id,"
+                + "schedule_generation,next_run_time) VALUES (1,'待调度',1,'{}',4,3,?),"
+                + "(2,'已受理',1,'{}',4,3,?),(3,'已关停',0,'{}',4,3,?)", old, old, old);
+        db.update("INSERT INTO dh_dataforge_access_task(id,data_access_id,task_name,run_status,protocol_version,"
+                + "create_time,scheduled_time,schedule_generation,stop_requested,release_revision)"
+                + " VALUES(20,2,'真排队',1,2,?,?,3,FALSE,9),(21,2,'取消中',1,2,?,NULL,NULL,TRUE,9),"
+                + "(22,2,'缺执行账本',1,NULL,?,NULL,NULL,FALSE,9)", old, old, old, old);
+        db.update("INSERT INTO dh_dataforge_job(id,name,status,schedule_status,operation_state,schedule_snapshot_json,"
+                + "schedule_user_id,schedule_generation,next_run_time) VALUES (4,'上海时区',1,1,'IDLE','{}',4,3,?)",
+                shanghaiTime);
+        db.update("INSERT INTO dh_dataforge_job_record(id,job_id,instance_name,status,queue_state,queued_time)"
+                + " VALUES(40,4,'上海时区排队','WAITING','QUEUED',?)", shanghaiTime);
+
+        var queue = mapper.selectQueuedRuns(old.minusDays(1), now.minusMinutes(30), localZone, 10);
+        assertEquals(List.of(20L, 40L), queue.stream().map(RunAlertCandidate::getRunId).toList());
+        assertEquals(9L, queue.getFirst().getVersionId());
+        assertEquals(old, queue.getLast().getOccurredTime());
+        var missed = mapper.selectMissedSlots(old.minusDays(1), now.minusMinutes(15), localZone, 10);
+        assertEquals(List.of(1L, 4L), missed.stream().map(RunAlertCandidate::getTaskId).toList());
+        assertTrue(missed.getFirst().getEventKey().startsWith("3:"));
+
+        var first = RunAlertDO.builder().sourceKind("DATA_ACCESS").taskId(1L).runId(1L).taskName("待调度")
+                .runName("尚无实例").eventType("MISSED").eventKey(missed.getFirst().getEventKey())
+                .occurredTime(old).receiverUserId(4L).channel(1).templateParams("{}").status(0).build();
+        assertEquals(1, mapper.insertIgnore(first));
+        assertEquals(0, mapper.insertIgnore(first));
+        assertEquals(List.of(4L), mapper.selectMissedSlots(old.minusDays(1), now.minusMinutes(15), localZone, 10)
+                .stream().map(RunAlertCandidate::getTaskId).toList());
+        db.update("UPDATE dh_dataforge_access SET next_run_time=? WHERE id=1", old.plusMinutes(1));
+        session.clearCache();
+        assertEquals(List.of(4L, 1L), mapper.selectMissedSlots(old.minusDays(1), now.minusMinutes(15), localZone, 10)
+                .stream().map(RunAlertCandidate::getTaskId).toList());
+    }
+
+    @Test
+    void freshnessRequiresSuccessfulScheduledRunAndAnActualZeroRowCommitReceipt() throws Exception {
+        migrate();
+        var time = LocalDateTime.of(2026, 12, 2, 1, 14);
+        db.update("INSERT INTO dh_dataforge_etl_pipeline(id,name) VALUES (3,'校验产出')");
+        db.update("INSERT INTO dh_dataforge_etl_record(id,pipeline_id,run_status,end_time,scheduled_time)"
+                + " VALUES(1,3,3,?,?),(2,3,3,?,?),(3,3,3,?,NULL),(4,3,4,?,?)",
+                time, time, time, time, time, time, time);
+        db.update("""
+                INSERT INTO dh_dataforge_etl_target_batch(id,record_id,node_no,commit_status,output_count,receipt_json)
+                VALUES (1,1,'零产出','COMMITTED',0,'{"rowCount":0,"receiptId":"receipt-1"}'),
+                       (2,2,'证据未知','UNKNOWN',0,NULL),(3,3,'手工执行','COMMITTED',0,'{"rowCount":0,"receiptId":"receipt-3"}'),
+                       (4,4,'执行失败','COMMITTED',0,'{"rowCount":0,"receiptId":"receipt-4"}')
+                """);
+        assertEquals(List.of(1L), mapper.selectNoOutputRuns(time.minusHours(1), java.util.Set.of(3L), 25)
+                .stream().map(RunAlertCandidate::getRunId).toList());
+        assertTrue(mapper.selectNoOutputRuns(time.minusHours(1), java.util.Set.of(2L), 25).isEmpty());
+    }
+
+    @Test
+    void probesRepeatableFullSyncWithoutLocalInstanceOrScheduleAndRotates() throws Exception {
+        migrate();
+        db.update("""
+                INSERT INTO dh_dataforge_full_sync_wizard(id,execution_mode,ds_project_code,ds_workflow_code,ds_instance_id,ds_schedule_id)
+                VALUES (17,'DOLPHIN_DBSWITCH',514,883,NULL,NULL),
+                       (18,'DOLPHIN_DATAX',514,884,43,NULL),
+                       (19,'DOLPHIN_DBSWITCH',514,NULL,NULL,NULL)
+                """);
+        assertEquals(List.of(17L), mapper.selectFullSyncProbes(1));
+        mapper.markFullSyncProbed(17L);
+        assertEquals(List.of(18L, 17L), mapper.selectFullSyncProbes(3));
     }
 
     /** 迁移依赖的 system 模板表与五类运行表（只含扫描用到的列，类型与基线一致） */
@@ -307,6 +385,28 @@ class RunAlertMapperPostgreSqlTest {
                 CREATE TABLE dh_dataforge_job_record(id bigint PRIMARY KEY, job_id bigint NOT NULL, origin varchar(16) NOT NULL DEFAULT 'PLATFORM',
                   instance_name varchar(512) NOT NULL, status varchar(16) NOT NULL, end_time timestamp, update_time timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
                   execution_user_id bigint, deleted smallint NOT NULL DEFAULT 0);
+                ALTER TABLE dh_dataforge_dev_record ADD COLUMN create_time timestamp DEFAULT now(), ADD COLUMN start_time timestamp,
+                  ADD COLUMN ds_instance_id integer, ADD COLUMN cancel_requested boolean, ADD COLUMN version_id bigint;
+                ALTER TABLE dh_dataforge_access ADD COLUMN status integer, ADD COLUMN published_config_json jsonb,
+                  ADD COLUMN published_execution_user_id bigint, ADD COLUMN schedule_generation bigint, ADD COLUMN next_run_time timestamp;
+                ALTER TABLE dh_dataforge_access_task ADD COLUMN protocol_version integer, ADD COLUMN start_time timestamp,
+                  ADD COLUMN stop_requested boolean, ADD COLUMN create_time timestamp DEFAULT now(), ADD COLUMN release_revision integer,
+                  ADD COLUMN scheduled_time timestamp, ADD COLUMN schedule_generation bigint;
+                ALTER TABLE dh_dataforge_etl_pipeline ADD COLUMN status integer, ADD COLUMN schedule_status integer,
+                  ADD COLUMN published_config_json jsonb, ADD COLUMN published_execution_user_id bigint,
+                  ADD COLUMN schedule_generation bigint, ADD COLUMN next_run_time timestamp;
+                ALTER TABLE dh_dataforge_etl_record ADD COLUMN protocol_version integer, ADD COLUMN start_time timestamp,
+                  ADD COLUMN stop_requested boolean, ADD COLUMN create_time timestamp DEFAULT now(), ADD COLUMN pipeline_revision integer,
+                  ADD COLUMN scheduled_time timestamp, ADD COLUMN schedule_generation bigint;
+                ALTER TABLE dh_dataforge_job ADD COLUMN status integer, ADD COLUMN schedule_status integer,
+                  ADD COLUMN operation_state varchar(20), ADD COLUMN schedule_snapshot_json jsonb, ADD COLUMN schedule_user_id bigint,
+                  ADD COLUMN schedule_generation bigint, ADD COLUMN next_run_time timestamp;
+                ALTER TABLE dh_dataforge_job_record ADD COLUMN queue_state varchar(20), ADD COLUMN queued_time timestamp,
+                  ADD COLUMN scheduled_time timestamp, ADD COLUMN schedule_generation bigint;
+                CREATE TABLE dh_dataforge_full_sync_wizard (id bigint PRIMARY KEY, execution_mode varchar(40), ds_project_code bigint,
+                  ds_workflow_code bigint, ds_instance_id integer, ds_schedule_id integer, deleted smallint NOT NULL DEFAULT 0);
+                CREATE TABLE dh_dataforge_etl_target_batch (id bigint PRIMARY KEY, record_id bigint, node_no text,
+                  commit_status varchar(24), output_count bigint, receipt_json jsonb, deleted smallint NOT NULL DEFAULT 0);
                 """);
     }
 

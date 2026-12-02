@@ -259,6 +259,13 @@ public class DataApiController {
      * @param reqVO 请求参数
      * @return 数据 API
      */
+    @PostMapping("/publish/preview")
+    @Operation(summary = "预检保存草稿与当前发布快照的契约及授权影响")
+    @PreAuthorize("@ss.hasPermission('supply:data-api:publish')")
+    public CommonResult<DataApiPublishPreviewRespVO> previewPublish(@Valid @RequestBody DataApiPublishReqVO reqVO) {
+        return success(dataApiService.previewDataApiPublish(reqVO));
+    }
+
     @LogRecord(type = "数据服务-API 管理", subType = "发布当前草稿为不可变快照", bizNo = "{{(#reqVO.id) ?: 0}}",
             success = "发布了API服务【{{#auditObjectName}}】，生成发布快照【{{#_ret.data}}】", extra = "BUSINESS_OPERATION",
             successCondition = "{{#_ret.code == 0 && #_ret.data != false}}")

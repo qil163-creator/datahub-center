@@ -3,11 +3,15 @@ package cn.iocoder.yudao.module.dataforge.service.access;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectGuard;
 import cn.iocoder.yudao.framework.dbswitch.core.service.RestrictedSelectPlan;
+import cn.iocoder.yudao.framework.dbswitch.data.domain.MigrationTermination;
 import cn.iocoder.yudao.module.dataforge.api.migration.dto.SyncBatchEvidenceDTO;
 import cn.iocoder.yudao.module.dataforge.api.migration.dto.SyncBatchObservationDTO;
 import cn.iocoder.yudao.module.dataforge.api.migration.dto.SyncBatchQueryReqDTO;
+import cn.iocoder.yudao.module.dataforge.dal.dataobject.access.DataAccessTaskDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.access.DataAccessTaskMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.database.DatabaseMapper;
+import cn.iocoder.yudao.module.dataforge.enums.access.AccessRunStatusEnum;
+import cn.iocoder.yudao.module.dataforge.service.execution.RunProtocol;
 import cn.iocoder.yudao.module.dataforge.service.security.ExecutionAccessService;
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
 import cn.iocoder.yudao.module.dataforge.api.database.dto.DatabaseQueryColumnsReqDTO;
@@ -16,6 +20,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -120,6 +126,7 @@ public class SyncBatchObservationService {
             RestrictedSelectPlan relation, cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum product) {
         var runs = runMapper.selectSyncObservations(database.getId().toString(), WINDOW + 1);
         var batches = new ArrayList<SyncBatchObservationDTO.Batch>();
+        String targetRevision = Objects.toString(database.getUpdateTime(), null);
         boolean unscoped = false;
         for (var run : runs.subList(0, Math.min(WINDOW, runs.size()))) {
             SyncBatchEvidenceDTO evidence;
@@ -138,9 +145,12 @@ public class SyncBatchObservationService {
                 unscoped = true;
                 continue;
             }
-            var matches = evidence.tables().stream().filter(Objects::nonNull).filter(table ->
+            var matches = evidence.tables().stream().filter(table ->
                     Objects.equals(relation.getSchemaName(), table.targetSchema())
                             && Objects.equals(relation.getTableName(), table.targetTable())).toList();
+            if (matches.isEmpty() && provesOtherTablesOnly(run, evidence, targetRevision)) {
+                continue;
+            }
             if (matches.size() != 1) {
                 // 没有表级清单的运行可能触及目标；不把它丢掉后再只报告某个旧成功。
                 unscoped = true;
@@ -155,8 +165,33 @@ public class SyncBatchObservationService {
                     table.transfer()));
         }
         return new SyncBatchObservationDTO(1, database.getId(),
-                database.getUpdateTime() == null ? null : database.getUpdateTime().toString(),
+                targetRevision,
                 product.name(), relation.getSchemaName(), relation.getTableName(), request.tableReference(),
                 runs.size() > WINDOW, unscoped, batches);
+    }
+
+    /** 完整、已确认的成功清单可以排除其他表的运行，范围不确定时仍保留未知写入。 */
+    private static boolean provesOtherTablesOnly(DataAccessTaskDO run, SyncBatchEvidenceDTO evidence,
+            String targetRevision) {
+        long tables = evidence.tables().size();
+        if (!AccessRunStatusEnum.SUCCESS.getStatus().equals(run.getRunStatus())
+                || !Boolean.FALSE.equals(run.getOccupiesSlot()) || !Boolean.FALSE.equals(run.getReviewRequired())
+                || !Boolean.FALSE.equals(run.getStopRequested())
+                || !RunProtocol.Effect.COMPLETE.name().equals(run.getEffectState())
+                || !MigrationTermination.CONFIRMED.name().equals(evidence.termination())
+                || !evidence.manifestComplete() || targetRevision == null
+                || !targetRevision.equals(evidence.targetRevision())
+                || !("TABLE_COPY".equals(evidence.mode()) || "CHANGE_DATA".equals(evidence.mode()))
+                || tables == 0 || !Objects.equals(tables, evidence.totalTables())
+                || !Objects.equals(tables, evidence.successfulTables()) || !Objects.equals(0L, evidence.failedTables())) {
+            return false;
+        }
+        var targets = new HashSet<List<String>>();
+        return evidence.tables().stream().allMatch(table -> table.successful()
+                && table.rows() != null && table.rows() >= 0
+                && table.transfer() != null && Integer.valueOf(1).equals(table.transfer().schemaVersion())
+                && !table.transfer().customScripts()
+                && table.targetSchema() != null && table.targetTable() != null && !table.targetTable().isBlank()
+                && targets.add(List.of(table.targetSchema(), table.targetTable())));
     }
 }

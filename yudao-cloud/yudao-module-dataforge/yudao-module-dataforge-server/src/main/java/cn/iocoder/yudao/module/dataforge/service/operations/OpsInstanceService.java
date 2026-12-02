@@ -189,6 +189,10 @@ public class OpsInstanceService {
         }
         enrichCreators(List.of(record));
         record.setFlowJson(safeFlow(record.getFlowJson()));
+        if ("PLATFORM".equals(req.getOrigin()) && Set.of("DEVELOPMENT", "DATA_ACCESS", "FULL_SYNC", "ETL",
+                "INTEGRATION").contains(req.getKind())) {
+            record.setVersionId(mapper.selectVersion(req));
+        }
         if ("JOB".equals(req.getKind())) {enrichChildren(record);jobService.populateRuntimeIdentity(record);}
         if ("FULL_SYNC".equals(req.getKind()) && "WIZARD".equals(req.getOrigin())) {
             enrichWizard(record);
@@ -304,6 +308,8 @@ public class OpsInstanceService {
                 case "SUBMITTED_SUCCESS", "DISPATCH", "DELAY_EXECUTION", "SERIAL_WAIT" -> "WAITING";
                 default -> "UNKNOWN";
             });
+            Long version = data.getLong("workflowDefinitionVersion");
+            record.setVersionId(version != null && version > 0 ? version : null);
             record.setStartTime(runtimeTime(data.get("startTime")));
             record.setEndTime(runtimeTime(data.get("endTime")));
             if (record.getStartTime() != null && record.getEndTime() != null) {

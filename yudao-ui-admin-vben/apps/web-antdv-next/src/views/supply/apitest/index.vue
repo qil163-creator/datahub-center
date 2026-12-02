@@ -11,6 +11,7 @@ import {
   ref,
   watch,
 } from 'vue';
+import { useRoute } from 'vue-router';
 
 import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
@@ -61,6 +62,7 @@ interface TestTab {
 const access = useAccessStore();
 const user = useUserStore();
 const { hasAccessByCodes } = useAccess();
+const route = useRoute();
 const canInvoke = computed(() => hasAccessByCodes(['supply:data-api:invoke']));
 const tabs = ref<TestTab[]>([]);
 const selectedId = ref('');
@@ -178,13 +180,14 @@ async function loadCatalog() {
     }
   }
 }
-async function selectApi(rawId: string) {
+async function selectApi(rawId: string, linkedReleaseId?: string) {
   const apiId = parseResourceId(rawId);
   if (!apiId || !active || !canInvoke.value) return;
   const existing = tabs.value.find((tab) => String(tab.draft.apiId) === apiId);
   if (existing) {
     selectedId.value = existing.draft.id;
-    if (!existing.detailError) return;
+    if (!existing.detailError && (!linkedReleaseId || existing.loading
+      || parseResourceId(existing.draft.expectedReleaseId) === linkedReleaseId)) return;
   }
   const item = catalog.value?.apis.find((api) => String(api.id) === apiId);
   const tab =
@@ -215,11 +218,19 @@ async function selectApi(rawId: string) {
       tab.detailError = '返回的接口定义与所选 API 不匹配';
       return;
     }
+    const pinnedReleaseId = parseResourceId(route.query.apiId) === apiId
+      ? parseResourceId(route.query.releaseId)
+      : linkedReleaseId;
+    if (pinnedReleaseId && parseResourceId(detail.activeReleaseId) !== pinnedReleaseId) {
+      tab.detailError = '获批的发布版本已变更，请重新打开资产文档';
+      return;
+    }
     if (!detail.publicUrl?.trim()) {
       tab.detailError = '接口定义缺少访问地址';
       return;
     }
     tab.draft.title = detail.name;
+    tab.draft.expectedReleaseId = detail.activeReleaseId;
     tab.draft.method = detail.method;
     tab.draft.url = detail.publicUrl;
     tab.draft.query = (detail.requestParams ?? []).map((param) =>
@@ -349,8 +360,14 @@ function resetSession() {
   if (active && canInvoke.value) {
     addTab();
     void loadCatalog();
+    openLinkedApi();
   }
 }
+function openLinkedApi() {
+  const id = parseResourceId(route.query.apiId);
+  if (id) void selectApi(id, parseResourceId(route.query.releaseId) ?? undefined);
+}
+watch(() => [route.query.apiId, route.query.releaseId], openLinkedApi);
 watch(
   () => [
     access.accessToken,

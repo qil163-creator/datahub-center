@@ -6,6 +6,7 @@ spring:
       - optional:file:${user.home}/.local/share/datahub/published-query-tls/supply.properties
       - optional:file:${user.home}/.local/share/datahub/published-write-claim-tls/supply-claim.properties
       - optional:file:${user.home}/.local/share/datahub/data-operation-tls/supply.properties
+      - optional:file:./deploy/xxl-job-local/runtime/workflow-local/supply.properties
   cloud:
     nacos:
       server-addr: 152.136.224.218:8848 # Nacos 服务器地址

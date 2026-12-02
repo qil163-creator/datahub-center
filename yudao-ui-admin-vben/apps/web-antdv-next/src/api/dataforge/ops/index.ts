@@ -4,7 +4,8 @@ import { requestClient } from '#/api/request';
 
 export namespace OpsInstanceApi {
   export type Id = number | string;
-  export type Kind = 'DEVELOPMENT' | 'FULL_SYNC' | 'INTEGRATION' | 'JOB';
+  export type DisplayKind = 'DEVELOPMENT' | 'FULL_SYNC' | 'INTEGRATION' | 'JOB';
+  export type Kind = 'DATA_ACCESS' | 'ETL' | DisplayKind;
   export type Origin = 'MANAGED' | 'PLATFORM' | 'SOURCE' | 'WIZARD';
   export type QueueState =
     | 'ACTIVE'
@@ -32,6 +33,8 @@ export namespace OpsInstanceApi {
   }
   export interface Instance extends Identity {
     taskId: Id;
+    versionId?: Id;
+    dsInstanceId?: Id;
     categoryId?: Id;
     taskName: string;
     instanceName: string;

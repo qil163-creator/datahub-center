@@ -41,6 +41,9 @@ public class RunAlertDO extends BaseDO {
     public static final int STATUS_ACKNOWLEDGED = 5;
 
     public static final String EVENT_FAILURE = "FAILURE";
+    public static final String EVENT_MISSED = "MISSED";
+    public static final String EVENT_QUEUED = "QUEUED";
+    public static final String EVENT_NO_OUTPUT = "NO_OUTPUT";
 
     /** 未找到启用接收人时的占位接收人编号 */
     public static final long NO_RECEIVER = 0L;
@@ -64,8 +67,11 @@ public class RunAlertDO extends BaseDO {
     /** 运行实例名称快照 */
     private String runName;
 
-    /** 事件类型：FAILURE */
+    /** 事件类型：FAILURE、MISSED、QUEUED、NO_OUTPUT */
     private String eventType;
+
+    /** 计划时点、目标节点或远端实例的稳定身份。 */
+    private String eventKey;
 
     /** 失败时间 */
     private LocalDateTime occurredTime;

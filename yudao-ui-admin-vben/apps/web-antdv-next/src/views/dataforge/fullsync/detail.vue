@@ -46,6 +46,7 @@ import './fullsync.css';
 defineOptions({ name: 'DataforgeFullSyncDetail' });
 const route = useRoute();
 const router = useRouter();
+const linkedInstanceId = computed(() => typeof route.query.instanceId === 'string' && /^[1-9]\d{0,9}$/.test(route.query.instanceId) ? route.query.instanceId : undefined);
 const { hasAccessByCodes } = useAccess();
 const id = computed(() =>
   typeof route.params.id === 'string' && /^\d+$/.test(route.params.id)
@@ -354,7 +355,7 @@ watch(() => route.query.tab, (value) => {
               <div class="fs-empty">暂无记录</div>
             </template>
           </Table>
-          <InstanceHistory v-else-if="tab === 'instances' && hasInstanceHistory && task" :task-id="task.id" />
+          <InstanceHistory v-else-if="tab === 'instances' && hasInstanceHistory && task" :task-id="task.id" :linked-instance-id="linkedInstanceId" />
           <div v-else class="fs-info-grid">
             <template v-for="(entry, index) in basicInfo" :key="index">
               <div class="fs-description-label">{{ entry[0] }}</div>

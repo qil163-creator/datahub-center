@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据中台全流程自测报告 · 2026-12-02</title>
+<style>
+:root {color-scheme:light;--text:#172236;--muted:#475671;--line:#d5deea;--surface:#f3f6fb;--accent:#164ba3;}
+* {box-sizing:border-box;}
+body {margin:0;background:var(--surface);color:var(--text);font:16px/1.76 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;}
+header {background:#14243d;color:#f5f8ff;padding:48px max(24px,calc((100vw - 1120px)/2));}
+header p {margin:0;color:#bfcee8;font-size:.9rem;font-weight:600;}
+h1 {margin:5px 0 0;font-size:clamp(1.9rem,4vw,2.9rem);line-height:1.26;}
+main {width:min(1120px,calc(100% - 32px));margin:24px auto 64px;}
+nav {display:flex;flex-wrap:wrap;gap:10px;margin:0 0 22px;}
+nav a {padding:5px 12px;border-radius:6px;border:1px solid var(--line);background:#fff;text-decoration:none;}
+a {color:var(--accent);overflow-wrap:anywhere;}
+a:focus-visible {outline:2px solid var(--accent);outline-offset:4px;}
+.section {padding:26px max(14px,3vw);background:#fff;border:1px solid var(--line);border-radius:10px;margin:0 0 20px;}
+h2,h3,h4 {line-height:1.45;}
+h2 {margin:0 0 14px;font-size:1.55rem;}
+h3 {margin:24px 0 10px;font-size:1.12rem;}
+p,ul,ol {margin:10px 0;}
+li {margin:3px 0;}
+table {width:100%;border-collapse:collapse;margin:15px 0;font-size:.95rem;overflow-wrap:anywhere;}
+th,td {border:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top;}
+th {background:#edf3fc;font-weight:700;}
+tr:nth-child(even) td {background:#f9fbfe;}
+code {font:0.9em/1.4 ui-monospace,SFMono-Regular,monospace;background:#f1f5fb;padding:.1em .2em;border-radius:.2em;overflow-wrap:anywhere;}
+@media(max-width:600px){body{font-size:15px;}th,td{padding:6px;}ul,ol{padding-left:1.3em;}main{width:calc(100% - 20px);}}
+@media print {body{background:#fff;font-size:10pt;}header{background:white;color:black;padding:18px 0;}header p{color:#333;}nav{display:none;}main{width:100%;margin:0;}.section{border:0;padding:12px 0;}tr{break-inside:avoid;}h2,h3{break-after:avoid;}}
+</style>
+</head>
+<body>
+<header><p>2026-12-02 · 数据中台开发环境</p><h1>数据中台全流程自测报告</h1></header>
+<main><nav aria-label="报告目录"><a href="#conclusion">测试结论</a>
+<a href="#integration">数据接入、整库同步和运维</a>
+<a href="#modeling">数据建模</a>
+<a href="#fill">数据填报</a>
+<a href="#coverage">入口巡检和覆盖边界</a>
+<a href="#fixtures">保留对象检索</a>
+<a href="#settings">基础管理、系统管理和工作流程</a>
+<a href="#governance">数据质量与治理</a>
+<a href="#sharing">数据资产、集市供需和数据服务</a></nav>
+<section class="section" id="conclusion"><h2>测试结论</h2>
+<p>2026-12-02 · 本机开发环境 <code>http://localhost:5998</code>。使用实际登录会话点击菜单、填写表单、运行任务和审批，页面分标签执行。数据库、网关和日志主要用于核对页面结果及定位原因。外部业务源用本机独立 PostgreSQL 容器装入 3 行合成订单。治理的数据探查和专项接口取证另有标注。</p>
+<p><strong>主链路实跑至资产注册、三行预览和 API 发布。</strong> 资产目录审核、填报审批后的 Doris 合并、维度模型物化及主数据发布在本次环境有阻塞。接入、质量告警、元数据采集及定版均有真实实例结果。页面入口巡检、浏览器完整操作和辅助用例的覆盖分别列出，结果适用于本次账号和运行环境。</p>
+<h3>优先处理的问题</h3>
+<table>
+<thead>
+<tr>
+<th>优先级</th>
+<th>问题</th>
+<th>复现和可信证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>高</td>
+<td>退出后网关未即时撤销会话</td>
+<td>正常退出后 System 即时拒绝，网关验证延迟约 1 分钟。独立登录会话复测确认。</td>
+</tr>
+<tr>
+<td>高</td>
+<td>填报审批通过后 Doris 合并失败</td>
+<td>填报工作项 #15 → 审批通过 → 合并批次 #4，实际 0/1 行，报 <code>Doris WRITE_COPY runtime profile, driver or endpoint is not verified</code>。详见「数据填报」。</td>
+</tr>
+<tr>
+<td>高</td>
+<td>资产目录审核卡在挂接交付</td>
+<td>资产 #68 预览可用，但两次提交审核均被拦截。挂接交付 #12 为待处理、未确认、0 次尝试。资产服务开发配置的 XXL-Job 执行器关闭。</td>
+</tr>
+<tr>
+<td>高</td>
+<td>维度向导无法完成发布必填配置</td>
+<td>维度 #131 保存正常。常用维度向导未提供业务分类；在 ER 图的设计发布入口两次提交均被后端拒绝。通用编辑器有业务分类和分域入口，实测选「产业运行管理」后分域为空。测试模型留为草稿。</td>
+</tr>
+<tr>
+<td>高</td>
+<td>主数据模型发布无法完成</td>
+<td>模型 #18 使用 PostgreSQL 测试目标 #72。发布停在外部结果待核查。开发目标角色没有 public Schema 的 CREATE 权限，权限回查和目标表未创建均已证实。</td>
+</tr>
+<tr>
+<td>高</td>
+<td>数据可视化菜单打开后为空白</td>
+<td>从实际菜单进入 <code>/Visual</code>，等待及刷新均为空。控制台报告找不到路由组件，当前菜单的组件字段为空。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>批量文件入库无法解析系统 CSV</td>
+<td>FTP 目录可浏览，TXT 正确置灰。同一个专用验收 CSV 两次均报读取或解析失败，无法进入结构确认。访问日志 #170586、#170590 的业务码为 <code>1500029003</code>。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>质量复检实例完成后工单仍等待归集</td>
+<td>#41 已检查 3 行且仍有 1 条失败。开发环境的 5 分钟归集作业未安排自动触发，工单 #10 一度停在复检中。只针对 #10 手动归集后，按预期退回处理中。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>整库映射后快速点下一步会误报</td>
+<td>DB Switch #19 选中存在且有效的目标表后立即下一步，提示「请为每张来源表选择一个有效的目标表」。等待目标选项重新加载后再点可过。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>主题域实体列表中状态开关可被固定操作列遮挡</td>
+<td>在实际约 1545 像素宽窗口，点击测试实体的上线开关实际打开「详情」。DOM 命中检查确认开关中心在固定操作列的详情按钮上。使用键盘 Space 可弹出正确确认并上线。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>质量报告维度归类冲突</td>
+<td>#40 的客户编号非空规则归到「准确性」，同一个策略在规则库和画像推荐归到「完整性」。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>整库任务成功运行后未生成可查血缘</td>
+<td>#19 已写入 3 行，#75 无血缘节点/连线，通过现存合成血缘对象确认查询服务可以返回节点和关系。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>已办任务总数、分页和筛选不正确</td>
+<td>页面显示 3 行却显示总计 7；选择「资产数据导出审批」仍列「数据填报」。流程管理的日期过滤也会导致前几页假空。三种表现分别在详情中列出。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>基础来源与贴源建模的来源不可互用</td>
+<td>基础管理新增并启用来源系统 #20，元数据采集可以选择，贴源逻辑表刷新后按名称查为空。建模来源读取独立来源表。为继续测试，贴源模型 #130 使用向导现有的 ODS 来源分类，数据连接仍是专用 #71。</td>
+</tr>
+<tr>
+<td>低</td>
+<td>填报版本列表直接显示时间戳</td>
+<td>采集计划配置中的模板版本下拉实见 <code>V1（REPLACE_SCOPE · 1796200649275）</code>，审批人与填报者无法快速识别版本发布时间。</td>
+</tr>
+<tr>
+<td>待复测</td>
+<td>元数据责任人保存后页面没有自动退出</td>
+<td>#75 的责任人确已保存，等待约 1 分钟仍停留表单。手动返回后回读成功。</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="section" id="integration"><h2>数据接入、整库同步和运维</h2>
+<ol>
+<li>在「基础管理 → 来源系统」新建 <code>全链路自测_20261202_订单来源</code> #20，选择业务系统和已有测试负责人，保存后列表正确回读。数据连接列表可定位源 #71 与目标 #72；实际业务写入限定在带测试前缀的目标表。</li>
+<li>使用「数据研发 → 整库同步 → 新增」。空配置点下一步提示任务名称必填。执行引擎选择 DB Switch，源连接 #71、目标连接 #72，只移动和映射 <code>qa_20261202_orders</code>。页面标出 SeaTunnel 当前缺运行配置，选择禁用。</li>
+<li>配置为手动执行，预检通过、草稿已保存，发布得到同步任务 #19。列表过滤只返回该任务，状态「已上线」。手动任务的周期调度开关禁用。</li>
+<li>「更多 → 执行一次」核对任务名后提交，「更多 → 同步实例」看到 <code>dh_full_sync_19_d1263d843d050247-20261202163256464</code> 成功。应用内日志记录 DBSWITCH 节点、读取 3、确认写入 3。</li>
+<li>从目标数据库独立读回，与源数据逐行一致。另创建 DataX 离线任务草稿 #1018，并进入实际设计画布。表输入、表输出等少量组件可用，Excel、Kafka 等不支持项禁用且标明理由。这个草稿用于验证任务配置，执行保持关闭。</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>id</th>
+<th>customer_code</th>
+<th>amount</th>
+<th>order_status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>QA-A</td>
+<td>120.25</td>
+<td>PAID</td>
+</tr>
+<tr>
+<td>2</td>
+<td>QA-B</td>
+<td>90071992547409.93</td>
+<td>PAID</td>
+</tr>
+<tr>
+<td>3</td>
+<td>NULL</td>
+<td>0.00</td>
+<td>PENDING</td>
+</tr>
+</tbody>
+</table>
+<p>批量文件入口验证了任务名称和至少一个已解析文件的必填规则。使用「选择系统文件」打开 FTP 的验收目录，TXT 置灰，CSV 可选。对已有验收文件 <code>/metadata_accept_20261201/station_sample.csv</code> 实际选择两次，均显示「读取或解析失败，请重试」，无文件进入后续结构确认或落库。后台访问日志 #170586、#170590 对应 <code>1500029003</code>。该路径在 <code>BatchFileService.java:234</code> 统一转换 FTP 下载或存储解析阶段的异常，未记录原始异常。两次请求都未进入受管文件登记，同一份 38 字节样本经项目解析器可读出 2 列 1 行，当前只能定位到 FTP 读取或登记前准备。</p>
+<p>映射检查触发重载的代码位于 <code>dataforge/fullsync/modules/mapping-step.vue:84</code>，校验在 <code>mapping-step.vue:468</code> 和 <code>wizard.vue:494</code>。有效选择造成的临时加载被映射成无效目标提示。</p>
+</section>
+<section class="section" id="modeling"><h2>数据建模</h2>
+<table>
+<thead>
+<tr>
+<th>路径</th>
+<th>浏览器结果</th>
+<th>保留数据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>贴源逻辑表</td>
+<td>从 #71 原表选择专用表，预览识别四字段和金额精度，保存后详情可读。基础管理新增的来源 #20 没有出现在建模专用的来源选择器中，临时用已有 ODS 来源分类完成该轮字段验证。</td>
+<td>#130 <code>ODS_QA_20261202_ORDERS</code></td>
+</tr>
+<tr>
+<td>业务规划</td>
+<td>新建板块，检查命名规则预览并启用。按板块新建主题域。概念模型中录入一个订单实体属性，保存并启用。主题域详情独立新建实际业务对象，通过键盘确认上线后可被维度向导选择。</td>
+<td>数据板块 #41、主题域 #134、概念模型 #10、实体 <code>qa_20261202_orders_entity</code></td>
+</tr>
+<tr>
+<td>维度逻辑表</td>
+<td>选择已上线实际业务对象，向导生成主键。SQL 解析识别 3 个测试列并追加，包含 DECIMAL(20,2)。保存回列表显示 4 个字段，状态开关保持启用。</td>
+<td>#131 <code>DIM_QA_20261202_ORDERS</code></td>
+</tr>
+<tr>
+<td>设计发布与物化</td>
+<td>「发布模型」预检要求先发布设计。进入实际 ER 图双击 #131，点发布、确认，后台两次返回 <code>1500039018</code> 和「请为非贴源层模型选择业务分类后再发布」。维度专用编辑器没有该字段。通用编辑可看见业务分类和分域，当前测试分类的分域无可选项。</td>
+<td>#131 草稿 r0，无发布版本；无物化写入</td>
+</tr>
+</tbody>
+</table>
+<p>确切 API 记录 #170314、#170344。专用逻辑模型保存代码 <code>modeling/logictable/components/logic-editor.vue:516</code>，通用分类字段 <code>modeling/tablemodel/modules/form.vue:843</code>，服务校验 <code>ModelHierarchyResolver.java:472</code>。贴源模型来源读取 <code>dh_modeling_source_system</code>，由 <code>LogicTableServiceImpl.java:277</code> 提供。</p>
+</section>
+<section class="section" id="fill"><h2>数据填报</h2>
+<ol>
+<li>新建模板 #10 <code>ods_qa_20261202_order_fill</code>。默认目标锁定为 Doris ODS #3，前缀 <code>ods_</code>。空表尝试发布，仍保持未发布。配置订单编号和必填备注后发布，版本 V1、快照 #12 可选。</li>
+<li>创建一次性计划 #10，只分配给研发部门的当前测试账号。发布生成个人工作项 #15，所属期 <code>ONCE-10</code>。</li>
+<li>在实际表格工作台用鼠标选择单元格，录入 <code>QA-20261202-ORDER-FILL-1</code>。协同连接正常，未同步数归零。空表提交打开明确的零上报确认，取消后才录入。正常提交须选择审批人，只选本次测试账号。提交后形成不可修改的第 #10 号快照。</li>
+<li>页面先显示「待启动审批」。事件 #5 约 50 秒后自动投递、重试 0 次。审批中心生成一条本次待办，办理页显示正确计划、所属期和一行快照。填写审批意见后通过，页面和后台均回读成功。</li>
+<li>合并记录批次 #4 从「待执行」进入「失败」，策略 <code>REPLACE_SCOPE</code>，计划 1、实写 0，重试计数 1。持久化错误为 <code>Doris WRITE_COPY runtime profile, driver or endpoint is not verified</code>，未定位是哪一项准入检查拒绝。测试提交、审批历史、合并批次和目标表保留。</li>
+</ol>
+<p><strong>独立代码风险。</strong> <code>FillMergeServiceImpl.java:419-425</code> 的 Doris 非事务范围替换先删范围内旧行，<code>FillMergeServiceImpl.java:477</code> 的写入准备随后才检查写入准入。本次目标为新建空表，未观察到存量丢失。旧范围非空且遇到同类失败时，有原数据先删的风险。没有对现有表注入写入失败或执行破坏性测试。</p>
+</section>
+<section class="section" id="coverage"><h2>入口巡检和覆盖边界</h2>
+<p>入口巡检通过实际菜单点击确认路由可达，路由切换时出现的短暂加载文案不计入缺陷。只打开入口的项目不计为完整链路通过。</p>
+<ul>
+<li>研发覆盖研发概览、批量文件入库、离线/实时开发、离线/实时任务、任务实例、作业管理和四类运维实例的入口。主链路专项实际执行整库同步。填报验证到审批和失败合并回执。批量文件落地、实时 CDC、离线多引擎生产式运行、所有节点类型以及实际周期重跑仍需执行级验收。</li>
+<li>建模覆盖数仓分层、事实/汇总/ADS、原子/派生/复合指标、业务限定、指标查询/看板、标准文件检索/登记、数据元及代码表入口。指标计算结果、标准文件导入导出和模型发布后服务未逐个完成。</li>
+<li>资产/服务点击资产概览、数据查询、审批工单、标签、资产使用与价值、资产盘点报告、敏感清单、术语、服务概览、调用记录、接口测试和应用管理入口。数据可视化入口可点击，但停在空工作区。两次导航及主动刷新后，控制台仍报告 <code>Component view not found</code>。当前后端菜单返回路径 <code>/Visual</code> 且组件为空，项目存在 <code>views/report/goview/index.vue</code>。页面未进入图表设计、发布或嵌入流程。资产市场交易与消费授权受目录挂接阻塞。</li>
+<li>高影响或涉及当前真实设置的业务操作仅核对列表或受控样本。例如真实外发、密钥变化、正式账号权限、安全策略开关。系统超管和已存在测试账号本轮用于不同的测试角色，未完成低权限身份与各业务数据范围的全组合。</li>
+</ul>
+</section>
+<section class="section" id="fixtures"><h2>保留对象检索</h2>
+<table>
+<thead>
+<tr>
+<th>范围</th>
+<th>在系统里可见的留存标识</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>基础</td>
+<td>来源系统 #20/#21、集成类目 #1026、测试岗位 #8</td>
+</tr>
+<tr>
+<td>数据接入</td>
+<td>#71/#72 中的 <code>public.qa_20261202_orders</code>、整库同步 #19、DataX 离线草稿 #1018</td>
+</tr>
+<tr>
+<td>建模</td>
+<td>数据板块 #41、主题域 #134、概念模型 #10、业务对象 <code>qa_20261202_orders_entity</code>、贴源 #130、维度 #131</td>
+</tr>
+<tr>
+<td>填报</td>
+<td>模板 #10、模板版本 #12、计划 #10、工作项 #15、提交 #10、合并 #4</td>
+</tr>
+<tr>
+<td>质量与元数据</td>
+<td>对象 #46、任务 #25、实例 #40/#41、问题 #35、告警 #20、工单 #10、采集任务 #26、采集实例 #60、元数据 #75、定版 #82、数据探查 #1</td>
+</tr>
+<tr>
+<td>共享</td>
+<td>资产 #68、挂接交付 #12、需求 #9、API #37、发布快照 #43、调用记录 #106</td>
+</tr>
+<tr>
+<td>主数据</td>
+<td>主数据域 #5、模型 #18，详见治理明细</td>
+</tr>
+</tbody>
+</table>
+<h3>SQL 执行顺序</h3>
+<p>平台开发库未应用版本化迁移。本轮新增的外部源和目标表只在本机 Docker 的独立 <code>sync_source</code> 和 <code>sync_target</code> 中创建。顺序是建源表、装入三条合成记录，再建同结构空目标表，最后由浏览器发布同步并写入。治理专项另在临时 PostgreSQL 18.4 导入当前基线后测试，详见治理明细。</p>
+</section>
+<section class="section" id="settings"><h2>基础管理、系统管理和工作流程</h2>
+<h3>本机登录与入口</h3>
+<ul>
+<li>本机前端 http://localhost:5998，开发网关 48083，System 48081。网关健康检查返回 UP。未登录访问权限信息返回业务码 401。</li>
+<li>开发账号正常登录，权限信息返回 2 个角色、552 个权限项和 8 个一级菜单。一次独立会话模拟错误账号登录，返回“登录失败，账号密码不正确”。随后使用正常账号登录和刷新令牌均成功。</li>
+<li>Native Chrome 登录会话打开首页，页面渲染了基础管理菜单、数据链路看板、待办和未读消息计数。以下通过 Chrome 浏览器按实际用户方式操作并验证。</li>
+</ul>
+<h3>真人路径操作和保留数据</h3>
+<table>
+<thead>
+<tr>
+<th>功能</th>
+<th>从浏览器实际完成的操作</th>
+<th>保留数据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>数据集成类目</td>
+<td>打开新增，空标题提交出现必填提示。补齐名称和说明、保存、按名称搜索、打开详情核对回填。启用中的类目删除按钮置灰。</td>
+<td>#1026 <code>全链路自测_20261202_基础集成类目</code></td>
+</tr>
+<tr>
+<td>来源系统</td>
+<td>新增业务系统，选择部门前负责人控件不可选，选择部门后可以搜索并选择开发环境现有测试负责人。提交后按名称仅命中 1 条，打开详情。</td>
+<td>#21 <code>全链路自测_20261202_合成来源系统</code></td>
+</tr>
+<tr>
+<td>岗位管理</td>
+<td>新增时缺少显示顺序触发必填提示，输入数字 0 后保存。按编码只命中 1 条，修改备注后表格回显修改值。</td>
+<td>#8 <code>全链路自测_20261202_测试岗位</code>，编码 <code>qa_20261202_settings_post</code></td>
+</tr>
+<tr>
+<td>连接器管理</td>
+<td>检查 46 条连接器。搜索空结果后重置恢复列表，并打开一条详情。</td>
+<td>无新增</td>
+</tr>
+<tr>
+<td>文件管理</td>
+<td>打开页面，连接未选择时上传和批量上传置灰。</td>
+<td>无新增</td>
+</tr>
+<tr>
+<td>稽查和清洗规则</td>
+<td>页面加载分别显示 28 条、40 条，确认列表与详情入口。</td>
+<td>无新增</td>
+</tr>
+<tr>
+<td>系统用户管理</td>
+<td>页面看到部门树、用户列表和新增入口，共 25 条。</td>
+<td>无新增</td>
+</tr>
+<tr>
+<td>工作流程审批中心</td>
+<td>已办任务实际显示 3 行和总计 7。选择所属流程「资产数据导出审批」后搜索，3 行仍全部是「数据填报」。</td>
+<td>无新增</td>
+</tr>
+</tbody>
+</table>
+<p>浏览器提交后，按三个新编号再次读取详情，分别核对名称、状态和说明，均与实际保存一致。取证 <code>/tmp/datahub-20261202-settings-retained.log</code>。</p>
+<h3>后端功能取证</h3>
+<p>以下是实际调用本机网关的结果。列表调用用于确认页面数据契约，用户操作与边界验证另列。</p>
+<table>
+<thead>
+<tr>
+<th>范围</th>
+<th>实测结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>基础管理 20 个查询</td>
+<td>20 个返回业务码 0。来源系统 2 条、连接器 46 条、可选连接器 46 条、文件连接 1 个、稽查规则 28 条、稽查维度 5 个、稽查策略 26 个、清洗规则和策略各 40 条。11 个类目均应答，填报类目和主数据推送类目当时为空。</td>
+</tr>
+<tr>
+<td>系统管理 31 个查询</td>
+<td>31 个返回业务码 0。覆盖个人资料、用户、角色、菜单、部门、岗位、字典及数据、短信渠道/模板/日志、邮件账号/模板/日志、站内信模板/记录/个人列表/未读计数、公告、操作/登录日志、OAuth 应用/令牌、三方应用/用户、地区、API 访问/错误日志、文件配置/列表和配置管理。</td>
+</tr>
+<tr>
+<td>工作流程 13 个查询</td>
+<td>13 个返回业务码 0。覆盖流程模型、表单、分类、用户分组、监听器、表达式、实例、任务、发起候选、我的流程、待办、已办和抄送。已办列表存在下列分页和筛选缺陷。</td>
+</tr>
+<tr>
+<td>文件管理</td>
+<td>读取已有文件连接，根目录汇总成功，目录树返回 2 项，根路径第一页返回 3 个条目。</td>
+</tr>
+<tr>
+<td>稽查规则</td>
+<td>对合成表名和 contact_name 字段预览 PostgreSQL 非空规则，返回统计 SQL 与问题数据 SQL，均约束了 NULL 或空字符串。只生成预览，无数据写入。</td>
+</tr>
+<tr>
+<td>清洗规则</td>
+<td>用 <code>STRING_FILL_NULL</code> 对自造 JSON 的两行在线试算，空值变为 <code>TEST</code>，原非空值保持 <code>ok</code>。非法 JSON 返回业务错误 1900014005，提示“样例数据须为合法 JSON 数组”。</td>
+</tr>
+</tbody>
+</table>
+<h3>已复现问题</h3>
+<table>
+<thead>
+<tr>
+<th>建议优先级</th>
+<th>问题</th>
+<th>复现和影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>高</td>
+<td>退出会话在网关延迟生效</td>
+<td>正常登录并读取一次权限信息后退出，退出接口返回 true，System 直连立即返回 401，更新令牌也立即被系统拒绝。相同测试会话经网关继续访问受保护的权限信息，退出后 59.6 秒仍返回业务码 0，62.1 秒后首次实测为 401。网关 TokenAuthenticationFilter 使用 1 分钟异步刷新缓存，未随本次退出更新。附定时复测日志。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>已办任务分页总数失真，部分页显示为空</td>
+<td>系统管理 → 工作流程 → 审批中心 → 已办任务。浏览器实见每页 20 条时只显示 3 行，页脚总计 7。此前后台每页 10 条时实返 3 条、分页总数 6。后台按每页 1 条复测时，第 1、3、5 页各 1 条且总数 6，第 2、4、6 页为空且总数变为 0。BpmTaskServiceImpl 先按原查询计数和分页，再在内存中过滤发起人节点及时间。当前页为空时 BpmTaskController 又抹掉原总数。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>流程任务的日期筛选导致首屏误报无记录</td>
+<td>流程管理 → 流程任务。选择已有 12 条记录的日期，每页 50 条时显示 12 条而总数 18。把页容量改为 3，首页和第 2 页都没有数据且总数 0，第 3 页开始出现符合条件的记录。管理列表同样在计数和分页之后才过滤日期。</td>
+</tr>
+<tr>
+<td>中</td>
+<td>已办任务的所属流程与流程分类筛选无效</td>
+<td>浏览器选择「资产数据导出审批」后，搜索结果仍为 3 条「数据填报」。已办页面表单同时提供「流程分类」。通过相同查询接口逐一传入两个实际所属流程选项、两个实际分类选项，均返回未筛选的同一批任务。任务名称筛选作为对照有效。BpmTaskPageReqVO 接收两个字段，已办查询实现缺少相应条件。</td>
+</tr>
+</tbody>
+</table>
+<p>补充取证文件：<code>/tmp/datahub-20261202-settings-probe.json</code>、<code>/tmp/datahub-20261202-settings-focus.log</code>、<code>/tmp/datahub-20261202-settings-rule-bpm.log</code> 、<code>/tmp/datahub-20261202-settings-bpm-date.log</code> 和 <code>/tmp/datahub-20261202-settings-session.log</code>，均不含令牌或账号密码。</p>
+<h3>回归用例</h3>
+<p>使用项目指定的 Node 24.16.0 运行认证、来源系统、连接器、文件管理、类目、站内信链接和稽查规则的现有前端 Vitest，共 16 个文件、118 项，15 个文件、116 项通过。认证用例的两个断言失败，测试只预期传 URL，当前实现还传了 <code>isVisitTenant: false</code> 请求头配置。两种 ID 的转换断言通过，实际登录也通过。日志 <code>/tmp/datahub-20261202-settings-vitest-node24.log</code>。</p>
+<h3>尚未用实际操作走完的场景</h3>
+<ul>
+<li>批量删除、账号密码修改、真实权限配置，保留既有数据与配置，本轮未操作。</li>
+<li>邮件、短信、三方登录对接完成列表查询，未触达外部通知或第三方账号。</li>
+<li>流程分类、流程表单、审批动作等其余 BPM 系统功能记录为列表和数据核对。独立的审批发起、回退和抄送链未在本节执行。</li>
+<li>11 类类目均检查了实时列表，实际新增/详情交互本节覆盖数据集成类目。</li>
+</ul>
+</section>
+<section class="section" id="governance"><h2>数据质量与治理</h2>
+<h3>已实际走过的浏览器流程</h3>
+<table>
+<thead>
+<tr>
+<th>用例</th>
+<th>操作与结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GQ-01 质量任务必填</td>
+<td>数据治理 → 数据质量 → 质量任务 → 新增。首步空白直接下一步，页面分别提示选择所属类目和输入任务名称。</td>
+</tr>
+<tr>
+<td>GQ-02 质量抽查</td>
+<td>新增任务 <code>全链路自测_20261202_质量任务</code>，所属类目为河道水情，采用手动执行。选择 PostgreSQL 源连接 #71（DB Switch 验证源库）、public、<code>qa_20261202_orders</code>。检查对象 <code>全链路自测_20261202_订单检查对象</code> #46。选规则 203「必填字段非空校验」检查 <code>customer_code</code>。真实抽查在问题数据页签只显示 id=3，正常数据页签显示 id=1 和 id=2。</td>
+</tr>
+<tr>
+<td>GQ-03 正式运行与产物</td>
+<td>从任务 #25 行的「更多 → 执行一次」提交。实例监控先显示 #40「排队中」。后端回查确认默认延迟 1 分钟后，任务实例成功执行，检查 3 行、通过 2 行、失败 1 行、合格率 66.67%，报告实例 #40，问题数据 #35、严重/未处理告警 #20。问题明细从源库读到 id=3、customer_code=null、amount=0.00、order_status=PENDING。合法条件筛除该行时结果 0 条。</td>
+</tr>
+<tr>
+<td>GQ-04 问题数据派发</td>
+<td>从「问题数据」#35 的更多操作创建 <code>全链路自测_20261202_订单客户编码整改</code>，选择本次测试的现有管理员责任人 #1。页面确认后对话框关闭，网关回查工单 #10 创建成功、状态 PENDING，关联 1 条问题。后续从页面认领、提交说明并发起复检。复检保留为实例 #41、提交 #12、复检记录 #11，复检执行结果仍为 3 行、通过 2 行、失败 1 行。自动汇总未运行，随后在本机 XXL-Job 管理页面对任务 #16 按工单参数 10 执行一次，专用日志 #42248。复检结论 FAIL、证据可比，页面回到「处理中」，未误判通过或关闭。</td>
+</tr>
+<tr>
+<td>GG-01 单表元数据采集</td>
+<td>数据治理 → 元数据管理 → 采集任务 → 新增结构化采集任务。任务 <code>全链路自测_20261202_订单元数据采集</code> #26，来源系统 #20，连接 #71，选自定义库 public，打开高级范围并限定单表 <code>qa_20261202_orders</code>。新任务默认为关闭，执行一次禁用；打开任务状态后可手动执行，保持定时调度关闭。</td>
+</tr>
+<tr>
+<td>GG-02 元数据详情与检索</td>
+<td>采集实例 #60 显示成功，采集 1 张表、4 个字段。最新元数据 #75，结构快照 #82（v1.0.0），字段为 <code>id</code>、<code>customer_code</code>、<code>amount</code>、<code>order_status</code>。页面详情能显示实际字段及类型，网关检索精确返回 #75，结构影响 API 正常响应。</td>
+</tr>
+<tr>
+<td>GG-03 元数据发布校验</td>
+<td>#75 无业务责任人时，从发布开关及单选批量发布两条正常入口尝试，服务端校验拒绝且发布状态保留关闭。代码明确要求表注释与业务责任人。随后测试协作者填写责任人 #1 并经浏览器发布，API 回查发布状态=1。从「版本与变更」确认定版为 #82 v1.0.0。详情和定版详情分别回查均返回发布状态=1、已定版、版本 v1.0.0、状态修订号 2。</td>
+</tr>
+</tbody>
+</table>
+<h3>主数据及数据安全页面</h3>
+<ul>
+<li>主数据页面实际打开主数据域、主数据模型、主数据维护、编码规则、主数据审批、变更日志和主数据推送。新增并保留订单主数据域 #5，编码 <code>QAORDERS20261202</code>。从同步目标库 #72 的订单表拾取全部 4 个字段及主键，保存模型 #18 <code>qa_20261202_master_orders</code>，详情回显草稿和四个字段。</li>
+<li>在 UI 启动模型 #18 发布。目标库 <code>sync_target</code> 下未创建 <code>public.qa_20261202_master_orders</code>，<code>sample_writer</code> 对 public 的 CREATE 权限为 false。页面刷新后持续显示「发布待核查」，再次发布被阻止，核查发布仍提示失败。当前连接可写入既有同步表，创建新表需要具备 DDL 权限的测试连接。</li>
+<li>页面逐项打开数据分级、数据分类、脱敏规则库、脱敏白名单、静态脱敏、敏感识别规则、敏感字段打标、访问审计、敏感清单、动态脱敏、数据权限、密钥管理、异常访问，共 13 个。动态脱敏的「策略试算」用已存在的合成表 #67 验证，选择数据查询场景后显示 2 个字段会脱敏，示例结果 139****1234。</li>
+</ul>
+<h3>真实数据探查</h3>
+<ul>
+<li>通过正式接口对同一元数据 #75 发起本次数据探查，保留记录 #1。成功抽查 3 行、4 列，<code>customer_code</code> 空值 1 行，空值率 0.333333，<code>amount</code> 最大值原样返回 90071992547409.93。与质量报告对照，探查建议将 <code>NOT_NULL_VALIDATION</code> 归入完整性。</li>
+</ul>
+<h3>问题与边界</h3>
+<table>
+<thead>
+<tr>
+<th>严重度</th>
+<th>现象</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>中</td>
+<td>必填字段非空校验在质量报告被计入准确性，完整性保持空。相同策略在内置非空规则与画像推荐被标记为完整性。统计入口的规则分类不一致。</td>
+<td>报告实例 #40 显示 ACCURACY 的 1 条异常、COMPLETENESS 的规则数为 0。任务目录代码 203 在后端 <code>QualityTaskEvaluationService.java:101</code>、前端 <code>quality/task/data.ts:30</code> 定义为 ACCURACY。画像 <code>ProfileRuleRecommender.java:59</code> 和基线规则 <code>BUILTIN_NOT_NULL</code> 使用 COMPLETENESS。</td>
+</tr>
+<tr>
+<td>覆盖缺口</td>
+<td>DB Switch 全量同步任务 #19 真实复制 3 行后，源表元数据 #75 定位血缘为空，按表名检索与按本次前缀检索上报来源均为空。</td>
+<td>回查 <code>lineage/node/resolve?metaTableId=75</code>、<code>lineage/node/search?keyword=qa_20261202_orders</code>、<code>lineage/source/page</code>。现有集成任务采集器读取离线和实时集成画布，数据同步采集器读取旧同步记录。DB Switch 全量同步使用独立向导执行，本次未观察到对应血缘上报。同环境已有专用血缘测试表正对照可定位节点，返回 2 个节点、1 条边和 1 条下游影响，说明查询链路可用。</td>
+</tr>
+<tr>
+<td>影响闭环</td>
+<td>复检汇总未配置自动调度。质检复检实例已结束，工单一直显示「复检中」。</td>
+<td>本机 XXL-Job 作业 #16 是 NONE / STOP。实例 #41 结束后跨过 03:50，#10 仍处于 RECHECKING。登录调度页面仅手动执行参数 10 后回到处理中，证明汇总逻辑可运行。该作业周期配置维持原状态。</td>
+</tr>
+<tr>
+<td>低</td>
+<td>模型发布失败后的诊断不够具体。页面停留在二次确认，关闭确认框并刷新才看得到「发布待核查」。</td>
+<td>模型 #18 的测试连接没有 public 建表权限。后端捕获 DDL 错误，仅记录 RuntimeException 并转入待核查。核查实际查询发现物理表不存在，无法继续按该连接发版。</td>
+</tr>
+<tr>
+<td>待复现</td>
+<td>业务认责「确定并退出」操作后，协作者观察到页面仍停留在表单。手动返回列表后责任人已成功保留。</td>
+<td>#75 责任人 #1 的回查成功，页面自动退出暂未在另一张 QA 表重复操作。</td>
+</tr>
+<tr>
+<td>测试回归</td>
+<td>两个前端测试组件不能可信地作为验收证据。稽查/清洗规则目录测试 11 条统一被 mock 生命周期异常阻断；代码表列表批量删除用例 mock 缺少新版 <code>@vben/common-ui</code> 的 <code>confirm</code>，出现未处理错误。</td>
+<td>前端 Vitest 治理目录 113 文件、767 条，111 文件通过，755 通过、12 失败、1 个未处理错误。对同两文件单独复跑得到 12 失败、3 通过、1 错误。两处均发生在测试装配，目前未观察到相同的页面故障。另运行治理 API 客户端契约，18 个文件、68 条全部通过。</td>
+</tr>
+</tbody>
+</table>
+<h3>辅助接口与自动化范围</h3>
+<ul>
+<li>网关辅助覆盖首轮 57 个请求，55 个成功。补齐角色参数后查询成功。另一条定版查询先收到预期的未定版错误，在 UI 定版后转为成功。网关已读回治理概览、稽查规则和清洗规则、质量规则/规则集/检查对象/任务模板/报告汇总/问题行/修复单列表/问题工单列表及统计/质量评分/简报/告警、采集任务及实例/元数据/文件元数据/快照/标签/画像、分级分类/识别规则/字段打标/规则库/白名单/静态任务/动态场景/访问日志和告警/密钥状态/角色数据权限、主数据域/编码规则/模型/维护/相似匹配/审批/变更日志/推送和推送类目、标准文件/数据元/代码表/业务术语。已核对主数据相似匹配的接口，当前账号菜单记录设为隐藏。</li>
+<li>动态脱敏针对合成订单表 #75 和合成示例值预览成功。DATA_QUERY 场景已启用，四个未打敏感标签的字段按原样显示。已有角色授权、密钥、动态脱敏场景、审批策略没有被改写；已另对已有合成表 #67 做正对照，用合成示例值命中规则并显示为 139****1234。两项均是动态策略预览。</li>
+<li>后端聚焦 Maven 29 类实跑 250 条通过、192 条初次因需要指定 PostgreSQL 而跳过。随后使用独立 PostgreSQL 18.4 容器导入最终基线，质量 SQL 2/2、元数据采集 13/13、维护 28/28 通过。工单复检首次 309/330 通过，21 条因测试夹具把数据库会话设为 Asia/Shanghai，同时使用 JVM 本地纽约时间造复检记录。夹具会将复检读取误判为早于提交。在另一独立 PostgreSQL 容器对齐 JVM 时区后，原失败的 21 条全部通过。</li>
+<li>当前范围内没有跑完主数据发布成功后维护/审批/推送、切换不同角色的数据安全授权、实际静态脱敏、文件采集、标准关联/导入/导出和生产式定时任务。工单实际执行了故意保留缺陷的复检，工单的正向修复及验收由隔离 PostgreSQL 自动化覆盖。相关列表/API 可用与完成对应流程是两种证据。</li>
+<li>实测数据保留。主源表的空编码行保持原状，便于复现质量检核和工单复检。各项用例日志仅用于团队合并，避免附带登录材料或其他数据。</li>
+</ul>
+<h3>SQL 执行顺序</h3>
+<ul>
+<li>只在两个隔离 PostgreSQL 18.4 临时测试库导入当前 <a href="/Users/lizhiqi/Documents/Workspace/DevSpace/datahub_projects/project-git/datahub-center/yudao-cloud/sql/postgresql/datahub-center.sql">datahub-center.sql</a>，随后运行真实数据库测试。运行中的数据中台数据库仅通过正常业务页面写入本次治理测试数据。</li>
+</ul>
+</section>
+<section class="section" id="sharing"><h2>数据资产、集市供需和数据服务</h2>
+<p>在 <code>http://localhost:5998/</code> 用已登录管理员会话点击实际页面。数据写入均通过浏览器。后台日志、开发库只读回查和本机网关匿名请求补充了核对证据。资产服务、供应服务和网关的健康检查和就绪检查均为 <code>UP</code>；无登录访问集市专题和 API 管理列表均返回 <code>401 账号未登录</code>。</p>
+<h3>页面用例</h3>
+<table>
+<thead>
+<tr>
+<th>用例</th>
+<th>结果</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>我的需求必填检查</td>
+<td>通过</td>
+<td>未填标题和说明点击确认后仍在表单，未创建记录。</td>
+</tr>
+<tr>
+<td>我的需求创建草稿、发布、需求大厅查看和详情回读</td>
+<td>通过</td>
+<td><code>全链路自测_20261202_订单共享需求</code>（ID <code>9</code>，单号 <code>DEM2026120200000009</code>）。从草稿变为已发布，需求大厅可查看同一记录，合成订单说明可回读。</td>
+</tr>
+<tr>
+<td>API 新增、同步目标库单表配置、只读试调、保存</td>
+<td>通过</td>
+<td>在 <code>DB Switch 验证目标库</code> #72 上选择 <code>qa_20261202_orders</code>。试调返回 3 条，其中金额准确显示 <code>90071992547409.93</code>，试调编号 <code>2128045322214195200</code>。API #37 为 POST <code>/qa/20261202/orders</code>，采用 AppKey 认证。</td>
+</tr>
+<tr>
+<td>API 发布预检、确认发布、发布历史</td>
+<td>通过</td>
+<td>API #37 上线，快照 #43、修订 <code>1</code>、版本 <code>v1.0.0</code> 生效。预检提示保存前的试调未关联当前已保存配置，发布历史试调证据为无记录。</td>
+</tr>
+<tr>
+<td>外部调用未携带 AppKey</td>
+<td>通过</td>
+<td>普通 POST 本地网关 <code>/supply/gateway/services/v1.0.0/qa/20261202/orders</code> 返回业务码 <code>1500040012</code> 和「缺少请求头 X-AppKey」；调用记录 #106 为 <code>APP_GATEWAY</code>，拒绝阶段 <code>AUTH</code>。</td>
+</tr>
+<tr>
+<td>最新元数据修改责任人、发布、定版</td>
+<td>部分通过</td>
+<td>#75 负责人保存后点击「确认并退出」，后端约 569ms 结束请求并持久化，浏览器仍停在编辑页，按钮持续禁用约一分钟。点击「返回列表」后可回读负责人；发布开关实际为开。进入「版本与变更」定版，快照 #82 <code>v1.0.0</code> 可回读。</td>
+</tr>
+<tr>
+<td>从已发布元数据注册资产</td>
+<td>通过</td>
+<td>仅发布时按同一精确表名搜索无候选；快照定版后出现未注册项。选中并注册，资产 #68 <code>全链路自测_20261202_合成订单资产</code> 挂接 #71 源表。</td>
+</tr>
+<tr>
+<td>资产详情和数据预览</td>
+<td>通过</td>
+<td><a href="http://localhost:5998/asset/market/map/detail/68">资产地图详情</a> 显示表名和 4 字段。预览能读取 3 条，金额显示 <code>90071992547409.93</code>。</td>
+</tr>
+<tr>
+<td>修改资产分类和共享条件</td>
+<td>通过</td>
+<td>资产 #68 设置为「测试」分类、「有条件共享」，范围仅合成订单。再次评估，分类和共享属性的缺项已消失。</td>
+</tr>
+<tr>
+<td>资产目录提交审核和集市上架</td>
+<td>阻塞</td>
+<td>页面提示「目录挂接尚未全部确认，请稍后刷新或联系管理员核查」。两次提交均未生成版本，集市上架、需求匹配、共享申请审核和消费授权仍待此步骤。</td>
+</tr>
+</tbody>
+</table>
+<h3>发布阻塞定位</h3>
+<ol>
+<li>资产 #68 的主技术关联在页面上已显示 <code>qa_20261202_orders</code>。开发库只读查询显示挂接交付 #12 对应元数据 #75、来源修订 <code>1</code>，状态 <code>PENDING</code>、回执 <code>UNCONFIRMED</code>、尝试次数 <code>0</code>、无错误；无该资产的目录版本记录。</li>
+<li>资产服务日志在 <code>03:38:32</code> 和 <code>03:40:08</code> 两次记录 <code>POST /admin-api/asset/data-asset/catalog-version/submit</code> 进入 <code>AssetCatalogLinkService.assertSettled:99</code> 重复拦截。第二次使用已补齐分类和共享条件后的目录修订 <code>1</code>。<a href="/Users/lizhiqi/logs/asset-server.log:2614">/Users/lizhiqi/logs/asset-server.log</a></li>
+<li>注册保存挂接意图；<code>assetCatalogReconcileJob</code> 消费队列和对账。运行着的资产服务使用 <code>local</code>，本地 YAML 明确 <code>xxl.job.enabled=false</code>，导入的资产任务属性仅配置供应 TLS，当前未见该执行器的启动注册日志。本次记录始终为零尝试，问题定位于开发环境的挂接交付调度。保留待交付证据，未手工推进状态。<a href="/Users/lizhiqi/Documents/Workspace/DevSpace/datahub_projects/project-git/datahub-center/yudao-cloud/yudao-module-asset/yudao-module-asset-server/src/main/java/cn/iocoder/yudao/module/asset/service/dataasset/AssetRegistrationWriter.java:49">AssetRegistrationWriter.java</a> <a href="/Users/lizhiqi/Documents/Workspace/DevSpace/datahub_projects/project-git/datahub-center/yudao-cloud/yudao-module-asset/yudao-module-asset-server/src/main/java/cn/iocoder/yudao/module/asset/job/dataasset/AssetCatalogReconcileJob.java:22">AssetCatalogReconcileJob.java</a> <a href="/Users/lizhiqi/Documents/Workspace/DevSpace/datahub_projects/project-git/datahub-center/yudao-cloud/yudao-module-asset/yudao-module-asset-server/src/main/resources/application-local.yaml:106">application-local.yaml</a></li>
+</ol>
+<h3>库内保留和覆盖边界</h3>
+<ul>
+<li>保留资产 #68（未发布）、挂接交付 #12（待处理）、需求 #9（已发布）、API #37（上线）、发布快照 #43 和网关日志 #106。资产从 #71 读源表，API #37 从 #72 读已同步的目标表。</li>
+<li>资产概览、资产运营、敏感清单、术语、标签、集市收藏、导出、消费授权、需求验收、跨角色审批、应用凭据、授权应用调用、服务概览、回滚、其他 API 配置方式未逐项完成真实浏览器写操作。现有共享测试只涵盖相应的用例和环境条件。</li>
+<li>前端补充回归 94 个文件中 92 个通过，实际运行 992 条均通过，另 2 个测试文件在收集阶段报错。资产地图详情测试缺 <code>@vben/hooks.useAppConfig</code> 模拟导出；ETL API 向导测试缺 <code>@vben/utils.createApiEncrypt</code> 模拟导出。这两个是测试加载问题，页面问题以上面的观察为准。</li>
+<li>两轮后端补充回归构建成功，1,022 条通过，50 条 PostgreSQL 授权用例缺专用隔离库而跳过。覆盖资产注册/快照/目录、需求、集市审批和 API 试调、发布、读取、授权策略。</li>
+</ul>
+</section>
+</main>
+</body>
+</html>

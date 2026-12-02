@@ -86,7 +86,7 @@ class MetadataMaintenancePostgreSqlTest {
         SingleTenantPostgreSqlFixture.copyCurrentTables(control, schema, List.of(
                 "dh_governance_meta_db", "dh_governance_meta_table", "dh_governance_meta_column",
                 "dh_governance_meta_tag", "dh_governance_meta_tag_rel", "dh_governance_meta_change",
-                "dh_governance_meta_table_snapshot", "dh_governance_meta_collect_task",
+                "dh_governance_meta_table_snapshot", "dh_governance_meta_collect_task", "dh_governance_meta_change_alert",
                 "dh_governance_meta_collect_instance", "dh_governance_meta_collect_log",
                 "dh_governance_standard_element",
                 "dh_governance_standard_mapping"));
@@ -106,6 +106,7 @@ class MetadataMaintenancePostgreSqlTest {
         GlobalConfigUtils.getGlobalConfig(config).setMetaObjectHandler(new DefaultDBFieldHandler());
         for (Class<?> mapper : List.of(MetaDbMapper.class, MetaTableMapper.class, MetaColumnMapper.class,
                 MetaTagMapper.class, MetaTagRelMapper.class, MetaChangeMapper.class,
+                cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaChangeAlertMapper.class,
                 MetaTableSnapshotMapper.class, MetaCollectTaskMapper.class,
                 MetaCollectInstanceMapper.class, MetaCollectLogMapper.class,
                 StandardElementMapper.class, StandardMappingMapper.class)) {
@@ -157,6 +158,41 @@ class MetadataMaintenancePostgreSqlTest {
         if (control != null && schema != null) {
             control.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
         }
+    }
+
+    @Test
+    void schemaRiskAlertsGroupOnlyObservedBreakingChangesAndKeepIdempotentDelivery() {
+        jdbc.update("UPDATE dh_governance_meta_table SET tech_leader_user_id = 9, business_leader_user_id = 9 WHERE id = 10");
+        jdbc.update("""
+                INSERT INTO dh_governance_meta_change
+                  (instance_id, change_source, table_id, object_id, object_type, change_type, property, before_value, after_value)
+                VALUES (81, 1, 10, 100, 3, 3, NULL, 'customer_name', NULL),
+                       (81, 1, 10, 100, 3, 2, 'LENGTH', '80', '20'),
+                       (81, 1, 10, 100, 3, 2, 'LENGTH', '20', '80'),
+                       (81, 1, 10, 100, 3, 2, 'PRECISION', '3e1', '2'),
+                       (81, 1, 10, 100, 3, 2, 'DATA_TYPE', 'varchar', 'integer'),
+                       (81, 2, 10, 100, 3, 3, NULL, 'hand_edit', NULL)
+                """);
+        var alerts = session.getMapper(MetaChangeAlertMapper.class);
+        assertEquals(1, alerts.enqueue(81L, 8L));
+        assertEquals(0, alerts.enqueue(81L, 8L));
+        assertEquals(81L, alerts.selectLatestInstanceId(10L));
+        assertEquals(3, alerts.selectRiskChanges(10L, 81L).size());
+        var first = alerts.claim("first");
+        assertEquals(9L, first.getReceiverId());
+        assertEquals(3, first.getChangeCount());
+        assertEquals(1, first.getAttempts());
+        assertNull(alerts.claim("other"));
+        assertEquals(0, alerts.finish(first.getId(), "other", 45L));
+        assertEquals(1, alerts.finish(first.getId(), "first", null));
+        jdbc.update("UPDATE dh_governance_meta_change_alert SET next_attempt_at = CURRENT_TIMESTAMP - interval '3 minutes'");
+        var retry = alerts.claim("retry");
+        assertEquals(first.getId(), retry.getId());
+        assertEquals(2, retry.getAttempts());
+        assertEquals(1, alerts.finish(first.getId(), "retry", 45L));
+        var sent = alerts.selectDelivery(10L, 81L).getFirst();
+        assertEquals("DELIVERED", sent.getStatus());
+        assertEquals(45L, sent.getMessageId());
     }
 
     @Test
@@ -917,6 +953,7 @@ class MetadataMaintenancePostgreSqlTest {
             var worker = new MetaCollectExecutor();
             wire(worker, "instanceMapper", MetaCollectInstanceMapper.class); wire(worker, "taskMapper", MetaCollectTaskMapper.class);
             wire(worker, "logMapper", MetaCollectLogMapper.class); ReflectionTestUtils.setField(worker, "queue", queue);
+            wire(worker, "changeAlerts", cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaChangeAlertMapper.class);
             ReflectionTestUtils.setField(worker, "transactionTemplate", tx); ReflectionTestUtils.setField(worker, "diffEngine", engine());
             var permissions = mock(cn.iocoder.yudao.module.system.api.permission.PermissionApi.class);
             when(permissions.hasAnyPermissions(eq(9L), any(String.class))).thenReturn(cn.iocoder.yudao.framework.common.pojo.CommonResult.success(true));
@@ -950,6 +987,8 @@ class MetadataMaintenancePostgreSqlTest {
             assertNull(result.getErrorType()); assertNull(result.getRemark()); assertNull(result.getFailDetail());
             assertEquals(List.of(1, 1, 1, 2, 1, 1), List.of(result.getTableAdd(), result.getTableUpdate(), result.getTableDelete(),
                     result.getColumnAdd(), result.getColumnUpdate(), result.getColumnDelete()));
+            assertTrue(jdbc.queryForObject("SELECT count(*) FROM dh_governance_meta_change_alert WHERE instance_id = ?",
+                    Integer.class, id) > 0);
             assertEquals(java.util.Map.of("tableAdd", 1, "tableUpdate", 1, "tableDelete", 1, "columnAdd", 2,
                     "columnUpdate", 1, "columnDelete", 1, "failCount", 0), JsonUtils.parseObject(result.getReport(), java.util.Map.class));
             assertTrue(session.getMapper(MetaCollectLogMapper.class).selectListByInstanceId(id).stream()

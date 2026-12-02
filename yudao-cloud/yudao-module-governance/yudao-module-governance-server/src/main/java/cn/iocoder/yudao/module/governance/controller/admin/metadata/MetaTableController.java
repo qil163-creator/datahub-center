@@ -5,11 +5,13 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.governance.controller.admin.metadata.vo.object.*;
 import cn.iocoder.yudao.module.governance.service.metadata.MetaObjectService;
+import cn.iocoder.yudao.module.governance.service.metadata.MetaSchemaImpactService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -31,6 +33,9 @@ public class MetaTableController {
 
     @Resource
     private MetaObjectService objectService;
+
+    @Resource
+    private MetaSchemaImpactService schemaImpact;
 
     /**
      * 获得表元数据分页。
@@ -179,6 +184,14 @@ public class MetaTableController {
     @PreAuthorize("@ss.hasPermission('governance:meta-table:query')")
     public CommonResult<PageResult<MetaChangeRespVO>> getChangePage(@Valid MetaChangePageReqVO pageReqVO) {
         return success(objectService.getChangePage(pageReqVO));
+    }
+
+    @GetMapping("/schema-impact")
+    @Operation(summary = "核查元数据表的结构变更影响和站内通知")
+    @PreAuthorize("@ss.hasPermission('governance:meta-table:query')")
+    public CommonResult<MetaSchemaImpactRespVO> getSchemaImpact(@RequestParam("tableId") @Positive Long tableId,
+            @RequestParam(value = "instanceId", required = false) @Positive Long instanceId) {
+        return success(schemaImpact.read(tableId, instanceId));
     }
 
     /**

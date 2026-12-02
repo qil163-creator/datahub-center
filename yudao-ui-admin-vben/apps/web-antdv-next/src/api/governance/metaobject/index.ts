@@ -209,6 +209,23 @@ export namespace GovernanceMetaObjectApi {
     createTime?: number;
   }
 
+  export interface SchemaImpactReference {
+    id: Id;
+    name?: string;
+    detail?: string;
+  }
+
+  export interface SchemaImpact {
+    instanceId?: Id;
+    changes: Array<Pick<Change, 'afterValue' | 'beforeValue' | 'changeType' | 'id' | 'property'> & { name: string }>;
+    deliveries: Array<{ messageId?: Id; recipientId: Id; status: 'DELIVERED' | 'FAILED' | 'PENDING' | 'SENDING' | 'UNASSIGNED' }>;
+    downstream: SchemaImpactReference[];
+    tasks: SchemaImpactReference[];
+    assets: SchemaImpactReference[];
+    apis: SchemaImpactReference[];
+    coverage: string[];
+  }
+
   /** 表业务属性维护 */
   export interface TableBizUpdate {
     id: Id;
@@ -420,6 +437,17 @@ export function getMetaChangePage(params: PageParam) {
   return requestClient.get<PageResult<GovernanceMetaObjectApi.Change>>(
     '/governance/meta-table/change-page',
     { params },
+  );
+}
+
+export function getMetaSchemaImpact(
+  tableId: GovernanceMetaObjectApi.Id,
+  instanceId?: GovernanceMetaObjectApi.Id,
+  signal?: AbortSignal,
+) {
+  return requestClient.get<GovernanceMetaObjectApi.SchemaImpact>(
+    '/governance/meta-table/schema-impact',
+    { params: { tableId, instanceId }, signal, silentError: true },
   );
 }
 

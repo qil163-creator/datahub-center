@@ -9,6 +9,8 @@ import java.util.List;
 @Data
 public class ApiTestDetailRespVO {
 
+    private Long activeReleaseId;
+
     private Long id;
 
     private String name;

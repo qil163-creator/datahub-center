@@ -62,6 +62,7 @@ import {
   PUBLISH_STATUS_OPTIONS,
 } from '../data';
 import ColumnBizForm from './column-biz-form.vue';
+import MetaSchemaImpact from './schema-impact.vue';
 import TableBizForm from './table-biz-form.vue';
 import { useMetaTagEditor } from './use-meta-tag-editor';
 
@@ -86,6 +87,8 @@ const detailError = ref('');
 const changesError = ref('');
 const changesLoading = ref(false);
 const activeTab = ref('base');
+const impactVisible = ref(false);
+const impactTableId = computed(() => parseResourceId(detail.value?.id));
 const identity = ref('closed');
 const access = useAccessStore();
 const user = useUserStore();
@@ -140,6 +143,7 @@ const visibleSnapshots = computed(() =>
     : snapshots.value,
 );
 function resetDetail() {
+  impactVisible.value = false;
   detail.value = undefined;
   columns.value = [];
   snapshots.value = [];
@@ -1130,7 +1134,12 @@ onBeforeUnmount(() => {
                 />
               </section>
               <section :class="{ 'metadata-profile__version-panel': embedded }">
-                <div class="mb-2 mt-4 font-medium">变更明细</div>
+                <div class="mb-2 mt-4 flex items-center justify-between font-medium">
+                  <span>变更明细</span>
+                  <Button v-if="impactTableId" size="small" @click="impactVisible = true">
+                    最近一次结构风险及影响
+                  </Button>
+                </div>
                 <Alert
                   v-if="embedded && changesError && (!/(?:加载|读取|获取).*失败/.test(changesError) || /保存|冲突|未确认/.test(changesError))"
                   :message="changesError"
@@ -1232,6 +1241,12 @@ onBeforeUnmount(() => {
         </Tabs>
       </section>
     </div>
+    <MetaSchemaImpact
+      v-if="impactVisible && impactTableId"
+      :table-id="impactTableId"
+      :request-identity="requestIdentity"
+      @close="impactVisible = false"
+    />
   </component>
 </template>
 

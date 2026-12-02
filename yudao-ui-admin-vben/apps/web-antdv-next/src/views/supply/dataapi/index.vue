@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type { MarketApiDocumentImpact } from '#/api/asset/market/api-document-impact';
 import type { SupplyApiCategoryApi } from '#/api/supply/apicategory';
 import type { SupplyDataApiApi } from '#/api/supply/dataapi';
 
@@ -19,12 +20,14 @@ import { IconifyIcon } from '@vben/icons';
 import { useAccessStore } from '@vben/stores';
 
 import {
+  Alert,
   Button,
   Card,
   Dropdown,
   Input,
   Menu,
   message,
+  Modal,
   Switch,
   Table,
   Tag,
@@ -33,6 +36,7 @@ import {
 } from 'antdv-next';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
+import { getMarketApiDocumentImpact } from '#/api/asset/market/api-document-impact';
 import {
   deleteApiCategory,
   getApiCategoryList,
@@ -42,6 +46,7 @@ import {
   getDataApi,
   getDataApiPage,
   getDataApiReleaseList,
+  previewDataApiPublish,
   publishDataApi,
   rollbackDataApi,
   updateDataApiStatus,
@@ -256,6 +261,25 @@ const releaseSession = computed(
 const releaseLoading = ref(false);
 const releaseRows = ref<SupplyDataApiApi.DataApiRelease[]>([]);
 const releaseApi = ref<SupplyDataApiApi.DataApi>();
+const publishTarget = ref<SupplyDataApiApi.DataApi>();
+const publishPreview = ref<SupplyDataApiApi.PublishPreview>();
+const documentImpact = ref<MarketApiDocumentImpact>();
+const publishSession = ref('');
+const publishing = ref(false);
+let publishRequest = 0;
+const changeLabels = { ADDED: '新增', MODIFIED: '修改', REMOVED: '删除' };
+const grantLabels = {
+  CONTINUES: '合同与访问定义兼容',
+  REAUTHORIZE: '需重新授权或审核',
+  VERIFY_CALLER: '需核对调用方式',
+};
+const changeColumns = [
+  { title: '类别', dataIndex: 'section', width: 105 },
+  { title: '名称', dataIndex: 'name' },
+  { title: '变更', dataIndex: 'action', width: 80 },
+  { title: '当前', dataIndex: 'before' },
+  { title: '待发布', dataIndex: 'after' },
+];
 let releaseRequest = 0;
 let releaseOpen = false;
 let active = true;
@@ -275,6 +299,7 @@ function isCurrentRelease(request: number) {
 
 watch(releaseSession, () => {
   ++permissionEpoch.value;
+  closePublish();
   void categoryFormModalApi.close();
   resetReleases();
   void releaseDrawerApi.close();
@@ -285,6 +310,7 @@ watch(releaseSession, () => {
 });
 onBeforeUnmount(() => {
   active = false;
+  closePublish();
   ++categoryRequest;
   resetReleases();
 });
@@ -301,27 +327,57 @@ function versionOf(
 }
 
 async function handlePublish(row: SupplyDataApiApi.DataApi) {
-  if (changingIds.has(String(row.id))) return;
-  changingIds.add(String(row.id));
+  const id = parseResourceId(row.id);
+  if (!id || publishTarget.value || changingIds.has(id)) return;
+  const request = ++publishRequest;
+  changingIds.add(id);
   try {
     const session = releaseSession.value;
-    try {
-      await confirm(
-        `确认发布“${row.name}”的当前草稿并上线吗？网关将改用新快照。`,
-      );
-    } catch {
-      return;
-    }
-    if (releaseSession.value !== session || !hasAccessByCodes(['supply:data-api:publish'])) return;
+    const rowVersion = versionOf(row, 'rowVersion');
+    const draftRevision = versionOf(row, 'draftRevision');
+    const [preview, documents] = await Promise.allSettled([
+      previewDataApiPublish(id, rowVersion, draftRevision),
+      hasAccessByCodes(['asset:market:query'])
+        ? getMarketApiDocumentImpact(id)
+        : Promise.resolve(undefined),
+    ]);
+    if (!active || request !== publishRequest || releaseSession.value !== session
+      || !hasAccessByCodes(['supply:data-api:publish'])) return;
+    if (preview.status !== 'fulfilled') return;
+    publishPreview.value = preview.value;
+    documentImpact.value = documents.status === 'fulfilled' ? documents.value : undefined;
+    publishSession.value = session;
+    publishTarget.value = { ...row, id, rowVersion, draftRevision };
+  } finally {
+    changingIds.delete(id);
+  }
+}
+
+function closePublish() {
+  ++publishRequest;
+  publishTarget.value = undefined;
+  publishPreview.value = undefined;
+  documentImpact.value = undefined;
+}
+
+async function confirmPublish() {
+  const row = publishTarget.value;
+  if (!row?.id || !publishPreview.value || publishing.value
+    || releaseSession.value !== publishSession.value
+    || !hasAccessByCodes(['supply:data-api:publish'])) return;
+  publishing.value = true;
+  try {
     await publishDataApi(
-      row.id!,
+      row.id,
       versionOf(row, 'rowVersion'),
       versionOf(row, 'draftRevision'),
     );
+    if (publishTarget.value !== row || !active) return;
+    closePublish();
     message.success('已发布快照');
     await handleRefresh();
   } finally {
-    changingIds.delete(String(row.id));
+    publishing.value = false;
   }
 }
 
@@ -748,6 +804,63 @@ onMounted(() => {
     />
     <Doc :key="permissionEpoch" ref="docRef" />
     <CategoryFormModal @success="handleCategorySaved" />
+    <Modal
+      :open="!!publishTarget"
+      :title="`发布预检 · ${publishTarget?.name ?? ''}`"
+      :width="820"
+      :confirm-loading="publishing"
+      :mask-closable="!publishing"
+      ok-text="确认发布"
+      @cancel="!publishing && closePublish()"
+      @ok="confirmPublish"
+    >
+      <template v-if="publishPreview">
+        <p class="mb-3">
+          {{ publishPreview.activeReleaseId
+            ? `当前生效快照 #${publishPreview.activeReleaseId} · 修订 ${publishPreview.activeRevision}`
+            : '首次发布' }}
+          · {{ publishPreview.testedRunNo ? `相同配置已试调 #${publishPreview.testedRunNo}` : '无相同配置的成功试调记录' }}
+        </p>
+        <Table
+          :columns="changeColumns"
+          :data-source="publishPreview.changes"
+          :row-key="(item: SupplyDataApiApi.PublishPreview['changes'][number]) => `${item.section}:${item.name}`"
+          :pagination="false"
+          :scroll="{ y: 300 }"
+          size="small"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'action'">
+              {{ changeLabels[record.action as keyof typeof changeLabels] }}
+            </template>
+          </template>
+          <template #emptyText>契约定义未变化</template>
+        </Table>
+        <h3 class="my-2 font-semibold">应用授权</h3>
+        <Alert
+          v-if="!publishPreview.grantsReadable"
+          message="当前权限无法读取应用授权影响。"
+          type="warning"
+          show-icon
+        />
+        <ul v-else-if="publishPreview.grants.length">
+          <li v-for="grant in publishPreview.grants" :key="grant.appId">
+            {{ grant.appName }}（#{{ grant.appId }}） · {{ grantLabels[grant.decision] }}
+          </li>
+        </ul>
+        <p v-else>没有尚未关闭的应用授权</p>
+        <p v-if="publishPreview.grantsTruncated">仅展示前 100 个引用应用。</p>
+        <h3 class="my-2 font-semibold">绑定的已发布资产文档</h3>
+        <Alert v-if="!documentImpact" message="未能读取资产文档影响。" type="warning" show-icon />
+        <ul v-else-if="documentImpact.documents.length">
+          <li v-for="document in documentImpact.documents" :key="document.assetId">
+            {{ document.assetName }}（#{{ document.assetId }}） {{ document.assetVersion }}
+          </li>
+        </ul>
+        <p v-else>未找到绑定的已发布资产文档</p>
+        <p v-if="documentImpact?.truncated">仅展示前 100 个绑定文档。</p>
+      </template>
+    </Modal>
     <ReleaseDrawer>
       <Table
         class="mx-4 supply-font-table"
@@ -756,6 +869,7 @@ onMounted(() => {
           { title: '版本', dataIndex: 'apiVersion', width: 100 },
           { title: '发布时间', key: 'publishTime', width: 180 },
           { title: '合同摘要', dataIndex: 'contractHash', ellipsis: true },
+          { title: '试调证据', key: 'testEvidence', width: 100 },
           { title: '当前', key: 'active', width: 80 },
           { title: '操作', key: 'actions', width: 90, fixed: 'right' },
         ]"
@@ -774,6 +888,9 @@ onMounted(() => {
             <Tag :color="record.active ? 'success' : 'default'">
               {{ record.active ? '生效' : '历史' }}
             </Tag>
+          </template>
+          <template v-else-if="column.key === 'testEvidence'">
+            {{ record.testEvidenceHash ? '已关联' : '无记录' }}
           </template>
           <template v-else-if="column.key === 'actions'">
             <a

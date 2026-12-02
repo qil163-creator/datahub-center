@@ -9,6 +9,7 @@ import cn.iocoder.yudao.module.supply.api.dataapi.dto.SupplyApiCallStatRespDTO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -21,6 +22,28 @@ import java.util.List;
  */
 @Mapper
 public interface ApiLogMapper extends BaseMapperX<ApiLogDO> {
+
+    @Update("""
+            UPDATE dh_supply_api_log SET api_id=#{apiId}
+             WHERE deleted=0 AND api_id IS NULL AND call_mode='DRAFT_READONLY_PREVIEW' AND status=1
+               AND test_run_no=#{runNo} AND params_json->>'configHash'=#{configHash}
+            """)
+    int associateDraftTest(@Param("apiId") Long apiId, @Param("runNo") String runNo,
+            @Param("configHash") String configHash);
+
+    @Select("""
+            SELECT test_run_no FROM dh_supply_api_log
+             WHERE deleted=0 AND api_id=#{apiId} AND call_mode='DRAFT_READONLY_PREVIEW' AND status=1
+               AND test_run_no IS NOT NULL AND params_json->>'configHash'=#{configHash}
+             ORDER BY id DESC LIMIT 1
+            """)
+    String selectMatchingDraftTest(@Param("apiId") Long apiId, @Param("configHash") String configHash);
+
+    default ApiLogDO selectRegisteredTestLog(Long apiId, String traceId) {
+        return selectOne(new LambdaQueryWrapperX<ApiLogDO>()
+                .eq(ApiLogDO::getApiId, apiId).eq(ApiLogDO::getTraceId, traceId)
+                .eq(ApiLogDO::getCallMode, "APP_GATEWAY").last("LIMIT 1"));
+    }
 
     /**
      * 按查询条件分页读取API日志。

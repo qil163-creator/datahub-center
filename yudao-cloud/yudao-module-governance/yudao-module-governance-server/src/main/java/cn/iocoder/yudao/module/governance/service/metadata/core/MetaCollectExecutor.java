@@ -15,6 +15,7 @@ import cn.iocoder.yudao.module.governance.dal.dataobject.metadata.MetaDbDO;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaCollectInstanceMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaCollectLogMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaCollectTaskMapper;
+import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaChangeAlertMapper;
 import cn.iocoder.yudao.module.governance.service.master.MasterDatabaseResolver;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectedModel.CollectedColumn;
 import cn.iocoder.yudao.module.governance.service.metadata.core.MetaCollectedModel.CollectedTable;
@@ -60,6 +61,9 @@ public class MetaCollectExecutor {
 
     @Resource
     private MetaCollectLogMapper logMapper;
+
+    @Resource
+    private MetaChangeAlertMapper changeAlerts;
 
     @Resource
     private MetaDiffEngine diffEngine;
@@ -612,13 +616,9 @@ public class MetaCollectExecutor {
             update.setErrorType(MetaCollectInstanceDO.ERROR_PARTIAL);
             update.setFailDetail(JsonUtils.toJsonString(failDetail));
         }
-        if (!complete(instance, update)) {
+        if (!Boolean.TRUE.equals(transactionTemplate.execute(tx -> complete(instance, update)))) {
             return;
         }
-
-        // TODO P1b：接入平台统一事件（Outbox）后，在此发布 MetadataCollected.v1
-        //  载荷：instanceId、datasourceId、report 摘要、changes[]（urn/objectType/changeType/breaking/versionFrom/To）；
-        //  同时对接采集告警：失败或变更数量超过治理配置阈值时通知责任人
 
         if (Objects.equals(task.getCollectType(), 2)) {
             logger.info(MetaCollectInstanceDO.STAGE_DONE, null, String.format(
@@ -684,6 +684,7 @@ public class MetaCollectExecutor {
                 Wrappers.lambdaUpdate(MetaCollectTaskDO.class).eq(MetaCollectTaskDO::getId, instance.getTaskId())
                         .and(w -> w.isNull(MetaCollectTaskDO::getLastInstanceId).or()
                                 .le(MetaCollectTaskDO::getLastInstanceId, instance.getId())));
+        changeAlerts.enqueue(instance.getId(), instance.getOwnerUserId());
         return true;
     }
 
