@@ -8,6 +8,11 @@ spring:
       - optional:file:${user.home}/.local/share/datahub/asset-file-delivery-tls/asset-delivery.properties
       - optional:file:./deploy/xxl-job-local/runtime/workflow-local/asset.properties
   cloud:
+    openfeign:
+      client:
+        config:
+          metadataCatalogLinkApi:
+            url: ${spring.cloud.openfeign.client.config.standardTermApi.url:}
     nacos:
       server-addr: 152.136.224.218:8848 # Nacos 服务器地址
       username: nacos # Nacos 账号

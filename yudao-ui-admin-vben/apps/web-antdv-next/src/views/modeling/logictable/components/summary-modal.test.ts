@@ -37,6 +37,8 @@ vi.mock('#/api/modeling/datadomain', () => ({
 }));
 vi.mock('../options', () => ({
   useLogicOptions: () => ({
+    bizCategories: ref([{ id: '9007199254741013', name: '订单', dataDomainIds: ['10'] }]),
+    bizCategoriesFailed: ref(false),
     dataDomains: ref([{ id: '10', name: '板块', code: 'BOARD', status: 0 }]),
     domains: ref([
       {
@@ -68,6 +70,7 @@ vi.mock('../options', () => ({
 vi.mock('#/api/modeling/tablemodel', () => ({
   getTableModel: vi.fn(),
   getTableModelDesign: vi.fn(),
+  getTableModelPage: vi.fn(async () => ({ list: [], total: 0 })),
   createTableModel: vi.fn(),
   previewSummaryTableFields: vi.fn(),
   saveTableModelDraft: vi.fn(async () => true),
@@ -148,6 +151,7 @@ function model(modelId = id): TableModelApi.Model {
     status: 'DRAFT',
     tableType: 'SUMMARY',
     tableCase: 2,
+    bizCategoryId: '9007199254741013',
     dataDomainId: '10',
     subjectDomainId: '20',
     layerId: '40',
@@ -220,11 +224,35 @@ describe('汇总逻辑表编辑', () => {
       expect.objectContaining({
         modelId: id,
         expectedRevision: revision,
+        bizCategoryId: '9007199254741013',
         tableNameNotation: 'dws_rain_station',
         grainEntityIds: ['30'],
         fields: [expect.objectContaining({ fieldUid: 'grain', pkFlag: true })],
       }),
     );
+  });
+
+  it('旧草稿可补选业务分类后保存原有字段和修订号', async () => {
+    vi.mocked(api.getTableModel).mockResolvedValueOnce({ ...model(), bizCategoryId: undefined });
+    await mount();
+    await modal?.open(id);
+    const save = [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '保存');
+    expect(save).toBeDefined();
+    save?.click();
+    await flush();
+    expect(api.saveTableModelDraft).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('请选择当前数据板块可用的业务分类');
+    await select('请选择业务分类', '9007199254741013');
+    await select('全部分组维度，如：区县 + 日期', 'rain_station_id');
+    save?.click();
+    await flush();
+    expect(api.saveTableModelDraft).toHaveBeenCalledWith(expect.objectContaining({
+      modelId: id,
+      expectedRevision: revision,
+      bizCategoryId: '9007199254741013',
+      typeConfig: { summary: { grainFields: ['rain_station_id'] } },
+      fields: [expect.objectContaining({ fieldUid: 'grain' })],
+    }));
   });
 
   it('已废弃模型显示只读提示且不提供保存动作', async () => {

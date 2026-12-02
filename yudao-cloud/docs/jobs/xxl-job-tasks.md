@@ -36,7 +36,7 @@
 | `governance-server` | `qualityWorkOrderRecheckJob` | 核验质量工单复检结果。可传单个正整数工单编号，仅核验该工单；留空时按批次核验 | `0 0/5 * * * ?` |
 | `governance-server` | `qualityWorkOrderNotifyJob` | 质量工单通知派发；按工单原子认领，发送租约过期归为 UNKNOWN，禁止自动重发未知结果 | `0 0/5 * * * ?` |
 | `asset-server` | `marketApplyExpireJob` | 集市申请到期及交付重试 | `0 0 * * * ?` |
-| `asset-server` | `assetCatalogReconcileJob` | 单平台重试目录挂接回执与停供撤权，失败进入人工处置；撤权实际交付由 marketApplyExpireJob 继续处理 | 建议 `0 * * * * ?` |
+| `asset-server` | `assetCatalogReconcileJob` | 恢复目录挂接的首次未派发、到期待重试和过期租约，核对治理原回执。继续对账停供撤权，实际撤权由 marketApplyExpireJob 交付。手动编目环境仍需启用 | 建议 `0 * * * * ?` |
 | `asset-server` | `assetDataExportCancelReconcileJob` | 单平台按业务键核对撤回中的导出申请，确认流程终态后完成撤回；每轮最多十条，到期按顺序领取，未知结果至少间隔五分钟重试 | 建议 `0 * * * * ?` |
 | `asset-server` | `assetOperationMetricJob` | 每日计算资产运营指标快照（近 30 天使用、热度、价值评估与运营建议），同日重跑整体替换，快照保留 400 天 | 建议 `0 20 1 * * ?` |
 | `supply-server` | `supplyGrantReconcileJob` | 授权操作状态对账 | `0 0/5 * * * ?` |

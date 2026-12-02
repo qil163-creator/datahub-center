@@ -5,6 +5,8 @@ import { createApp, defineComponent, h, nextTick } from 'vue';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as api from '#/api/modeling/tablemodel';
+
 import { logicFieldPayload, validateLogicFields } from '../editor-state';
 import LogicEditor from './logic-editor.vue';
 
@@ -15,7 +17,11 @@ vi.mock('@vueuse/core', async () => {
   const { ref } = await import('vue');
   return { useMediaQuery: () => ref(false) };
 });
-vi.mock('#/api/modeling/datadomain', () => ({ getDataDomain: vi.fn() }));
+vi.mock('#/api/modeling/datadomain', () => ({
+  getDataDomain: vi.fn(async (id: api.TableModelApi.Id) => ({
+    id, code: 'orders', name: '订单',
+  })),
+}));
 vi.mock('#/api/modeling/tablemodel', () => ({
   createTableModel: vi.fn(),
   getTableModel: vi.fn(),
@@ -29,6 +35,7 @@ vi.mock('../options', async () => {
   const { ref } = await import('vue');
   return {
     useLogicOptions: () => ({
+      bizCategories: ref([{ id: '7', name: '订单' }]), bizCategoriesFailed: ref(false),
       domains: ref([]), dataDomains: ref([]), entities: ref([]), users: ref([]), documents: ref([]),
       standards: ref([]), codeTables: ref([]), classifications: ref([]), levels: ref([]), layers: ref([]),
       loading: ref(false), error: ref(''), load: vi.fn(async () => {}),
@@ -73,9 +80,21 @@ vi.mock('./sql-parse-modal.vue', () => ({
 }));
 vi.mock('antdv-next', () => {
   const plain = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) });
+  const select = defineComponent({
+    props: { mode: String, placeholder: String, value: [Array, Number, String] },
+    emits: ['update:value'],
+    setup: (props, { emit }) => () => h('input', {
+      placeholder: props.placeholder,
+      value: Array.isArray(props.value) ? props.value.join(',') : props.value,
+      onChange: (event: Event) => {
+        const value = (event.target as HTMLInputElement).value;
+        emit('update:value', props.mode === 'multiple' ? value.split(',') : value);
+      },
+    }),
+  });
   return {
     Alert: plain, Button: plain, ConfigProvider: plain, Input: plain, Popover: plain, Radio: plain,
-    RadioGroup: plain, Select: plain, Spin: plain, TextArea: plain,
+    RadioGroup: plain, Select: select, Spin: plain, TextArea: plain,
     message: { success: vi.fn(), warning: vi.fn() },
   };
 });
@@ -108,15 +127,19 @@ describe('逻辑表编辑器默认主键', () => {
   });
 });
 
-async function mountEditor(kind: 'application' | 'dimension' | 'fact') {
-  host = document.createElement('div');
-  document.body.append(host);
-  app = createApp(LogicEditor, { kind });
-  app.mount(host);
+async function flushEditor() {
   for (let index = 0; index < 6; index++) {
     await Promise.resolve();
     await nextTick();
   }
+}
+
+async function mountEditor(kind: 'application' | 'dimension' | 'fact', modelId?: string) {
+  host = document.createElement('div');
+  document.body.append(host);
+  app = createApp(LogicEditor, { kind, modelId });
+  app.mount(host);
+  await flushEditor();
 }
 
 function click(text: string) {
@@ -128,6 +151,41 @@ function click(text: string) {
 function currentFields() {
   return JSON.parse(host.querySelector('[data-test-fields]')!.textContent!) as { fieldName?: string; pkFlag?: boolean }[];
 }
+
+describe('维度逻辑表发布配置', () => {
+  it('通过正常编辑步骤填写旧草稿的业务键与历史策略并保存', async () => {
+    vi.mocked(api.getTableModel).mockResolvedValueOnce({
+      id: '131', revision: 2, layoutRevision: 0, status: 'DRAFT',
+      bizCategoryId: '7', tableType: 'DIMENSION', dataDomainId: '41',
+      subjectDomainId: '134', layerId: '4', entityId: '77', contactUserId: '1',
+      code: 'orders', name: '订单维度',
+    });
+    vi.mocked(api.getTableModelDesign).mockResolvedValueOnce({
+      modelId: '131', revision: 2, status: 'DRAFT', typeConfig: null,
+      fields: [{ fieldName: 'order_id', cnName: '订单号', dataType: 'BIGINT', pkFlag: true }],
+    });
+    vi.mocked(api.getTableModelPage).mockResolvedValueOnce({ list: [], total: 0 });
+    await mountEditor('dimension', '131');
+    click('下一步');
+    await flushEditor();
+    for (const [placeholder, value] of [
+      ['来源业务唯一标识，复合键按顺序选择', 'order_id'],
+      ['固定值 / 覆盖最新值 / 保留历史版本', 'OVERWRITE'],
+    ] as const) {
+      const input = host.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
+      expect(input).toBeTruthy();
+      input.value = value;
+      input.dispatchEvent(new Event('change'));
+    }
+    await flushEditor();
+    click('保存并返回');
+    await flushEditor();
+    expect(api.saveTableModelDraft).toHaveBeenCalledWith(expect.objectContaining({
+      bizCategoryId: '7', modelId: '131', expectedRevision: 2,
+      typeConfig: { dimension: { businessKeyFields: ['order_id'], historyStrategy: 'OVERWRITE' } },
+    }));
+  });
+});
 
 describe('逻辑表编辑器字段引入', () => {
   it('维度与事实表从逻辑表引入和 SQL 解析打开对应弹窗，引入字段追加且跳过重名', async () => {

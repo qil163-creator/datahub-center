@@ -528,12 +528,28 @@ describe('主数据模型列表', () => {
     await harness.confirmations[0]!.onOk();
     expect(api.releaseMasterModel).toHaveBeenCalledOnce();
     pending.reject(new Error('发布失败'));
-    await expect(write).rejects.toThrow('发布失败');
+    await expect(write).resolves.toBeUndefined();
     await flush();
     expect(modelSwitch().disabled).toBe(false);
     expect(harness.success).not.toHaveBeenCalled();
+    expect(api.getMasterModelPage).toHaveBeenCalledTimes(2);
     modelSwitch().click();
     expect(harness.confirmations).toHaveLength(2);
+  });
+
+  it('发布结果未知后立即从服务端刷新并显示核查动作', async () => {
+    await mount();
+    vi.mocked(api.releaseMasterModel).mockRejectedValueOnce(new Error('发布结果待核查'));
+    vi.mocked(api.getMasterModelPage).mockResolvedValueOnce({
+      list: [{ ...model, publishState: 'UNKNOWN' }],
+      total: 1,
+    });
+    modelSwitch().click();
+    await harness.confirmations[0]!.onOk();
+    await flush();
+    expect(button('核查发布')).toBeDefined();
+    expect(button('发布')).toBeUndefined();
+    expect(harness.success).not.toHaveBeenCalled();
   });
 
   it('发布和详情保持常用动作，其余操作移入权限控制的更多菜单', async () => {

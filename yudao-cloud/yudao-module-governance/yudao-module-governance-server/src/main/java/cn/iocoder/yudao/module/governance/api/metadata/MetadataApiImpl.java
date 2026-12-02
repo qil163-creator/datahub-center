@@ -27,6 +27,7 @@ import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaColumnMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaDbMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaTableMapper;
 import cn.iocoder.yudao.module.governance.dal.mysql.metadata.MetaTableSnapshotMapper;
+import cn.iocoder.yudao.module.governance.service.metadata.MetaCatalogLinkService;
 import cn.iocoder.yudao.module.governance.service.metadata.MetaObjectService;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import jakarta.annotation.Resource;
@@ -54,25 +55,7 @@ import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.*;
 public class MetadataApiImpl implements MetadataApi {
 
     @Resource
-    private cn.iocoder.yudao.module.governance.service.metadata.MetaCatalogLinkService catalogLinkService;
-
-    /**
-     * 幂等交付目录挂接来源版本。
-     */
-    @Override
-    public CommonResult<cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataCatalogLinkResultDTO> applyCatalogLink(
-            cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataCatalogLinkCommandDTO command) {
-        return success(catalogLinkService.apply(command));
-    }
-
-    /**
-     * 查询目录挂接原始操作回执。
-     */
-    @Override
-    public CommonResult<cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataCatalogLinkResultDTO> queryCatalogLinkOperation(
-            String operationId) {
-        return success(catalogLinkService.query(operationId));
-    }
+    private MetaCatalogLinkService catalogLinkService;
 
     @Resource
     private MetaFileMapper fileMapper;

@@ -162,6 +162,36 @@ class MasterModelEvolutionPostgreSqlTest {
     }
 
     @Test
+    void firstPublishWithMissingCreateKeepsDraftThenPermittedConnectionCanPublish() throws Exception {
+        sql("UPDATE dh_governance_master_model SET status=0,release_time=NULL,table_name='md_new_person' WHERE id=100");
+        doAnswer(invocation -> {
+            Connection connection = DriverManager.getConnection(url, "codex_test", "");
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET ROLE pg_read_all_data");
+            }
+            return connection;
+        }).when(runtime).openConnection(ProductTypeEnum.POSTGRESQL, null, url, "codex_test", "");
+
+        ServiceException denied = assertThrows(ServiceException.class, () -> service.releaseModel(100L));
+        assertEquals(MASTER_MODEL_RELEASE_FAILED.getCode(), denied.getCode());
+        assertTrue(denied.getMessage().contains("CREATE 权限"));
+        assertEquals(MasterModelDO.PUBLISH_READY, models.selectById(100L).getPublishState());
+        assertNull(text("SELECT to_regclass('" + schema + ".md_new_person')::text"));
+
+        doAnswer(invocation -> DriverManager.getConnection(url, "codex_test", ""))
+                .when(runtime).openConnection(ProductTypeEnum.POSTGRESQL, null, url, "codex_test", "");
+        var jdbcMetadata = runtime.jdbcMetadata(ProductTypeEnum.POSTGRESQL);
+        doAnswer(invocation -> {
+            sql(invocation.getArgument(3));
+            return null;
+        }).when(jdbcMetadata).executeSql(any(), any(), any(), any());
+        service.releaseModel(100L);
+        assertEquals(MasterModelDO.STATUS_RELEASED, models.selectById(100L).getStatus());
+        assertNotNull(text("SELECT to_regclass('" + schema + ".md_new_person')::text"));
+        assertProtectedRows();
+    }
+
+    @Test
     void publishedStructureEditBecomesDraftAndOnlyRepublishingAddsNullableColumn() throws Exception {
         assertTrue(org.springframework.aop.support.AopUtils.isAopProxy(service));
         MasterModelDO previous = models.selectById(100L);

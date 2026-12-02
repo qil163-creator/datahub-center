@@ -16,6 +16,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.test.util.ReflectionTestUtils;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.LocalDateTime;
 import java.util.List;
 import static cn.iocoder.yudao.module.governance.enums.ErrorCodeConstants.*;
@@ -127,7 +131,7 @@ class MasterDomainModelServiceTest {
     }
 
     @Test
-    void partialDdlFailureKeepsPhysicalTableAndMarksUnknown() {
+    void partialDdlFailureKeepsPhysicalTableAndMarksUnknown() throws Exception {
         MasterModelDO draft = model(0);
         draft.setReleaseTime(null);
         when(models.selectById(100L)).thenReturn(draft);
@@ -135,12 +139,49 @@ class MasterDomainModelServiceTest {
         when(columns.selectListByModelId(100L)).thenReturn(List.of(
                 MasterColumnDO.builder().name("code").fieldType(2).fieldLength(64).pk(1).nullable(0).build()));
         MetaDataByJdbcServiceImpl metadata = externalMetadata();
+        mockCreatePrivilege(true);
         doThrow(new IllegalStateException("fixture timeout")).when(metadata).executeSql(any(), any(), any(), any());
         ServiceException error = assertThrows(ServiceException.class, () -> modelService.releaseModel(100L));
         assertEquals(MASTER_MODEL_PUBLISH_UNCERTAIN.getCode(), error.getCode());
         verify(models).markPublishUnknown(100L);
         verify(models, never()).completePublish(anyLong(), anyBoolean());
         verify(metadata, never()).dropTable(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void postgresCreatePermissionDeniedLeavesDraftEditableWithoutExecutingDdl() throws Exception {
+        MasterModelDO draft = model(0);
+        draft.setReleaseTime(null);
+        when(models.selectById(100L)).thenReturn(draft);
+        when(columns.selectListByModelId(100L)).thenReturn(List.of(
+                MasterColumnDO.builder().name("code").fieldType(2).fieldLength(64).pk(1).nullable(0).build()));
+        MetaDataByJdbcServiceImpl metadata = externalMetadata();
+        mockCreatePrivilege(false);
+
+        ServiceException error = assertThrows(ServiceException.class, () -> modelService.releaseModel(100L));
+
+        assertEquals(MASTER_MODEL_RELEASE_FAILED.getCode(), error.getCode());
+        assertTrue(error.getMessage().contains("CREATE 权限"));
+        verify(models, never()).claimPublish(any());
+        verify(models, never()).markPublishUnknown(any());
+        verify(metadata, never()).executeSql(any(), any(), any(), any());
+    }
+
+    private void mockCreatePrivilege(boolean create) throws Exception {
+        DbSwitchRuntime runtime = (DbSwitchRuntime) ReflectionTestUtils.getField(modelService, "dbSwitchRuntime");
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet result = mock(ResultSet.class);
+        when(runtime.openConnection(eq(ProductTypeEnum.POSTGRESQL), isNull(), anyString(), any(), any())).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metadata);
+        when(metadata.getDatabaseProductName()).thenReturn("PostgreSQL");
+        when(connection.prepareStatement(contains("has_schema_privilege"))).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(result);
+        when(result.next()).thenReturn(true);
+        when(result.getBoolean(1)).thenReturn(true);
+        when(result.getBoolean(2)).thenReturn(create);
+        when(result.getBoolean(3)).thenReturn(true);
     }
 
     @Test

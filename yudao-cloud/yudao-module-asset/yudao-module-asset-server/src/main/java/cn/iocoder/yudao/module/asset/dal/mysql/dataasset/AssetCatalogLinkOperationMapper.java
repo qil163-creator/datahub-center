@@ -32,7 +32,8 @@ public interface AssetCatalogLinkOperationMapper extends BaseMapperX<AssetCatalo
             UPDATE dh_asset_catalog_link_operation SET status='RUNNING',claim_token=#{token},attempts=attempts+1,
             lease_until=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')+INTERVAL '2 minutes',update_time=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')
             WHERE id=#{id} AND deleted=0
-            AND (status IN ('PENDING','UNKNOWN') OR (status='RUNNING' AND lease_until<=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')))
+            AND ((status IN ('PENDING','UNKNOWN') AND (next_retry_time IS NULL OR next_retry_time<=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')))
+            OR (status='RUNNING' AND lease_until<=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')))
             RETURNING *
             """, affectData = true)
     AssetCatalogLinkOperationDO claim(@Param("id") long id, @Param("token") String token);

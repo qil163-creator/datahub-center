@@ -1,43 +1,62 @@
 package cn.iocoder.yudao.module.asset.service.dataasset;
 
 import cn.hutool.crypto.digest.DigestUtil;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.module.asset.dal.dataobject.dataasset.AssetCatalogLinkOperationDO;
 import cn.iocoder.yudao.module.asset.dal.dataobject.dataasset.DataAssetDO;
 import cn.iocoder.yudao.module.asset.dal.mysql.dataasset.AssetCatalogLinkOperationMapper;
 import cn.iocoder.yudao.module.asset.dal.mysql.dataasset.DataAssetMapper;
 import cn.iocoder.yudao.module.asset.service.market.MarketAuditRecorder;
-import cn.iocoder.yudao.module.governance.api.metadata.MetadataApi;
+import cn.iocoder.yudao.module.governance.api.metadata.MetadataCatalogLinkApi;
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataCatalogLinkCommandDTO;
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataCatalogLinkResultDTO;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import lombok.RequiredArgsConstructor;
+import feign.FeignException;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.asset.enums.ErrorCodeConstants.*;
 
 /** 资产领域交付意图；数据库提交与远端 RPC 分开，回执查询始终先于重发。 */
 @Service
-@RequiredArgsConstructor
+@Slf4j
 public class AssetCatalogLinkService {
 
     private final AssetCatalogLinkOperationMapper operations;
 
     private final DataAssetMapper assets;
 
-    private final MetadataApi metadataApi;
+    private final MetadataCatalogLinkApi catalogLinkApi;
 
     private final PlatformTransactionManager transactionManager;
 
     private final MarketAuditRecorder audit;
+
+    private final Executor deliveryExecutor;
+
+    public AssetCatalogLinkService(AssetCatalogLinkOperationMapper operations, DataAssetMapper assets,
+            MetadataCatalogLinkApi catalogLinkApi, PlatformTransactionManager transactionManager, MarketAuditRecorder audit,
+            @Qualifier("assetCatalogLinkExecutor") Executor deliveryExecutor) {
+        this.operations = operations;
+        this.assets = assets;
+        this.catalogLinkApi = catalogLinkApi;
+        this.transactionManager = transactionManager;
+        this.audit = audit;
+        this.deliveryExecutor = deliveryExecutor;
+    }
 
     /**
      * 保存待执行的资产目录关联请求。
@@ -46,7 +65,8 @@ public class AssetCatalogLinkService {
         if (tableId == null) {
             return;
         }
-        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                || !TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalStateException("Catalog intent requires transaction");
         }
 
@@ -64,6 +84,24 @@ public class AssetCatalogLinkService {
         row.setOutcome("UNCONFIRMED");
         row.setAttempts(0);
         operations.insert(row);
+        Long operationRowId = row.getId();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    deliveryExecutor.execute(() -> {
+                        try {
+                            deliver(operationRowId);
+                        } catch (RuntimeException failure) {
+                            log.warn("[assetCatalogLink][操作 {} 首次派发失败，等待定时对账，类型 {}]",
+                                    operationRowId, failure.getClass().getSimpleName());
+                        }
+                    });
+                } catch (RejectedExecutionException rejected) {
+                    log.warn("[assetCatalogLink][操作 {} 未进入派发队列，等待定时对账]", operationRowId);
+                }
+            }
+        });
     }
 
     /** 明确拒绝才能生成新版本；未知命令必须查询原回执，禁止人工直接标记成功。 */
@@ -139,11 +177,13 @@ public class AssetCatalogLinkService {
         String state = "UNKNOWN";
         String outcome = "UNKNOWN";
         String reason = "远端结果尚未确认";
+        String rpcStage = "查询原回执";
         try {
-            MetadataCatalogLinkResultDTO result = metadataApi.queryCatalogLinkOperation(row.getOperationId())
+            MetadataCatalogLinkResultDTO result = catalogLinkApi.queryCatalogLinkOperation(row.getOperationId())
                     .getCheckedData();
             if (result != null && "NOT_FOUND".equals(result.getOutcome())) {
-                result = metadataApi.applyCatalogLink(command(row)).getCheckedData();
+                rpcStage = "发送原命令";
+                result = catalogLinkApi.applyCatalogLink(command(row)).getCheckedData();
             }
             if (result != null && Objects.equals(result.getOperationId(), row.getOperationId())
                     && Objects.equals(result.getRequestHash(), row.getRequestHash())
@@ -160,6 +200,15 @@ public class AssetCatalogLinkService {
         } catch (RuntimeException failure) {
             // 不将连接串、远端响应正文或冻结载荷持久化到对外错误字段。
             reason = "远端调用或回执查询失败，请重新核查";
+            Integer failureCode = switch (failure) {
+                case FeignException remote -> remote.status();
+                case ServiceException remote -> remote.getCode();
+                default -> null;
+            };
+            var frames = failure.getStackTrace();
+            log.warn("[assetCatalogLink][目录挂接操作 {} 未确认，阶段 {}，类型 {}，错误码 {}，位置 {}]",
+                    id, rpcStage, failure.getClass().getSimpleName(), failureCode,
+                    frames.length == 0 ? null : frames[0]);
         }
         if ("UNKNOWN".equals(state) && row.getAttempts() >= 6) {
             state = "MANUAL";

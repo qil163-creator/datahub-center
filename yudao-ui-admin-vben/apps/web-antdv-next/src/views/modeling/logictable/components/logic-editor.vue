@@ -43,9 +43,11 @@ import objectIcon from '#/views/modeling/planning/reference-assets/entity-object
 import processIcon from '#/views/modeling/planning/reference-assets/entity-process.png';
 
 import { assertCurrentDesign } from '../../modelcommon/current-design-state';
+import TypeConfigForm from '../../modelcommon/type-config-form.vue';
 import domainIcon from '../assets/data-section-default-icon-small.svg';
 import { LOGIC_TABLE_PAGES } from '../config';
 import {
+  logicBizCategoryOptions,
   logicFieldPayload,
   logicNamingParts,
   newLogicField,
@@ -73,8 +75,11 @@ const page = computed(() => LOGIC_TABLE_PAGES[props.kind]);
 const access = useAccessStore();
 const { hasAccessByCodes } = useAccess();
 const canSave = computed(() => hasAccessByCodes(['modeling:model:save']));
-const options = useLogicOptions();
+const isApplication = computed(() => props.kind === 'application');
+const options = useLogicOptions(() => !isApplication.value && canSave.value);
 const {
+  bizCategories,
+  bizCategoriesFailed,
   domains: subjects,
   dataDomains,
   entities,
@@ -103,6 +108,12 @@ const narrowScreen = useMediaQuery('(max-width: 768px)');
 const entityKeyword = ref('');
 const entityGroup = ref('ALL');
 const typeConfig = ref<ModelingModelApi.ModelTypeConfig | null>(null);
+const editableTypeConfig = computed({
+  get: () => typeConfig.value ?? {},
+  set: (value) => {
+    typeConfig.value = value;
+  },
+});
 const form = reactive<
   Partial<TableModelApi.Model> & {
     businessType?: string;
@@ -116,7 +127,6 @@ const guard = useObjectRequest(
   () =>
     `${props.kind}/${props.modelId ?? 'new'}/${access.accessCodes.join(',')}`,
 );
-const isApplication = computed(() => props.kind === 'application');
 const domainGuard = useObjectRequest(
   () => `${form.dataDomainId ?? ''}/${access.accessCodes.join(',')}`,
 );
@@ -179,6 +189,13 @@ const domainOptions = computed(() =>
       label: item.name || String(item.id),
       value: String(item.id),
     })),
+);
+const bizCategoryOptions = computed(() =>
+  logicBizCategoryOptions(
+    bizCategories.value,
+    form.dataDomainId,
+    form.bizCategoryId,
+  ),
 );
 const userOptions = computed(() =>
   users.value.map((item) => ({
@@ -318,6 +335,7 @@ async function loadModel() {
       }
       Object.assign(form, model);
       for (const key of [
+        'bizCategoryId',
         'dataDomainId',
         'subjectDomainId',
         'entityId',
@@ -358,6 +376,7 @@ async function loadModel() {
 }
 function changeDomain() {
   timelinessWarning.value = '';
+  form.bizCategoryId = undefined;
   form.subjectDomainId = undefined;
   form.entityId = undefined;
   form.objType = undefined;
@@ -461,6 +480,15 @@ function validateHeader() {
     result.subjectDomainId = '请选择主题域';
   if (
     !isApplication.value &&
+    !bizCategoryOptions.value.some(
+      ({ disabled, value }) => !disabled && value === form.bizCategoryId,
+    )
+  )
+    result.bizCategoryId = bizCategoriesFailed.value
+      ? '业务分类加载失败，请刷新后重试'
+      : '请选择当前业务板块可用的业务分类';
+  if (
+    !isApplication.value &&
     (form.entityId === undefined || form.entityId === '')
   )
     result.entityId = `请选择${props.kind === 'dimension' ? '业务对象' : '业务活动'}`;
@@ -538,6 +566,7 @@ async function save() {
       code: form.code?.trim(),
       name: form.name?.trim(),
       fields: rows,
+      typeConfig: typeConfig.value,
     };
     let id = props.modelId;
     if (id === undefined) id = await createTableModel(payload);
@@ -546,8 +575,6 @@ async function save() {
         ...payload,
         modelId: id,
         expectedRevision: form.revision!,
-        fields: rows,
-        typeConfig: typeConfig.value,
       });
       if (saved === false) return;
     }
@@ -657,6 +684,27 @@ defineExpose({ confirmLeave: () => Promise.resolve(!saving.value) });
                 </div>
               </div>
               <template v-if="!isApplication">
+                <div class="qd-editor-form__item">
+                  <label class="is-required" for="logic-biz-category">
+                    业务分类
+                  </label>
+                  <div class="qd-editor-form__control">
+                    <Select
+                      id="logic-biz-category"
+                      v-model:value="form.bizCategoryId"
+                      :disabled="disabled || form.dataDomainId === undefined"
+                      :options="bizCategoryOptions"
+                      :status="errors.bizCategoryId ? 'error' : undefined"
+                      placeholder="请选择业务分类"
+                      option-filter-prop="label"
+                      not-found-content="当前业务板块没有可用业务分类"
+                      show-search
+                    />
+                    <small v-if="errors.bizCategoryId || bizCategoriesFailed">{{
+                      errors.bizCategoryId || '业务分类加载失败，请刷新后重试'
+                    }}</small>
+                  </div>
+                </div>
                 <div class="qd-editor-form__item">
                   <label class="is-required">{{
                     kind === 'dimension' ? '业务对象' : '业务活动'
@@ -953,6 +1001,15 @@ defineExpose({ confirmLeave: () => Promise.resolve(!saving.value) });
                 </button>
               </template>
             </FieldGrid>
+            <section v-if="step === 1 && !isApplication" class="mt-4">
+              <h3 class="qd-editor-section">专属配置</h3>
+              <TypeConfigForm
+                v-model:value="editableTypeConfig"
+                :disabled="disabled"
+                :fields="fields"
+                :table-type="page.tableType"
+              />
+            </section>
           </div>
         </Spin>
         <div class="qd-editor-footer">

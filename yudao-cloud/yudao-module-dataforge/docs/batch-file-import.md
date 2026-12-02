@@ -35,5 +35,21 @@ XXL handler 为 `batchFileRecoveryJob`，职责包括 QUEUED 派发、过期运�
 
 DataForge 使用 `yudao.rpc.client.ssl-bundle` 引用已配置的 Spring SSL bundle，infra 使用 `yudao.rpc.peers` 将客户端证书身份绑定到调用服务。发现服务的地址必须为 HTTPS，或通过 `spring.cloud.openfeign.client.config.managedFileApi.url` 配置受信任的 HTTPS 服务地址。部署时同时配置 `batchFileRecoveryJob`（dataforge-server）和 `managedFileCleanupJob`（infra-server），建议每分钟执行；后者持续扫描删除墓碑并清理删除请求之后才落盘的对象。两个作业均按单平台运行。
 
+### 本地复用 Infra 的受管文件监听器
+
+如果已按资产市场文件交付文档启用 `127.0.0.1:55480`，可从 `yudao-cloud` 仓库根目录为 DataForge 创建独立客户端证书，并保留原 Asset 客户端的信任：
+
+```sh
+python3 deploy/prepare_local_rpc_tls.py \
+  --directory deploy/xxl-job-local/runtime/managed-file-tls \
+  --client dataforge-managed-file --server infra --port 55480 \
+  --context managedFileApi --bundle-property yudao.rpc.client.ssl-bundle \
+  --peer-property yudao.rpc.peers.dataforge \
+  --share-server-with "$HOME/.local/share/datahub/asset-file-delivery-tls" \
+  --trusted-client asset-delivery
+```
+
+将生成的 `infra.properties` 追加到持有 55480 的 Infra 进程配置，将 `dataforge-managed-file.properties` 追加到 DataForge 进程配置。可在各自原有启动参数中将 `optional:file:/绝对路径/配置文件.properties` 并入 `spring.config.additional-location`。重启两个进程后，从批量文件页面重新选取文件。生成的私钥保留在本地忽略目录中。
+
 实现依据为 qData 已认证浏览器页面、REA 导出的三个页面脚本及用户提供的业务截图。原站使用四步配置、同结构合并与 MySQL 目标，保存会生成文件读取和写入节点。浏览器证据不能证明原站服务端 `writeModeType=2` 的具体语义，因此本项目明确采用上述创建或追加策略。文件大小上限按现有有界存储契约设为 20 MiB，与原站的 500 MB 上限不同。组件检索确认可复用 DB Switch 的产品元数据、DDL、脚本执行器，以及现有文件连接解析、执行权限和 XXL-Job。只读治理 API 不支持 CREATE/INSERT，批量 writer 也不能承载返回授权计划，故补充公共参数化 INSERT 生成和正式 INSERT-only 授权入口，再复用 executePlan；CSV/Excel 解析从已有 ETL reader 提取为公共能力，受管文件回执补充在 infra API，业务层负责配置、身份和持久运行编排。
 

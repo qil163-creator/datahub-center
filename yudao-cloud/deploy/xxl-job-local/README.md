@@ -76,6 +76,22 @@ DataForge 的管理端地址设置为 `http://127.0.0.1:18989/xxl-job-admin/`，
 
 确认对应环境可以处理存量业务后，可执行 `python3 fill_jobs.py enable --handler fillOutboxRelayJob` 启用指定作业，或用 `enable --all` 启用全部七项。在管理端「调度日志」同时核对调度结果和执行结果。
 
+## 资产目录挂接对账
+
+资产服务在编目事务提交后立即尝试挂接。进程中断、派发队列满或者治理回执暂不可用时，操作保留在数据库，由 `assetCatalogReconcileJob` 接续处理。已排队的历史挂接也可由这个作业恢复。
+
+首次派发和定时对账共用 `metadataCatalogLinkApi`，通过现有 Asset 到 Governance 的双向 TLS 通道查询回执与提交挂接。本地运行 `python3 deploy/prepare_data_operation_tls.py` 准备通道，Asset 的 `local` 配置默认复用 `standardTermApi` 的 HTTPS 地址。其他环境给 `metadataCatalogLinkApi` 配置 Governance 的 HTTPS 地址，并沿用 `yudao.governance.standard-term.client.ssl-bundle` 与治理端 `yudao.governance.standard-term.rpc.peers.asset` 的 Asset 证书配置。
+
+在 `AssetServerApplication` 的本地运行配置中使用下面的启动参数。Docker 管理端通过 `host.docker.internal` 回连执行器。端口 `10023` 用于本机 Asset，启动前确认未被占用，并确认当前本机管理端与 Asset 的通讯 Token 一致。
+
+```text
+--xxl.job.enabled=true --xxl.job.admin.addresses=http://127.0.0.1:18989/xxl-job-admin/ --xxl.job.executor.ip=host.docker.internal --xxl.job.executor.port=10023
+```
+
+在本机管理端登记 `asset-server` 执行器，确认在线地址为 `http://host.docker.internal:10023/`。创建一项 `BEAN` 作业，JobHandler 填 `assetCatalogReconcileJob`，Cron 填 `0 * * * * ?`，参数留空，采用第一个执行器、丢弃后续调度和忽略过期调度。先执行一次并检查执行回调，再启用周期调度。该作业还会核对待处理的停供记录，执行前请确认所连环境与当前联调对象一致。
+
+验收时确认治理回执与原挂接命令的编号、摘要和来源版本匹配，并看到原挂接操作进入 `SUCCESS / APPLIED`，再从资产页面提交目录审核。仅看调度中心返回成功无法验证单条挂接已经确认。
+
 ## 当前实现与验收状态
 
 治理“数据权限”按执行人角色约束已绑定的物理表。平台查询、研发数据库节点、平台源表同步及数据服务在执行前调用治理服务校验表和字段。受限投影和显式写策略使用 DB Switch 校验，无法满足行列策略的整表搬运或脚本会被拒绝。该 RPC 使用独立的 mTLS 身份校验。

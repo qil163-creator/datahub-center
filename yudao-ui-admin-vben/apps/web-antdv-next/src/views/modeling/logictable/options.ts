@@ -3,6 +3,7 @@ import type { StandardDocApi } from '#/api/governance/doc';
 import type { SafetyLevelApi } from '#/api/governance/level';
 import type { GovernanceStandardCodeSetApi } from '#/api/governance/standardcodeset';
 import type { GovernanceStandardElementApi } from '#/api/governance/standardelement';
+import type { ModelingBizCategoryApi } from '#/api/modeling/bizcategory';
 import type { BusinessEntityApi } from '#/api/modeling/business-entity';
 import type { ModelingDataDomainApi } from '#/api/modeling/datadomain';
 import type { FoundationDwLayerApi } from '#/api/modeling/dwlayer';
@@ -18,6 +19,7 @@ import { getDocSimpleList } from '#/api/governance/doc';
 import { getLevelPage } from '#/api/governance/level';
 import { getStandardCodeSetPage } from '#/api/governance/standardcodeset';
 import { getStandardElementPage } from '#/api/governance/standardelement';
+import { getBizCategoryModelOptions } from '#/api/modeling/bizcategory';
 import { getBusinessEntityPage } from '#/api/modeling/business-entity';
 import { getDataDomainSimpleList } from '#/api/modeling/datadomain';
 import { getDwLayerList } from '#/api/modeling/dwlayer';
@@ -40,8 +42,10 @@ export async function loadLogicOptionPages<T>(
 }
 
 /** 五类逻辑表共用选项；登录身份、权限变化及卸载时丢弃旧请求。 */
-export function useLogicOptions() {
+export function useLogicOptions(loadBusinessCategories = () => false) {
   const access = useAccessStore();
+  const bizCategories = ref<ModelingBizCategoryApi.ModelOption[]>([]);
+  const bizCategoriesFailed = ref(false);
   const dataDomains = ref<ModelingDataDomainApi.DataDomain[]>([]);
   const domains = ref<ModelingSubjectDomainApi.SubjectDomain[]>([]);
   const entities = ref<BusinessEntityApi.Entity[]>([]);
@@ -64,6 +68,7 @@ export function useLogicOptions() {
   );
   function clear() {
     for (const target of [
+      bizCategories,
       dataDomains,
       domains,
       entities,
@@ -76,11 +81,13 @@ export function useLogicOptions() {
       levels,
     ])
       target.value = [];
+    bizCategoriesFailed.value = false;
   }
   async function load() {
     const current = ++sequence;
     loading.value = true;
     error.value = '';
+    bizCategoriesFailed.value = false;
     const results = await Promise.allSettled([
       getDataDomainSimpleList().then((rows) => {
         if (current === sequence) dataDomains.value = rows;
@@ -118,6 +125,11 @@ export function useLogicOptions() {
       loadLogicOptionPages((params) => getLevelPage(params)).then((rows) => {
         if (current === sequence) levels.value = rows;
       }),
+      loadBusinessCategories()
+        ? getBizCategoryModelOptions().then((rows) => {
+            if (current === sequence) bizCategories.value = rows;
+          })
+        : undefined,
     ]);
     if (current !== sequence) return;
     loading.value = false;
@@ -132,12 +144,15 @@ export function useLogicOptions() {
       '目标分层',
       '数据分类',
       '数据分级',
+      '业务分类',
     ];
     error.value = results
       .flatMap((result, index) =>
         result.status === 'rejected' ? [labels[index]] : [],
       )
       .join('、');
+    bizCategoriesFailed.value = results.at(-1)?.status === 'rejected';
+    if (bizCategoriesFailed.value) bizCategories.value = [];
   }
   watch(scope, () => {
     sequence++;
@@ -148,6 +163,8 @@ export function useLogicOptions() {
     sequence++;
   });
   return {
+    bizCategories,
+    bizCategoriesFailed,
     dataDomains,
     domains,
     entities,

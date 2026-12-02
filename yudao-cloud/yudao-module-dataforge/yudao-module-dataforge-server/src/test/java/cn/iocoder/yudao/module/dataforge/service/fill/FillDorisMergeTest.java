@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.dataforge.service.fill;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.dbswitch.common.config.BatchLimits;
+import cn.iocoder.yudao.framework.dbswitch.common.config.DbSwitchOptions;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
 import cn.iocoder.yudao.framework.dbswitch.product.doris.DorisJdbcSupport;
@@ -20,6 +21,54 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
 
 class FillDorisMergeTest {
+
+    @Test
+    void scopeReplacementPreparesJdbcWriterBeforeDeletingAndConfirmsItsRowCount() throws Exception {
+        var merge = new FillMergeServiceImpl();
+        var runtime = mock(DbSwitchRuntime.class, RETURNS_DEEP_STUBS);
+        var options = DbSwitchOptions.defaults();
+        when(runtime.options()).thenReturn(options);
+        ReflectionTestUtils.setField(merge, "dbSwitchRuntime", runtime);
+        var info = new AccessDatabaseResolver.ConnectionInfo();
+        info.setProductType(ProductTypeEnum.DORIS);
+        info.setSchema("ods");
+        info.setJdbcUrl("jdbc:test");
+        var pool = mock(HikariDataSource.class);
+        var connection = mock(Connection.class);
+        when(pool.getConnection()).thenReturn(connection);
+        var writer = runtime.writer(pool, ProductTypeEnum.DORIS, WriteMode.INSERT);
+        var metadata = runtime.jdbcMetadata(ProductTypeEnum.DORIS);
+        var shape = mock(DorisNativeSchema.Table.class);
+        var fields = List.of("name");
+        List<Object[]> rows = List.<Object[]>of(new Object[]{"订单"});
+        String condition = "`source_submission_id` = 31";
+        String delete = "DELETE FROM `ods`.`reports` WHERE " + condition;
+
+        try (var nativeTarget = mockStatic(DorisJdbcSupport.class)) {
+            nativeTarget.when(() -> DorisJdbcSupport.inspect(connection, "ods", "reports", options.queryTimeoutSeconds()))
+                    .thenReturn(new DorisJdbcSupport.Evidence(shape, "generation", "shape"));
+            nativeTarget.when(() -> DorisJdbcSupport.convert(rows, fields, shape, BatchLimits.defaults()))
+                    .thenThrow(new IllegalArgumentException("列值超出目标范围"))
+                    .thenReturn(rows);
+            assertThrows(IllegalArgumentException.class, () -> ReflectionTestUtils.invokeMethod(merge,
+                    "replaceWithoutTransaction", pool, info, "reports", fields, rows, condition));
+            verify(metadata, never()).executeSql("jdbc:test", null, null, delete);
+            verify(writer, never()).write(fields, rows);
+            clearInvocations(writer, metadata);
+
+            when(writer.write(fields, rows)).thenReturn(1L, 0L);
+            Integer written = ReflectionTestUtils.invokeMethod(merge, "replaceWithoutTransaction",
+                    pool, info, "reports", fields, rows, condition);
+            assertEquals(1, written);
+            var order = inOrder(writer, metadata);
+            order.verify(writer).configure(options.withOlapStreamLoad(false));
+            order.verify(writer).prepareWrite("ods", "reports", fields);
+            order.verify(metadata).executeSql("jdbc:test", null, null, delete);
+            order.verify(writer).write(fields, rows);
+            assertThrows(IllegalStateException.class, () -> ReflectionTestUtils.invokeMethod(merge,
+                    "replaceWithoutTransaction", pool, info, "reports", fields, rows, condition));
+        }
+    }
 
     @Test
     void duplicateModelReplaysBoundBusinessKeysAndRejectsInvalidBatchesBeforeDeleting() throws Exception {

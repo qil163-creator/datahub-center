@@ -26,6 +26,34 @@ public final class PostgresSchemaChanges {
     private PostgresSchemaChanges() {
     }
 
+    /** 只读检查 PostgreSQL 当前会话对指定命名空间的新建表权限。 */
+    public static void requireCreateTablePrivilege(Connection connection, String schema, int timeoutSeconds)
+            throws SQLException {
+        if (!"PostgreSQL".equals(connection.getMetaData().getDatabaseProductName())) {
+            throw new SQLFeatureNotSupportedException("PostgreSQL CREATE privilege is not available for this product");
+        }
+        String namespace = schema == null || schema.isBlank() ? connection.getSchema() : schema;
+        try (var statement = connection.prepareStatement("SELECT "
+                + "pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE'), "
+                + "pg_catalog.has_schema_privilege(current_user,n.oid,'CREATE'), "
+                + "pg_catalog.current_setting('transaction_read_only') = 'off' "
+                + "FROM pg_catalog.pg_namespace n WHERE n.nspname=?")) {
+            statement.setString(1, namespace);
+            statement.setQueryTimeout(timeoutSeconds);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    throw new SQLException("Target schema is absent", "3F000");
+                }
+                if (!rows.getBoolean(1) || !rows.getBoolean(2)) {
+                    throw new SQLException("Target schema USAGE or CREATE privilege is missing", "42501");
+                }
+                if (!rows.getBoolean(3)) {
+                    throw new SQLException("Target session is read-only", "25006");
+                }
+            }
+        }
+    }
+
     /** 重建计划在执行前整体解析；DROP 与 CREATE 必须由调用方在同一个冻结事务中执行。 */
     public static SqlScriptPlan rebuildPlan(String schema, String table, List<String> createStatements,
             boolean tableExists) {

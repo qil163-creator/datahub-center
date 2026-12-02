@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.asset.framework.rpc.config;
 
 import cn.iocoder.yudao.module.dataforge.api.database.DatabaseApi;
 import cn.iocoder.yudao.module.governance.api.metadata.MetadataApi;
+import cn.iocoder.yudao.module.governance.api.metadata.MetadataCatalogLinkApi;
 import cn.iocoder.yudao.module.governance.api.quality.QualityTaskApi;
 import cn.iocoder.yudao.module.governance.api.quality.QualityWorkOrderApi;
 import cn.iocoder.yudao.module.governance.api.security.SafetySecurityApi;
@@ -26,7 +27,8 @@ import org.springframework.context.annotation.Configuration;
  * 应用/API/来源授权/消费额度（数据服务）、用户与部门（系统）。
  */
 @Configuration(value = "assetRpcConfiguration", proxyBeanMethods = false)
-@EnableFeignClients(clients = {cn.iocoder.yudao.module.infra.api.file.ManagedFileApi.class, MetadataApi.class, StandardElementApi.class, StandardAssociationApi.class, StandardTermApi.class,
+@EnableFeignClients(clients = {cn.iocoder.yudao.module.infra.api.file.ManagedFileApi.class, MetadataApi.class,
+        MetadataCatalogLinkApi.class, StandardElementApi.class, StandardAssociationApi.class, StandardTermApi.class,
         DatabaseApi.class, cn.iocoder.yudao.module.dataforge.api.etl.EtlTargetBatchApi.class, RegistrationContextApi.class,
         SupplyAppApi.class, SupplyDataApiApi.class,
         SupplyGrantSourceApi.class, SupplyQuotaApi.class,

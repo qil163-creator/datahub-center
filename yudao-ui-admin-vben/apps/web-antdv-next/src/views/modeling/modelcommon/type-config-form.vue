@@ -19,7 +19,7 @@ import {
   TYPE_CONFIG_TIME_GRANULARITY_OPTIONS,
   TYPE_CONFIG_UNKNOWN_VALUE_OPTIONS,
   TYPE_CONFIG_WRITE_MODE_OPTIONS,
-} from './data';
+} from './type-config-options';
 import { useModelingRequest } from './use-modeling-request';
 
 /**

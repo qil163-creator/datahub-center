@@ -16,6 +16,7 @@ import cn.iocoder.yudao.framework.dbswitch.data.util.DataSourceUtils;
 import cn.iocoder.yudao.framework.dbswitch.dbcommon.database.IDatabaseOperator;
 import cn.iocoder.yudao.framework.dbswitch.dbsynch.IDatabaseSynchronize;
 import cn.iocoder.yudao.framework.dbswitch.dbwriter.IDatabaseWriter;
+import cn.iocoder.yudao.framework.dbswitch.spi.WriteMode;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillMergeBatchPageReqVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fill.vo.FillMergeBatchRespVO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fill.*;
@@ -412,17 +413,17 @@ public class FillMergeServiceImpl implements FillMergeService {
                 List<Object[]> writerValues = toWriterValues(recordValues, conn.getProductType() == ProductTypeEnum.DORIS);
                 written = switch (strategy) {
                     case APPEND -> {
-                        deleteByCondition(conn, batch.getTargetTableName(),
-                                quote(conn, SYS_COL_SUBMISSION_ID) + " = " + submission.getId());
-                        yield insertAll(dataSource, conn, batch.getTargetTableName(), fieldNames, writerValues);
+                        String condition = quote(conn, SYS_COL_SUBMISSION_ID) + " = " + submission.getId();
+                        yield replaceWithoutTransaction(dataSource, conn, batch.getTargetTableName(),
+                                fieldNames, writerValues, condition);
                     }
                     case REPLACE_SCOPE -> {
                         // 组织编号为数值、periodKey 已按白名单校验，直拼安全
-                        deleteByCondition(conn, batch.getTargetTableName(),
-                                quote(conn, SYS_COL_ORG_ID) + " IN (" + scopeOrgIds.stream().map(String::valueOf)
+                        String condition = quote(conn, SYS_COL_ORG_ID) + " IN (" + scopeOrgIds.stream().map(String::valueOf)
                                         .collect(java.util.stream.Collectors.joining(", ")) + ")"
-                                        + " AND " + quote(conn, SYS_COL_PERIOD_KEY) + " = '" + periodKey + "'");
-                        yield insertAll(dataSource, conn, batch.getTargetTableName(), fieldNames, writerValues);
+                                        + " AND " + quote(conn, SYS_COL_PERIOD_KEY) + " = '" + periodKey + "'";
+                        yield replaceWithoutTransaction(dataSource, conn, batch.getTargetTableName(),
+                                fieldNames, writerValues, condition);
                     }
                     case UPSERT -> {
                         int upserted = upsertAll(dataSource, conn, batch.getTargetTableName(),
@@ -457,6 +458,42 @@ public class FillMergeServiceImpl implements FillMergeService {
         return written;
     }
 
+    private int replaceWithoutTransaction(HikariDataSource dataSource, AccessDatabaseResolver.ConnectionInfo conn,
+            String tableName, List<String> fields, List<Object[]> rows, String condition) {
+        if (rows.isEmpty()) {
+            deleteByCondition(conn, tableName, condition);
+            return 0;
+        }
+        IDatabaseWriter writer = prepareInsertWriter(dataSource, conn, tableName, fields);
+        if (conn.getProductType() == ProductTypeEnum.DORIS) {
+            // 清理已有范围之前，先按目标物理列核对整批写入值。
+            try (var connection = dataSource.getConnection()) {
+                var shape = DorisJdbcSupport.inspect(connection, conn.getSchema(), tableName,
+                        dbSwitchRuntime.options().queryTimeoutSeconds()).table();
+                DorisJdbcSupport.convert(rows, fields, shape, BatchLimits.defaults());
+            } catch (java.sql.SQLException ex) {
+                throw new IllegalStateException("无法访问 Doris 填报目标表", ex);
+            }
+        }
+        deleteByCondition(conn, tableName, condition);
+        long written = writer.write(fields, rows);
+        if (conn.getProductType() == ProductTypeEnum.DORIS && written != rows.size()) {
+            throw new IllegalStateException("Doris 填报写入行数与提交快照不一致");
+        }
+        return rows.size();
+    }
+
+    private IDatabaseWriter prepareInsertWriter(HikariDataSource dataSource, AccessDatabaseResolver.ConnectionInfo conn,
+            String tableName, List<String> fields) {
+        var writer = dbSwitchRuntime.writer(dataSource, conn.getProductType(), WriteMode.INSERT);
+        if (conn.getProductType() == ProductTypeEnum.DORIS) {
+            // 填报使用受管 JDBC 数据连接，写入不依赖额外的 HTTP 拓扑权限或端口。
+            writer.configure(dbSwitchRuntime.options().withOlapStreamLoad(false));
+        }
+        writer.prepareWrite(conn.getSchema(), tableName, fields);
+        return writer;
+    }
+
     /**
      * 新增全部。
      *
@@ -472,9 +509,7 @@ public class FillMergeServiceImpl implements FillMergeService {
         if (recordValues.isEmpty()) {
             return 0;
         }
-        IDatabaseWriter writer = dbSwitchRuntime.writer(
-                dataSource, conn.getProductType(), cn.iocoder.yudao.framework.dbswitch.spi.WriteMode.INSERT);
-        writer.prepareWrite(conn.getSchema(), tableName, fieldNames);
+        IDatabaseWriter writer = prepareInsertWriter(dataSource, conn, tableName, fieldNames);
         writer.write(fieldNames, recordValues);
         return recordValues.size();
     }
@@ -541,6 +576,7 @@ public class FillMergeServiceImpl implements FillMergeService {
                     throw exception(FILL_MERGE_TARGET_INVALID, "Doris UNIQUE KEY 与当前模板的业务键、组织及所属期不一致");
                 }
                 var writer = dbSwitchRuntime.upsertWriter(dataSource, ProductTypeEnum.DORIS);
+                writer.configure(dbSwitchRuntime.options().withOlapStreamLoad(false));
                 writer.prepareUpsert(conn.getSchema(), tableName, fields, keys);
                 return Math.toIntExact(writer.write(fields, rows));
             }
@@ -548,9 +584,7 @@ public class FillMergeServiceImpl implements FillMergeService {
             if (!"DUPLICATE".equals(target.model())) {
                 throw exception(FILL_MERGE_TARGET_INVALID, "仅支持 Doris UNIQUE 主键表和存量 DUPLICATE 明细表");
             }
-            var writer = dbSwitchRuntime.writer(dataSource, ProductTypeEnum.DORIS,
-                    cn.iocoder.yudao.framework.dbswitch.spi.WriteMode.INSERT);
-            writer.prepareWrite(conn.getSchema(), tableName, fields);
+            var writer = prepareInsertWriter(dataSource, conn, tableName, fields);
             // 按现有物理列类型归一化整个批次，避免清理后才发现不兼容的值或等价的重复键。
             var convertedRows = DorisJdbcSupport.convert(rows, fields, target, BatchLimits.defaults());
             var keyIndexes = keys.stream().map(fields::indexOf).toList();

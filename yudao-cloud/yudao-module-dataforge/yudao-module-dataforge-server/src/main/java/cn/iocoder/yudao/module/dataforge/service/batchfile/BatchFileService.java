@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.dataforge.service.batchfile;
 
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import cn.iocoder.yudao.framework.file.core.remote.RemoteFileEntry;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.framework.etl.core.file.TabularFileReader;
 import cn.iocoder.yudao.module.dataforge.controller.admin.batchfile.vo.BatchFileModels.*;
@@ -16,13 +17,17 @@ import cn.iocoder.yudao.module.infra.api.file.ManagedFileApi;
 import cn.iocoder.yudao.module.infra.api.file.dto.*;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.security.MessageDigest;
+import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Function;
@@ -34,6 +39,7 @@ import static cn.iocoder.yudao.module.dataforge.service.batchfile.BatchFileRules
 
 /** 平台研发范围内配置可见；未绑定素材始终按上传者隔离。 */
 @Service
+@Slf4j
 public class BatchFileService {
 
     @Resource
@@ -222,17 +228,24 @@ public class BatchFileService {
     public File systemFile(SystemFile request, Long actor) {
         access.requireUserPermission(actor, "dataforge:data-file:query");
         access.requireUserPermission(actor, "dataforge:data-file:download");
+        RemoteFileEntry info;
+        byte[] bytes;
         try (var client = remoteFiles.open(request.getConnectionId()); var out = new ByteArrayOutputStream()) {
-            var info = client.stat(request.getPath());
+            info = client.stat(request.getPath());
             if (info.directory() || info.size() <= 0 || info.size() > MAX_BYTES) {
                 throw exception(BATCH_FILE_CONFIG_INVALID, "仅支持不超过 20 MB 的文件");
             }
             extension(info.name());
             client.download(info.path(), out, MAX_BYTES);
-            return store(info.name(), out.toByteArray(), "SYSTEM", request.getConnectionId(), info.path(), actor);
-        } catch (Exception ex) {
-            throw exception(BATCH_FILE_UPLOAD_FAILED);
+            bytes = out.toByteArray();
+        } catch (IllegalArgumentException invalid) {
+            throw exception(FILE_RESOURCE_PATH_INVALID);
+        } catch (IOException failure) {
+            log.warn("[systemFile][读取系统文件失败，连接编号({})，异常类型({})]", request.getConnectionId(),
+                    failure.getClass().getSimpleName());
+            throw exception(FILE_RESOURCE_OPERATION_FAILED);
         }
+        return store(info.name(), bytes, "SYSTEM", request.getConnectionId(), info.path(), actor);
     }
 
     /**
@@ -276,7 +289,14 @@ public class BatchFileService {
         upload.setState("PENDING");
         upload.setExpiresAt(LocalDateTime.now().plusHours(24));
         audit(upload, actor.toString());
-        uploads.insert(upload); // 先落意图，跨服务超时由清理作业按操作键对账。
+        try {
+            uploads.insert(upload); // 先落意图，跨服务超时由清理作业按操作键对账。
+        } catch (DataAccessException failure) {
+            Throwable cause = failure.getMostSpecificCause();
+            log.warn("[store][登记素材失败，来源({})，异常类型({})，SQLState({})]", source,
+                    cause.getClass().getSimpleName(), cause instanceof SQLException sql ? sql.getSQLState() : null);
+            throw exception(BATCH_FILE_STORAGE_UNAVAILABLE);
+        }
         ManagedFileCreateReqDTO request = new ManagedFileCreateReqDTO();
         request.setOperationKey(upload.getOperationKey());
         request.setName(name);
@@ -295,7 +315,9 @@ public class BatchFileService {
             upload.setStorageFileId(receipt.getId());
             upload.setState("READY");
             return fileView(upload);
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException failure) {
+            log.warn("[store][受管文件存储或回执确认失败，素材编号({})，异常类型({})]", upload.getId(),
+                    failure.getClass().getSimpleName());
             throw exception(BATCH_FILE_STORAGE_UNAVAILABLE);
         }
     }

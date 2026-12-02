@@ -43,9 +43,7 @@ public final class BatchFileRules {
         if (row.getCreateTime() == null) {
             row.setCreateTime(LocalDateTime.now());
         }
-        if (row.getDeleted() == null) {
-            row.setDeleted(false);
-        }
+        // 逻辑删除列由 PostgreSQL 的整数默认值初始化，避免把 Java Boolean 写入 SMALLINT。
         row.setUpdater(actor);
         row.setUpdateTime(LocalDateTime.now());
     }

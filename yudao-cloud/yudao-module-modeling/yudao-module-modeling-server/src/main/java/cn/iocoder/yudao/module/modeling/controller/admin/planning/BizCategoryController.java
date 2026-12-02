@@ -139,4 +139,16 @@ public class BizCategoryController {
         return success(bizCategoryService.getBizCategoryList(listReqVO));
     }
 
+    @GetMapping("/model-options")
+    @Operation(summary = "获得逻辑模型可选的启用业务分类")
+    @PreAuthorize("@ss.hasPermission('modeling:model:save')")
+    public CommonResult<List<BizCategoryModelOptionRespVO>> getModelOptions() {
+        BizCategoryListReqVO reqVO = new BizCategoryListReqVO();
+        reqVO.setStatus(0);
+        return success(bizCategoryService.getBizCategoryList(reqVO).stream()
+                .map(category -> new BizCategoryModelOptionRespVO(category.getId(), category.getName(),
+                        category.getCode(), category.getDataDomainIds()))
+                .toList());
+    }
+
 }

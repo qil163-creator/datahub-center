@@ -1,9 +1,43 @@
 import type { LogicTableKind } from './config';
 
+import type { ModelingBizCategoryApi } from '#/api/modeling/bizcategory';
 import type { ModelingDataDomainApi } from '#/api/modeling/datadomain';
 import type { ModelingModelApi } from '#/api/modeling/model';
 
 import { isDecimalField } from '../modelcommon/field-state';
+
+/** 保留草稿原分类回显；已停用或不属于当前板块的分类不能再次提交。 */
+export function logicBizCategoryOptions(
+  categories: ModelingBizCategoryApi.ModelOption[],
+  dataDomainId?: number | string,
+  selectedId?: number | string,
+) {
+  const options =
+    dataDomainId === undefined
+      ? []
+      : categories
+          .filter(
+            ({ dataDomainIds }) =>
+              !dataDomainIds?.length ||
+              dataDomainIds.some((id) => String(id) === String(dataDomainId)),
+          )
+          .map(({ id, name, code }) => ({
+            label: code ? `${name} / ${code}` : name,
+            value: String(id),
+            disabled: false,
+          }));
+  if (
+    selectedId !== undefined &&
+    !options.some(({ value }) => value === String(selectedId))
+  ) {
+    options.push({
+      label: `原业务分类 #${selectedId}（不可用）`,
+      value: String(selectedId),
+      disabled: true,
+    });
+  }
+  return options;
+}
 
 export type EditableLogicKind = Extract<
   LogicTableKind,

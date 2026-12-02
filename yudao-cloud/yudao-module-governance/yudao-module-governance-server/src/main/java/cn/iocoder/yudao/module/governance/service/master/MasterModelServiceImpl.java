@@ -13,6 +13,7 @@ import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnMetaData;
+import cn.iocoder.yudao.framework.dbswitch.core.schema.PostgresSchemaChanges;
 import cn.iocoder.yudao.framework.dbswitch.core.service.IMetaDataByJdbcService;
 import cn.iocoder.yudao.framework.dbswitch.core.service.GuardedTableMutationExecutor;
 import cn.iocoder.yudao.framework.dbswitch.core.service.QueryFilterOperator;
@@ -55,6 +56,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.validation.annotation.Validated;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -631,6 +633,7 @@ public class MasterModelServiceImpl implements MasterModelService {
             ingestMasterMetadata(model, columns, conn);
             return;
         }
+        checkFirstPublishPrivileges(conn);
         List<String> ddlList = GenerateSqlUtils.getDDLCreateTableSQL(
                 dbSwitchRuntime.products().metadata(conn.getProductType()), columnDescriptions, pkNames,
                 conn.getSchema(), model.getTableName(), model.getTableCn(),
@@ -653,6 +656,27 @@ public class MasterModelServiceImpl implements MasterModelService {
         }
         auditModel(model, "首次发布", MasterModelDO.STATUS_RELEASED, model.getVersion(), "APPLIED", null, null);
         ingestMasterMetadata(model, columns, conn);
+    }
+
+    /** 首次创建前确认 PostgreSQL 权限，明确失败时无需领取发布或进入发布待核查。 */
+    private void checkFirstPublishPrivileges(MasterDatabaseResolver.ConnectionInfo conn) {
+        if (conn.getProductType() != ProductTypeEnum.POSTGRESQL) {
+            return;
+        }
+        try (var connection = dbSwitchRuntime.openConnection(conn.getProductType(), null,
+                conn.getJdbcUrl(), conn.getUsername(), conn.getPassword())) {
+            PostgresSchemaChanges.requireCreateTablePrivilege(connection, conn.getSchema(), 10);
+        } catch (SQLException failure) {
+            String reason = switch (Objects.toString(failure.getSQLState(), "")) {
+                case "42501" -> "目标连接缺少目标模式的 USAGE 或 CREATE 权限，请选择可建表的数据连接";
+                case "3F000" -> "目标模式不存在，请检查数据连接的模式配置";
+                case "25006" -> "目标连接为只读，请选择可写且可建表的数据连接";
+                default -> "无法核验目标连接的建表权限，请检查连接配置后重试";
+            };
+            throw exception(MASTER_MODEL_RELEASE_FAILED, reason);
+        } catch (RuntimeException failure) {
+            throw exception(MASTER_MODEL_RELEASE_FAILED, "无法核验目标连接的建表权限，请检查连接配置后重试");
+        }
     }
 
     /**

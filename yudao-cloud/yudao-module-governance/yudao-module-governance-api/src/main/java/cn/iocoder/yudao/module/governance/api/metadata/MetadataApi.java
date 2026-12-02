@@ -8,8 +8,6 @@ import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataColumnUpdateR
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataRuntimeMetricsReqDTO;
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataTableIngestReqDTO;
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataTableRespDTO;
-import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataCatalogLinkCommandDTO;
-import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataCatalogLinkResultDTO;
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataTableColumnsBatchReqDTO;
 import cn.iocoder.yudao.module.governance.api.metadata.dto.MetadataTableColumnsRespDTO;
 import cn.iocoder.yudao.module.governance.enums.ApiConstants;
@@ -122,22 +120,6 @@ public interface MetadataApi {
             @RequestParam("tableId") Long tableId,
             @RequestParam("linked") Boolean linked,
             @RequestParam("catalogItemUrn") String catalogItemUrn);
-
-    /**
-     * 幂等交付目录挂接来源版本。
-     */
-    @PostMapping(PREFIX + "/catalog-link-operation")
-    @Operation(summary = "幂等交付目录挂接来源版本")
-    CommonResult<MetadataCatalogLinkResultDTO> applyCatalogLink(
-            @Valid @RequestBody MetadataCatalogLinkCommandDTO command);
-
-    /**
-     * 查询目录挂接原始操作回执。
-     */
-    @GetMapping(PREFIX + "/catalog-link-operation")
-    @Operation(summary = "查询目录挂接原始操作回执")
-    CommonResult<MetadataCatalogLinkResultDTO> queryCatalogLinkOperation(
-            @RequestParam("operationId") String operationId);
 
     /**
      * 回写表的行数/存储量等运行指标。

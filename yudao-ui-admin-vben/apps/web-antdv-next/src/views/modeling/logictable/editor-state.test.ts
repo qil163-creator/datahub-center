@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
-import { logicFieldPayload, logicNamingParts, newLogicField, validateLogicFields } from './editor-state';
+import { logicBizCategoryOptions, logicFieldPayload, logicNamingParts, newLogicField, validateLogicFields } from './editor-state';
 
 describe('逻辑模型编辑边界', () => {
+  it('业务分类只接受当前板块关联或无绑定分类，无法选择的旧分类保留编号回显', () => {
+    const options = logicBizCategoryOptions([
+      { id: '9007199254740993', name: '订单', code: 'ORDER', dataDomainIds: ['9007199254740999'] },
+      { id: 11, name: '全局分类', dataDomainIds: [] },
+      { id: 12, name: '其他板块', dataDomainIds: [13] },
+    ], '9007199254740999', '9007199254741003');
+    expect(options).toEqual([
+      { value: '9007199254740993', label: '订单 / ORDER', disabled: false },
+      { value: '11', label: '全局分类', disabled: false },
+      { value: '9007199254741003', label: '原业务分类 #9007199254741003（不可用）', disabled: true },
+    ]);
+  });
   it.each(['DECIMAL', 'NUMERIC', 'NUMBER'])('定点数 %s 明确校验和提交总精度，不将旧属性长度当成精度', (dataType) => {
     const field = newLogicField({ fieldUid: 'amount', fieldName: 'amount', cnName: '金额', dataType, dataLength: 18, dataScale: 2 });
     expect(validateLogicFields([field])).toContain('总精度');

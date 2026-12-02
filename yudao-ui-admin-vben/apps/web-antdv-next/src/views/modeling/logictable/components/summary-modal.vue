@@ -34,8 +34,10 @@ import {
 import { useObjectRequest } from '#/hooks/use-object-request';
 
 import { assertCurrentDesign } from '../../modelcommon/current-design-state';
+import TypeConfigForm from '../../modelcommon/type-config-form.vue';
 import domainIcon from '../assets/data-section-default-icon-small.svg';
 import emptyRecords from '../assets/empty-records.png';
+import { logicBizCategoryOptions } from '../editor-state';
 import { QdIcon } from '../icons';
 import { useLogicOptions } from '../options';
 
@@ -57,9 +59,19 @@ const saveFailed = ref(false);
 const errors = ref<Record<string, string>>({});
 const form = reactive<Partial<TableModelApi.Model>>({});
 const fields = ref<ModelingModelApi.ModelField[]>([]);
-const typeConfig = ref<ModelingModelApi.ModelTypeConfig | null>(null);
-const options = useLogicOptions();
-const { dataDomains, domains, entities, users, documents, layers } = options;
+const typeConfig = ref<ModelingModelApi.ModelTypeConfig>({});
+const canSave = computed(() => hasAccessByCodes(['modeling:model:save']));
+const options = useLogicOptions(() => canSave.value);
+const {
+  bizCategories,
+  bizCategoriesFailed,
+  dataDomains,
+  documents,
+  domains,
+  entities,
+  layers,
+  users,
+} = options;
 const guard = useObjectRequest(
   () => `${visible.value}/${form.id ?? 'new'}/${access.accessCodes.join(',')}`,
 );
@@ -73,7 +85,6 @@ const readonly = computed(() => form.status === 'DISCARDED');
 const disabled = computed(
   () => loading.value || saving.value || readonly.value || failed.value,
 );
-const canSave = computed(() => hasAccessByCodes(['modeling:model:save']));
 const domain = computed(() =>
   dataDomains.value.find(
     (item) => String(item.id) === String(form.dataDomainId),
@@ -86,6 +97,13 @@ const domainOptions = computed(() =>
       label: item.code ? `${item.name} / ${item.code}` : item.name,
       value: String(item.id),
     })),
+);
+const bizCategoryOptions = computed(() =>
+  logicBizCategoryOptions(
+    bizCategories.value,
+    form.dataDomainId,
+    form.bizCategoryId,
+  ),
 );
 const subject = computed(() =>
   domains.value.find(
@@ -227,6 +245,7 @@ async function loadNamingRule() {
   return true;
 }
 async function onDomainChange() {
+  form.bizCategoryId = undefined;
   form.subjectDomainId = undefined;
   form.grainEntityIds = [];
   fields.value = [];
@@ -310,7 +329,7 @@ async function open(id?: number | string) {
   failed.value = false;
   previewFailed.value = false;
   saveFailed.value = false;
-  typeConfig.value = null;
+  typeConfig.value = {};
   const current = guard.begin();
   loading.value = true;
   try {
@@ -333,15 +352,16 @@ async function open(id?: number | string) {
         grainEntityIds: (model.grainEntityIds || []).map(String),
       });
       for (const key of [
+        'bizCategoryId',
         'dataDomainId',
         'subjectDomainId',
         'contactUserId',
         'documentId',
       ] as const) {
-        if (form[key] !== undefined && form[key] !== null)
-          form[key] = String(form[key]);
+        const value = form[key];
+        form[key] = value === undefined || value === null ? undefined : String(value);
       }
-      typeConfig.value = design.typeConfig || null;
+      typeConfig.value = design.typeConfig ?? {};
       fields.value = design.fields;
       await loadNamingRule();
       if (!current()) return;
@@ -368,6 +388,14 @@ async function save() {
     errors.value.dataDomainId = '请选择数据板块';
   if (form.subjectDomainId === undefined)
     errors.value.subjectDomainId = '请选择所属主题域';
+  if (
+    !bizCategoryOptions.value.some(
+      ({ disabled, value }) => !disabled && value === form.bizCategoryId,
+    )
+  )
+    errors.value.bizCategoryId = bizCategoriesFailed.value
+      ? '业务分类加载失败，请刷新后重试'
+      : '请选择当前数据板块可用的业务分类';
   if (!form.dataTimeliness) errors.value.dataTimeliness = '请选择统计时效';
   if (!form.grainEntityIds?.length)
     errors.value.grainEntityIds = '请选择统计粒度';
@@ -498,6 +526,29 @@ defineExpose({ open, close });
                   placeholder="请先选择数据板块"
                   @change="onSubjectChange"
                 /><small>{{ errors.subjectDomainId }}</small>
+              </div>
+            </div>
+            <div class="qd-modal-item">
+              <label class="required" for="summary-biz-category">
+                业务分类
+              </label>
+              <div>
+                <Select
+                  id="summary-biz-category"
+                  v-model:value="form.bizCategoryId"
+                  :options="bizCategoryOptions"
+                  :disabled="
+                    disabled || !canSave || form.dataDomainId === undefined
+                  "
+                  :status="errors.bizCategoryId ? 'error' : undefined"
+                  placeholder="请选择业务分类"
+                  option-filter-prop="label"
+                  not-found-content="当前数据板块没有可用业务分类"
+                  show-search
+                />
+                <small v-if="errors.bizCategoryId || bizCategoriesFailed">{{
+                  errors.bizCategoryId || '业务分类加载失败，请刷新后重试'
+                }}</small>
               </div>
             </div>
             <div class="qd-modal-item">
@@ -689,6 +740,13 @@ defineExpose({ open, close });
               </div>
             </section>
           </Spin>
+          <h2 class="qd-modal-section">专属配置</h2>
+          <TypeConfigForm
+            v-model:value="typeConfig"
+            :disabled="disabled"
+            :fields="fields"
+            table-type="SUMMARY"
+          />
         </div>
       </Spin>
       <footer class="qd-modal-footer">

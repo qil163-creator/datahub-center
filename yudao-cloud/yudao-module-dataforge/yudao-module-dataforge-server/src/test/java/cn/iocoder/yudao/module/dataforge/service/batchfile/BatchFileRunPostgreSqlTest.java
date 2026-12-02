@@ -1,7 +1,15 @@
 package cn.iocoder.yudao.module.dataforge.service.batchfile;
 
+import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.file.core.remote.RemoteFileClient;
+import cn.iocoder.yudao.framework.file.core.remote.RemoteFileEntry;
+import cn.iocoder.yudao.module.dataforge.controller.admin.batchfile.vo.BatchFileModels.SystemFile;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.batchfile.BatchFileRunMapper;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.batchfile.BatchFileUploadMapper;
+import cn.iocoder.yudao.module.dataforge.service.fileresource.FileResourceConnectionResolver;
+import cn.iocoder.yudao.module.dataforge.service.security.ExecutionAccessService;
+import cn.iocoder.yudao.module.infra.api.file.ManagedFileApi;
+import cn.iocoder.yudao.module.infra.api.file.dto.ManagedFileRespDTO;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import org.apache.ibatis.mapping.Environment;
@@ -12,9 +20,13 @@ import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -23,6 +35,13 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** 使用交付迁移和实际 Mapper 在隔离 PostgreSQL 中验证执行围栏与文件保留契约。 */
 @Timeout(30)
@@ -146,6 +165,56 @@ class BatchFileRunPostgreSqlTest {
         assertThrows(DataIntegrityViolationException.class, () -> insert(1, "SUCCESS", "invalid"));
         jdbc.update("INSERT INTO dh_batch_file_upload(owner_id,operation_key,name,file_type,source,size,sha256,state,expires_at) VALUES(1,'cleanup-test','test.csv','csv','LOCAL',10,'digest','CLEANUP_PENDING',clock_timestamp())");
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM dh_batch_file_upload WHERE state='CLEANUP_PENDING'", Integer.class));
+    }
+
+    @Test
+    void systemCsvPersistsUploadAndAppliesStorageReceipt() throws Exception {
+        long actor = 42L;
+        long connectionId = 7L;
+        String path = "/test-fixtures/station_sample.csv";
+        byte[] csv = "station_id,water_level\nTEST_STATION,2.45\n".getBytes(StandardCharsets.UTF_8);
+        RemoteFileClient remote = mock(RemoteFileClient.class);
+        when(remote.stat(path)).thenReturn(new RemoteFileEntry("station_sample.csv", path, false, csv.length, 0));
+        doAnswer(call -> {
+            call.<OutputStream>getArgument(1).write(csv);
+            return null;
+        }).when(remote).download(eq(path), any(OutputStream.class), eq(BatchFileRules.MAX_BYTES));
+        FileResourceConnectionResolver remoteFiles = mock(FileResourceConnectionResolver.class);
+        when(remoteFiles.open(connectionId)).thenReturn(remote);
+
+        ManagedFileApi storage = mock(ManagedFileApi.class);
+        ManagedFileRespDTO receipt = new ManagedFileRespDTO();
+        receipt.setId(61L);
+        receipt.setState("READY");
+        receipt.setSize((long) csv.length);
+        receipt.setSha256(BatchFileService.sha(csv));
+        when(storage.createManaged(argThat(request -> Arrays.equals(request.getContent(), csv))))
+                .thenReturn(CommonResult.success(receipt));
+
+        ExecutionAccessService access = mock(ExecutionAccessService.class);
+        BatchFileService service = new BatchFileService();
+        ReflectionTestUtils.setField(service, "access", access);
+        ReflectionTestUtils.setField(service, "remoteFiles", remoteFiles);
+        ReflectionTestUtils.setField(service, "uploads", uploads);
+        ReflectionTestUtils.setField(service, "storage", storage);
+
+        SystemFile request = new SystemFile();
+        request.setConnectionId(connectionId);
+        request.setPath(path);
+        var imported = service.systemFile(request, actor);
+
+        assertEquals("SYSTEM", imported.getSource());
+        assertEquals(1, imported.getRowCount());
+        assertEquals(List.of("station_id", "water_level"), imported.getFields().stream()
+                .map(field -> field.getName()).toList());
+        assertEquals(0, jdbc.queryForObject("SELECT deleted FROM dh_batch_file_upload WHERE id=?",
+                Integer.class, imported.getId()));
+        var persisted = uploads.selectById(imported.getId());
+        assertEquals(actor, persisted.getOwnerId());
+        assertEquals("READY", persisted.getState());
+        assertEquals(receipt.getId(), persisted.getStorageFileId());
+        verify(access).requireUserPermission(actor, "dataforge:data-file:query");
+        verify(access).requireUserPermission(actor, "dataforge:data-file:download");
     }
 
     @Test

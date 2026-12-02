@@ -1,9 +1,13 @@
 package cn.iocoder.yudao.module.dataforge.service.batchfile;
 
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.framework.file.core.remote.RemoteFileClient;
+import cn.iocoder.yudao.framework.file.core.remote.RemoteFileEntry;
 import cn.iocoder.yudao.module.dataforge.controller.admin.batchfile.vo.BatchFileModels.*;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.batchfile.*;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.batchfile.*;
+import cn.iocoder.yudao.module.dataforge.service.fileresource.FileResourceConnectionResolver;
 import cn.iocoder.yudao.module.dataforge.service.security.ExecutionAccessService;
 import cn.iocoder.yudao.module.infra.api.file.ManagedFileApi;
 import cn.iocoder.yudao.module.infra.api.file.dto.ManagedFileRespDTO;
@@ -13,11 +17,13 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.UUID;
 import java.util.List;
 import java.util.ArrayList;
+import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.BATCH_FILE_STORAGE_UNAVAILABLE;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -63,6 +69,40 @@ class BatchFileServiceTest {
         verify(uploads).insert(argThat((BatchFileUploadDO value) -> value.getOwnerId().equals(5L)
                 && "PENDING".equals(value.getState()) && value.getOperationKey() != null));
         verify(uploads, never()).updateById(any(BatchFileUploadDO.class));
+    }
+    @Test void systemFilePreservesStorageErrorAndPendingIntent() throws Exception {
+        BatchFileService service = new BatchFileService();
+        BatchFileUploadMapper uploads = mock(BatchFileUploadMapper.class);
+        ManagedFileApi storage = mock(ManagedFileApi.class);
+        FileResourceConnectionResolver remoteFiles = mock(FileResourceConnectionResolver.class);
+        RemoteFileClient remote = mock(RemoteFileClient.class);
+        ReflectionTestUtils.setField(service, "uploads", uploads);
+        ReflectionTestUtils.setField(service, "storage", storage);
+        ReflectionTestUtils.setField(service, "remoteFiles", remoteFiles);
+        ReflectionTestUtils.setField(service, "access", mock(ExecutionAccessService.class));
+
+        String path = "/fixtures/test.csv";
+        byte[] csv = "field\nvalue\n".getBytes(StandardCharsets.UTF_8);
+        when(remoteFiles.open(7L)).thenReturn(remote);
+        when(remote.stat(path)).thenReturn(new RemoteFileEntry("test.csv", path, false, csv.length, 0));
+        doAnswer(call -> {
+            call.<OutputStream>getArgument(1).write(csv);
+            return null;
+        }).when(remote).download(eq(path), any(OutputStream.class), eq(BatchFileRules.MAX_BYTES));
+        when(uploads.insert(any(BatchFileUploadDO.class))).thenAnswer(call -> {
+            call.<BatchFileUploadDO>getArgument(0).setId(1L);
+            return 1;
+        });
+        when(storage.createManaged(any())).thenThrow(new IllegalStateException("内部诊断详情"));
+
+        SystemFile request = new SystemFile();
+        request.setConnectionId(7L);
+        request.setPath(path);
+        ServiceException failure = assertThrows(ServiceException.class, () -> service.systemFile(request, 5L));
+        assertEquals(BATCH_FILE_STORAGE_UNAVAILABLE.getCode(), failure.getCode());
+        assertEquals(BATCH_FILE_STORAGE_UNAVAILABLE.getMsg(), failure.getMessage());
+        verify(uploads).insert(argThat((BatchFileUploadDO upload) -> "PENDING".equals(upload.getState())));
+        verify(uploads, never()).ready(anyLong(), anyLong(), anyString());
     }
     @Test void deletedStorageTombstoneStillRequiresSuccessfulPhysicalDelete() {
         BatchFileService service = new BatchFileService(); BatchFileUploadMapper uploads = mock(BatchFileUploadMapper.class);

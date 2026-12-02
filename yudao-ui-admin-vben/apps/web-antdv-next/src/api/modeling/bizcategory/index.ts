@@ -1,6 +1,13 @@
 import { requestClient } from '#/api/request';
 
 export namespace ModelingBizCategoryApi {
+  export interface ModelOption {
+    code?: string;
+    dataDomainIds?: (number | string)[];
+    id: number | string;
+    name: string;
+  }
+
   /** 业务分类信息 */
   export interface BizCategory {
     id?: number | string;
@@ -23,6 +30,12 @@ export namespace ModelingBizCategoryApi {
     updateTime?: number | string;
     children?: BizCategory[];
   }
+}
+
+export function getBizCategoryModelOptions() {
+  return requestClient.get<ModelingBizCategoryApi.ModelOption[]>(
+    '/modeling/biz-category/model-options',
+  );
 }
 
 /** 查询业务分类列表（树形数据平铺返回） */

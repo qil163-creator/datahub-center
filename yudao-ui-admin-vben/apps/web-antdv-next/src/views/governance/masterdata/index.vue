@@ -470,9 +470,13 @@ function publish(row: GovernanceMasterDataApi.Model) {
           : releaseMasterModel(row.id!));
         if (!current()) return;
         message.success(offline ? '模型已下线' : '模型已发布');
-        await refresh();
+      } catch {
+        // 请求层已提示具体错误。刷新后立即显示服务端的最新状态和可用操作。
       } finally {
-        if (current()) pendingWrites.value.delete(String(row.id));
+        if (current()) {
+          pendingWrites.value.delete(String(row.id));
+          await refresh();
+        }
       }
     },
   });
