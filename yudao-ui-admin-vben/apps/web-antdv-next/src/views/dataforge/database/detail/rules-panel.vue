@@ -18,7 +18,6 @@ import { useAccessStore } from '@vben/stores';
 import { formatDateTime } from '@vben/utils';
 
 import {
-  Alert,
   Descriptions,
   DescriptionsItem,
   message,
@@ -514,12 +513,6 @@ onBeforeUnmount(invalidate);
       :title="editingId ? '修改告警规则' : '新增告警规则'"
       class="w-[620px]"
     >
-      <Alert
-        type="info"
-        show-icon
-        message="连接状态规则在连接断开时触发；响应时间阈值单位为毫秒。"
-        class="datahub-popup-help-alert mb-4"
-      />
       <Form />
     </FormModal>
     <DetailModal title="告警规则详情" class="w-[720px]">

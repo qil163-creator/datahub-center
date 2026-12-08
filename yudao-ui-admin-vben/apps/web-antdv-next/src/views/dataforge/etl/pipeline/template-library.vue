@@ -15,6 +15,8 @@ import {
   Alert,
   Button,
   Drawer,
+  Form,
+  FormItem,
   Input,
   Modal,
   Popconfirm,
@@ -202,12 +204,6 @@ onBeforeUnmount(close);
     destroy-on-hidden
     @close="close"
   >
-    <Alert
-      class="datahub-popup-help-alert mb-3"
-      type="info"
-      show-icon
-      message="模板为平台共享的结构化流程片段。应用时重新校验数据源与治理规则权限，追加到当前草稿，可撤销；保存和发布仍需完整校验。"
-    />
     <div class="mb-3 flex gap-2">
       <Input
         v-model:value="keyword"
@@ -268,26 +264,32 @@ onBeforeUnmount(close);
     @cancel="close"
   >
     <Alert
-      class="datahub-popup-help-alert mb-3"
+      class="mb-4"
       type="info"
-      :message="`共享 ${fragment.nodes.length} 个节点及其内部连线。支持结构化配置与整表读取，不共享脚本、外部文件、HTTP、MQ、凭据或流程参数默认值。`"
+      show-icon
+      :message="`将共享 ${fragment.nodes.length} 个节点及其内部连线（不含脚本、外部文件、HTTP、MQ、凭据和流程参数默认值），请确认常量和映射值适合平台团队共享。`"
     />
-    <p class="datahub-popup-help mb-3">
-      有选中节点时保存选中片段，否则保存整个画布。请确认常量和映射值适合平台团队共享。
-    </p>
-    <Input
-      v-model:value="name"
-      class="mb-3"
-      :disabled="!!submitted"
-      :maxlength="100"
-      placeholder="模板名称（必填）"
-    />
-    <TextArea
-      v-model:value="description"
-      :disabled="!!submitted"
-      :maxlength="500"
-      placeholder="用途与适用条件"
-    />
+    <Form
+      :label-col="{ style: { width: '90px' } }"
+      :wrapper-col="{ style: { flex: '1 1 0' } }"
+    >
+      <FormItem label="模板名称" required>
+        <Input
+          v-model:value="name"
+          :disabled="!!submitted"
+          :maxlength="100"
+          placeholder="请输入模板名称"
+        />
+      </FormItem>
+      <FormItem label="用途说明" class="mb-0">
+        <TextArea
+          v-model:value="description"
+          :disabled="!!submitted"
+          :maxlength="500"
+          placeholder="用途与适用条件"
+        />
+      </FormItem>
+    </Form>
     <Alert
       v-if="createError"
       class="mt-3"

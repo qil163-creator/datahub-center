@@ -7,7 +7,15 @@ import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'v
 import { Page, useVbenModal } from '@vben/common-ui';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Input, message, Modal, Tag, Tooltip } from 'antdv-next';
+import {
+  Form,
+  FormItem,
+  Input,
+  message,
+  Modal,
+  Tag,
+  Tooltip,
+} from 'antdv-next';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
 import { getProcessDefinition } from '#/api/bpm/definition';
@@ -425,14 +433,17 @@ const [Grid, gridApi] = useVbenVxeGrid({
       width="800px"
       @ok="handleGenerate"
     >
-      <p class="datahub-popup-help text-muted-foreground mb-2">
-        一次性计划：重新生成任务。周期计划：缺省按当前时间生成本期任务；
-        补生成历史期次时填写对应历史时点。
-      </p>
-      <Input
-        v-model:value="generateTime"
-        placeholder="生成时点（可选），如 2026-07-01T08:00:00"
-      />
+      <Form
+        :label-col="{ style: { width: '90px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="生成时点" class="mb-0">
+          <Input
+            v-model:value="generateTime"
+            placeholder="留空按当前时间生成；补历史期次时填写，如 2026-07-01T08:00:00"
+          />
+        </FormItem>
+      </Form>
     </Modal>
   </Page>
 </template>

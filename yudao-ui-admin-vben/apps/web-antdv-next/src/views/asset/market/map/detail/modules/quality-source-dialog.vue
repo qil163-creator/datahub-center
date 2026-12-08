@@ -6,7 +6,7 @@ import { computed, h, ref } from 'vue';
 import { useVbenModal } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 
-import { Alert, Button, Form, FormItem, Input, Table, Tag } from 'antdv-next';
+import { Button, Form, FormItem, Input, Table, Tag } from 'antdv-next';
 
 import { CronTab } from '#/components/cron-tab';
 import { ACTION_ICON } from '#/components/table-action/icons';
@@ -86,11 +86,6 @@ function configValue(key: string, value: unknown) {
     :title="title"
     class="!top-[60px] !w-[1200px] !max-w-[calc(100vw-32px)] !rounded-[var(--radius)]"
   >
-    <Alert
-      type="info"
-      message="来源质量记录为导入快照，供查阅；接入本地数据连接后可创建并执行质量任务。"
-      class="datahub-popup-help-alert mb-4"
-    />
     <div v-if="mode === 'task'" class="source-task">
       <Table
         :columns="columns"

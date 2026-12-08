@@ -1,11 +1,21 @@
 <script lang="ts" setup>
 import type { DataforgeEtlApi } from '#/api/dataforge/etl';
 
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Alert, Checkbox, Input, Modal, Select, Spin } from 'antdv-next';
+import {
+  Alert,
+  Checkbox,
+  Descriptions,
+  DescriptionsItem,
+  Input,
+  Modal,
+  Select,
+  Spin,
+  Table,
+} from 'antdv-next';
 
 import { getEtlRunParameters } from '#/api/dataforge/etl';
 
@@ -30,6 +40,30 @@ const values = ref<Record<string, string>>({});
 const supplied = ref<Record<string, boolean>>({});
 const source = ref('');
 const errors = ref<string[]>([]);
+const rows = computed(() =>
+  definitions.value.map((item, index) => ({
+    ...item,
+    rowKey: item.name || `#${index}`,
+  })),
+);
+const columns = computed(() => [
+  { title: '参数', key: 'name' },
+  { title: '类型与约束', key: 'constraint' },
+  { title: '默认值', key: 'defaultValue' },
+  ...(definitions.value.some((item) => item.description)
+    ? [{ title: '说明', key: 'description' }]
+    : []),
+  { title: '本次提供', key: 'supplied', width: 90, align: 'center' as const },
+  { title: '参数值', key: 'value', width: 240 },
+]);
+function asItem(record: unknown) {
+  return record as DataforgeEtlApi.ParamItem;
+}
+function defaultText(item: DataforgeEtlApi.ParamItem) {
+  if (item.defaultValue === undefined || item.defaultValue === null)
+    return '--';
+  return item.defaultValue === '' ? '（空字符串）' : String(item.defaultValue);
+}
 let revision: number | undefined;
 let sequence = 0;
 let done: ((value: Selection | undefined) => void) | undefined;
@@ -126,54 +160,80 @@ defineExpose({ open, openPreview, close });
   <Modal
     :open="visible"
     title="运行参数"
-    width="680px"
+    width="960px"
     :confirm-loading="loading"
     destroy-on-hidden
     @ok="confirm"
     @cancel="close"
   >
     <Spin :spinning="loading">
-      <p>{{ source }}</p>
-      <Alert
-        type="info"
-        class="datahub-popup-help-alert my-3"
-        message="未勾选“本次提供”的参数使用定义默认值；无默认值的可选参数保持未提供。提交时再次检查定义修订，版本变化需重新确认。"
-      />
-      <div v-for="item in definitions" :key="item.name" class="mb-3 space-y-1">
-        <strong>{{ item.name }} · {{ parameterConstraintText(item) }}</strong>
-        <p v-if="item.description">{{ item.description }}</p>
-        <p v-if="item.defaultValue !== undefined && item.defaultValue !== null">
-          默认值：{{
-            item.defaultValue === '' ? '（空字符串）' : item.defaultValue
-          }}
-        </p>
-        <Checkbox
-          v-if="item.name"
-          :checked="supplied[item.name]"
-          @update:checked="(value) => (supplied[item.name!] = value)"
-        >
-          本次提供
-        </Checkbox>
-        <template v-if="item.name && supplied[item.name]">
-          <Select
-            v-if="item.type === 'BOOLEAN'"
-            v-model:value="values[item.name]"
-            class="w-full"
-            :options="[
-              { label: 'true', value: 'true' },
-              { label: 'false', value: 'false' },
-            ]"
-            placeholder="请选择布尔值"
-          />
-          <Input
-            v-else
-            v-model:value="values[item.name]"
-            :maxlength="4096"
-            placeholder="原样字符串，不做浮点转换"
-          />
+      <Descriptions
+        v-if="source"
+        bordered
+        size="small"
+        class="mb-3"
+        :column="1"
+        :styles="{ label: { width: '110px' } }"
+      >
+        <DescriptionsItem label="参数来源">{{ source }}</DescriptionsItem>
+      </Descriptions>
+      <Table
+        size="small"
+        row-key="rowKey"
+        :columns="columns"
+        :data-source="rows"
+        :pagination="false"
+        :scroll="{ x: 'max-content' }"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'name'">
+            {{ asItem(record).name }}
+          </template>
+          <template v-else-if="column.key === 'constraint'">
+            {{ parameterConstraintText(asItem(record)) }}
+          </template>
+          <template v-else-if="column.key === 'defaultValue'">
+            {{ defaultText(asItem(record)) }}
+          </template>
+          <template v-else-if="column.key === 'description'">
+            {{ asItem(record).description || '--' }}
+          </template>
+          <template v-else-if="column.key === 'supplied'">
+            <Checkbox
+              v-if="record.name"
+              :checked="supplied[record.name]"
+              aria-label="本次提供"
+              @update:checked="(value) => (supplied[record.name] = value)"
+            />
+          </template>
+          <template v-else-if="column.key === 'value'">
+            <template v-if="record.name && supplied[record.name]">
+              <Select
+                v-if="record.type === 'BOOLEAN'"
+                v-model:value="values[record.name]"
+                class="w-full"
+                :options="[
+                  { label: 'true', value: 'true' },
+                  { label: 'false', value: 'false' },
+                ]"
+                placeholder="请选择布尔值"
+              />
+              <Input
+                v-else
+                v-model:value="values[record.name]"
+                :maxlength="4096"
+                placeholder="原样字符串，不做浮点转换"
+              />
+            </template>
+          </template>
         </template>
-      </div>
-      <Alert v-if="errors.length" type="error" :message="errors.join('；')" />
+      </Table>
+      <Alert
+        v-if="errors.length"
+        class="mt-3"
+        type="error"
+        :message="errors.join('；')"
+      />
     </Spin>
   </Modal>
 </template>

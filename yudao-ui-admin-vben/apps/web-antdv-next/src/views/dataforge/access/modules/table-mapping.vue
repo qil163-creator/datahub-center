@@ -8,6 +8,8 @@ import { IconifyIcon } from '@vben/icons';
 import {
   Alert,
   Button,
+  Form,
+  FormItem,
   Input,
   InputNumber,
   Modal,
@@ -423,14 +425,18 @@ defineExpose({ validate });
       cancel-text="取消"
       @ok="applyPrefix"
     >
-      <p class="datahub-popup-help text-muted-foreground mb-3">
-        基于默认映射名称生成目标表名；可在列表中继续单独修改。
-      </p>
-      <Input
-        v-model:value="prefix"
-        aria-label="目标表默认前缀"
-        placeholder="如 ods_"
-      />
+      <Form
+        :label-col="{ style: { width: '90px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="默认前缀" class="mb-0">
+          <Input
+            v-model:value="prefix"
+            aria-label="目标表默认前缀"
+            placeholder="如 ods_"
+          />
+        </FormItem>
+      </Form>
     </Modal>
     <DorisOptionsModal
       v-if="doris"

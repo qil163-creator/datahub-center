@@ -44,6 +44,40 @@ vi.mock('antdv-next', () => ({
     props: ['message'],
     setup: (props) => () => h('p', props.message),
   }),
+  Descriptions: defineComponent({
+    setup:
+      (_, { slots }) =>
+      () =>
+        h('div', slots.default?.()),
+  }),
+  DescriptionsItem: defineComponent({
+    props: ['label'],
+    setup:
+      (props, { slots }) =>
+      () =>
+        h('div', [props.label, slots.default?.()]),
+  }),
+  Table: defineComponent({
+    props: ['columns', 'dataSource'],
+    setup:
+      (props, { slots }) =>
+      () =>
+        h(
+          'table',
+          (props.dataSource ?? []).map((record: Record<string, unknown>) =>
+            h(
+              'tr',
+              props.columns.map((column: { key: string }) =>
+                h(
+                  'td',
+                  { 'data-col': column.key },
+                  slots.bodyCell?.({ column, record }),
+                ),
+              ),
+            ),
+          ),
+        ),
+  }),
   Checkbox: defineComponent({
     props: ['checked'],
     emits: ['update:checked'],
@@ -138,7 +172,11 @@ describe('运行参数确认', () => {
     );
     const result = view.open('1');
     await flush();
-    expect(host.textContent).not.toContain('默认值：');
+    expect(
+      [...host.querySelectorAll('td[data-col="defaultValue"]')].map((cell) =>
+        cell.textContent?.trim(),
+      ),
+    ).toEqual(['--', '--']);
     expect(
       host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked,
     ).toBe(true);

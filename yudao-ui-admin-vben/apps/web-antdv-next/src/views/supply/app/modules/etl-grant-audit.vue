@@ -8,7 +8,7 @@ import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 import { formatDateTime } from '@vben/utils';
 
-import { Alert, Button, Drawer, Modal, Table } from 'antdv-next';
+import { Button, Drawer, Modal, Table } from 'antdv-next';
 
 import { getEtlGrantAuditPage } from '#/api/supply/app';
 
@@ -151,12 +151,6 @@ onBeforeUnmount(reset);
     destroy-on-hidden
     @close="emit('close')"
   >
-    <Alert
-      class="datahub-popup-help-alert mb-3"
-      type="info"
-      message="显示升级后实际记录的授权及应用控制历史，不补造旧记录。历史状态不等于当前授权；此处不能恢复权限。"
-    />
-
     <Table
       class="supply-font-table"
       :columns="columns"

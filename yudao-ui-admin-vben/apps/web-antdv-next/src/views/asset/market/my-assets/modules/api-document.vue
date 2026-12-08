@@ -9,7 +9,7 @@ import { useVbenDrawer } from '@vben/common-ui';
 import '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Alert, Button, Empty, message, Spin, Table, Tag } from 'antdv-next';
+import { Button, Empty, message, Spin, Table, Tag } from 'antdv-next';
 
 import { getMyAssetApiDocument } from '#/api/asset/my-assets';
 import { TextEllipsisCell } from '#/components/text-ellipsis-cell';
@@ -162,12 +162,6 @@ defineExpose({ open, close });
       <h2 class="mb-4 text-base font-semibold">
         {{ document.name || 'API 接口' }}
       </h2>
-      <Alert
-        type="info"
-        message="本文档仅包含当前申请批准的字段范围。实际调用仍需有效的应用授权。"
-        show-icon
-        class="datahub-popup-help-alert mb-4"
-      />
       <div class="mb-6 flex flex-wrap items-center gap-2 rounded border p-3">
         <Tag color="blue">{{ document.method || '--' }}</Tag><code class="break-all">{{ document.path || '--' }}</code><span class="text-muted-foreground ml-auto text-xs">版本 {{ document.version || '--' }}</span>
         <Button v-if="canOpenWorkbench && document.releaseId" size="small" type="primary" :loading="navigating" @click="openWorkbench">

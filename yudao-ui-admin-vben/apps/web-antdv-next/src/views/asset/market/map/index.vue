@@ -1549,15 +1549,25 @@ function syncFilterValues() {
     @cancel="stopTarget = undefined"
     @ok="stopSupply"
   >
-    <p class="datahub-popup-help">
-      停止新增申请并撤销既有授权。远端撤权可能仍在处理中，请以撤权和交付回执为准。
-    </p>
-    <Input.TextArea
-      v-model:value="stopReason"
-      :maxlength="500"
-      :rows="4"
-      placeholder="填写停止供数原因"
+    <Alert
+      class="mb-4"
+      type="warning"
+      show-icon
+      message="停止新增申请并撤销既有授权。远端撤权可能仍在处理中，请以撤权和交付回执为准。"
     />
+    <Form
+      :label-col="{ style: { width: '90px' } }"
+      :wrapper-col="{ style: { flex: '1 1 0' } }"
+    >
+      <FormItem label="停止原因" required class="mb-0">
+        <Input.TextArea
+          v-model:value="stopReason"
+          :maxlength="500"
+          :rows="4"
+          placeholder="请输入停止供数原因"
+        />
+      </FormItem>
+    </Form>
   </Modal>
 </template>
 

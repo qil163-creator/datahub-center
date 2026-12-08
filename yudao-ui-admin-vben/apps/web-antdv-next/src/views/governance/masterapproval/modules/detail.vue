@@ -288,7 +288,6 @@ const [Modal, modalApi] = useVbenModal<{
       >
         <Alert
           v-if="row.bpmProcessKey"
-          class="datahub-popup-help-alert"
           type="info"
           message="此申请使用审批流程，请在流程任务中处理；可在此同步最新结果。"
           show-icon

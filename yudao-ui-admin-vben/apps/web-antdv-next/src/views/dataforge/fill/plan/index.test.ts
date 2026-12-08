@@ -44,6 +44,8 @@ vi.mock('@vben/common-ui', () => ({
   useVbenModal: () => [() => null, { setData: () => ({ open: harness.open }) }],
 }));
 vi.mock('antdv-next', () => ({
+  Form: () => null,
+  FormItem: () => null,
   Input: () => null,
   Modal: Object.assign(() => null, { confirm: harness.confirm, warning: harness.warning }),
   Tag: () => null,

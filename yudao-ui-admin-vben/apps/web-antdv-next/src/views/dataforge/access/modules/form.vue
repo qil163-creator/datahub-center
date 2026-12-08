@@ -20,7 +20,6 @@ import { useAccessStore, useUserStore } from '@vben/stores';
 import { handleTree } from '@vben/utils';
 
 import {
-  Alert,
   AutoComplete,
   Button,
   Checkbox,
@@ -2753,12 +2752,6 @@ onMounted(() => {
                   </div>
                 </div>
               </div>
-              <Alert
-                type="info"
-                show-icon
-                message="以下规则决定默认名称；逐表填写的目标名称为最终名称，优先于表名规则和前缀。"
-                class="datahub-popup-help-alert mb-4"
-              />
 
               <div v-if="model.sourceType === 1" class="mapper-block">
                 <div class="mapper-block__header">

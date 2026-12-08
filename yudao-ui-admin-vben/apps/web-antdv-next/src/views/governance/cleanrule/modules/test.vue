@@ -6,7 +6,6 @@ import { reactive, ref } from 'vue';
 import { IconifyIcon } from '@vben/icons';
 
 import {
-  Alert,
   Button,
   Form,
   FormItem,
@@ -74,12 +73,6 @@ defineExpose({ open });
     :width="800"
     destroy-on-hidden
   >
-    <Alert
-      class="datahub-popup-help-alert mb-3"
-      message="输入样例数据与规则配置，在线执行质量引擎清洗函数并查看清洗结果。"
-      show-icon
-      type="info"
-    />
     <Form
       :label-col="{ span: 4 }"
       :model="formData"

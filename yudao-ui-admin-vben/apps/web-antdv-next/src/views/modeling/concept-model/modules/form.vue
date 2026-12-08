@@ -348,13 +348,6 @@ const [Modal, modalApi] = useVbenModal({
         message="模型已启用，设计为只读。需要修改时，请先在列表中停用。"
       />
       <Alert
-        class="datahub-popup-help-alert"
-        v-else-if="!readonly"
-        type="info"
-        show-icon
-        message="概念模型用于定义业务实体及关系。"
-      />
-      <Alert
         v-if="!readonly && !canReadDomains"
         type="warning"
         show-icon
