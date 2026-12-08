@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type {
   DatabaseOption,
-  FullSyncTableProperties,
   ResponsibleUser,
   Wizard,
 } from '#/api/dataforge/fullsync';
@@ -15,23 +14,21 @@ import { formatDate } from '@vben/utils';
 
 import {
   Alert,
-  Button,
   ConfigProvider,
-  Input,
-  Modal,
   Spin,
   Table,
   theme,
 } from 'antdv-next';
 
 import {
-  fullSyncEngineLabel,
+  FULL_SYNC_ENGINE_LABEL,
+  fullSyncExecutionMethodLabels,
   getDatabaseOptions,
   getResponsibleUsers,
   getWizard,
   hasFullSyncInstanceHistory,
-  isManagedFullSync,
   isPublishedFullSync,
+  isRealtimeFullSync,
   LIST_PATH,
 } from '#/api/dataforge/fullsync';
 import DetailBackButton from '#/components/detail-back-button/index.vue';
@@ -66,54 +63,31 @@ const creatorName = computed(
 const tab = ref(route.query.tab === 'instances' ? 'instances' : 'mappings');
 const loading = ref(false);
 const failed = ref(false);
-const configOpen = ref(false);
-const selectedTable = ref('');
-const sqlOpen = ref(false);
-const sqlTitle = ref('');
-const sqlValue = ref('');
 const { active, scope } = useFullSyncScope(() => id.value);
 const request = useObjectRequest(() => scope.value);
 const allowed = computed(() => hasAccessByCodes(['dataforge:full-sync:query']));
 const config = computed(() => task.value?.config);
-const properties = computed(
-  () => config.value?.tableProperties?.[selectedTable.value] ?? {},
-);
-const native = computed(() => !!task.value && isManagedFullSync(task.value));
 const hasInstanceHistory = computed(() => !!task.value && hasFullSyncInstanceHistory(task.value));
+const realtime = computed(() => !!task.value && isRealtimeFullSync(task.value));
 const tabs = computed(() => [
   { key: 'mappings', label: '多表映射' },
-  ...(native.value ? [] : [{ key: 'columns', label: '追加字段' }]),
   { key: 'info', label: '基本信息' },
   ...(hasInstanceHistory.value ? [{ key: 'instances', label: '同步实例' }] : []),
 ]);
 const publicationState = computed(() => {
   if (!task.value) return '';
-  if (!native.value) return task.value.config.taskStatus === 1 ? '已上线' : '未上线';
   if (task.value.status === 'UNKNOWN') return '结果待核对';
   if (task.value.status === 'SUBMITTING') return '处理中';
   if (task.value.status === 'FAILED') return '提交失败';
   if (task.value.status === 'DRAFT') return '草稿';
   return isPublishedFullSync(task.value) ? '已上线' : '已下线';
 });
-const mappingColumns = computed(() => [
+const mappingColumns = [
   { key: 'index', title: '编号', width: 50 },
   { key: 'source', title: '来源物理表名称', width: 240 },
   { key: 'sourceComment', title: '来源中文表名称', width: 240 },
   { key: 'targetTable', title: '目标物理表名称', width: 240 },
   { key: 'targetComment', title: '目标中文表名称', width: 240 },
-  { key: 'partitionRule', title: '分区规则', width: 120 },
-  { key: 'bucketRule', title: '分桶规则', width: 120 },
-  { key: 'replicaCount', title: '副本数量', width: 120 },
-  { key: 'actions', title: '操作', fixed: 'right' as const, width: 120 },
-].filter((column) => !native.value || !['actions', 'bucketRule', 'partitionRule', 'replicaCount'].includes(column.key)));
-const columnColumns = [
-  { title: '编号', key: 'index', width: 70 },
-  { title: '字段名称', dataIndex: 'name' },
-  { title: '字段描述', dataIndex: 'description' },
-  { title: '数据类型', dataIndex: 'type' },
-  { title: '属性长度', dataIndex: 'length' },
-  { title: '小数位', dataIndex: 'scale' },
-  { title: '默认值', dataIndex: 'defaultValue' },
 ];
 const mappings = computed(
   () =>
@@ -144,40 +118,34 @@ const basicInfo = computed(() => {
     LOW: '低',
     LOWEST: '最低',
   };
-  const dirty: Record<string, string> = {
-    IGNORE: '忽略',
-    STOP: '暂停任务',
-    CONTINUE: '继续执行',
-  };
-  const scheduleStatus = c.scheduleEnabled ? '已开启' : '未开启';
+  const method = c.executionMethod ?? 'MANUAL';
   return [
     ['责任人', c.responsibleName],
     ['责任人电话', c.responsiblePhone],
     ['源库类型', db(c.sourceDatabaseId)?.type],
     ['目标库类型', db(c.targetDatabaseId)?.type],
-    ['执行方式', c.executionMethod === 'CRON' ? 'Cron表单式' : '手动执行'],
-    ['调度周期', c.cron],
-    [
-      '错误处理策略',
-      c.errorContinue === false ? '错误暂停任务' : '错误继续执行',
-    ],
-    ['脏数据处理策略', dirty[c.dirtyDataStrategy ?? 'IGNORE']],
+    ['执行引擎', FULL_SYNC_ENGINE_LABEL],
+    ['执行方式', fullSyncExecutionMethodLabels[method]],
+    ...(method === 'CRON' ? [
+      ['调度周期', c.cron],
+      ['调度状态', c.scheduleEnabled ? '已开启' : '未开启'],
+    ] : []),
+    ...(method === 'REALTIME' ? [
+      ['启动方式', c.cdcStartupMode === 'LATEST' ? '只同步启动之后的变更' : '先同步现有数据，再持续同步变更'],
+      ['删除处理', c.cdcSyncDelete === false ? '来源删除数据时，保留目标数据' : '来源删除数据时，同步删除目标数据'],
+      ['实时同步', c.scheduleEnabled ? '已启动' : '未启动'],
+      // 运维在 SeaTunnel Zeta 上核对作业时使用；从未启动过时没有编号。
+      ['Zeta 作业编号', task.value.streamJobId],
+      // 仅 PostgreSQL 来源使用；任务永久下线后由数据库管理员删除同名的复制槽和发布。
+      ...(task.value.streamSlotName ? [['复制槽与发布名称', task.value.streamSlotName]] : []),
+    ] : []),
     ['任务优先级', priority[c.taskPriority ?? 'MEDIUM']],
     ['Worker分组', c.workerGroup],
-    ['失败重试次数', c.retryTimes],
-    ['失败重试间隔', c.retryInterval],
-    ['延迟执行时间', c.delayTime],
-    ['执行引擎', fullSyncEngineLabel(task.value)],
-    ...(native.value ? [
-      ['调度状态', c.executionMethod === 'CRON' ? scheduleStatus : '手动执行'],
-    ] : [
-      ['Driver核心数', c.driverCores],
-      ['Driver内存数', c.driverMemory],
-      ['Executor数量', c.executorCount],
-      ['Executor内存数', c.executorMemory],
-      ['Executor核心数', c.executorCores],
-      ['Yarn队列', c.yarnQueue],
+    ...(method === 'MANUAL' ? [] : [
+      ['失败重试次数', c.retryTimes],
+      ['失败重试间隔（分）', c.retryInterval],
     ]),
+    ...(method === 'REALTIME' ? [] : [['延迟执行时间（分）', c.delayTime]]),
   ];
 });
 async function load() {
@@ -207,23 +175,12 @@ async function load() {
 function recordValue(record: object, key: unknown) {
   return (record as Record<string, unknown>)[String(key)] || '-';
 }
-function showMapping(source: string) {
-  selectedTable.value = source;
-  configOpen.value = true;
-}
-function showSql(property: keyof FullSyncTableProperties, title: string) {
-  sqlTitle.value = title;
-  sqlValue.value = String(properties.value[property] || '');
-  sqlOpen.value = true;
-}
 watch(
   scope,
   () => {
     task.value = undefined;
     databases.value = [];
     users.value = [];
-    configOpen.value = false;
-    sqlOpen.value = false;
     failed.value = false;
     loading.value = false;
     void load();
@@ -256,7 +213,7 @@ watch(() => route.query.tab, (value) => {
             <div class="fs-detail-heading">
               <span class="fs-id">{{ task.id }}</span><strong>{{ config.taskName }}</strong><span class="fs-tag blue">{{
                 publicationState
-              }}</span><span class="fs-tag purple">{{ fullSyncEngineLabel(task) }}</span><DetailBackButton @click="router.push(LIST_PATH)" />
+              }}</span><span class="fs-tag purple">{{ FULL_SYNC_ENGINE_LABEL }}</span><DetailBackButton @click="router.push(LIST_PATH)" />
             </div>
             <div class="fs-description-grid">
               <div class="fs-description-label">源数据库</div>
@@ -313,42 +270,15 @@ watch(() => route.query.tab, (value) => {
             bordered
           >
             <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'actions'">
-                <button class="fs-link" @click="showMapping(record.source)">
-                  配置详情
-                </button>
-              </template>
-              <template v-else-if="column.key === 'partitionRule'">
-                {{ record.partitionRule ? '自定义分区' : '不分区' }}
-              </template>
-              <template v-else-if="column.key === 'bucketRule'">
-                {{ record.bucketRule ? '自定义分桶' : '不分桶' }}
-              </template>
-              <template v-else-if="column.key === 'replicaCount'">
-                {{ record.replicaCount ?? 1 }}
-              </template>
-              <template v-else>{{ recordValue(record, column.key) }}</template>
+              {{ recordValue(record, column.key) }}
             </template>
           </Table>
-          <Table
-            v-else-if="tab === 'columns'"
-            class="fs-bordered-table detail-fill-table"
-            :columns="columnColumns"
-            :data-source="config.appendColumns || []"
-            :row-key="(_row, index) => String(index)"
-            :pagination="false"
-            :scroll="{ x: 800 }"
-            bordered
-          >
-            <template #bodyCell="{ column, index }">
-              <template v-if="column.key === 'index'">
-                {{ index + 1 }}
-              </template>
-</template><template #emptyText>
-              <div class="fs-empty">暂无记录</div>
-            </template>
-          </Table>
-          <InstanceHistory v-else-if="tab === 'instances' && hasInstanceHistory && task" :task-id="task.id" :linked-instance-id="linkedInstanceId" />
+          <InstanceHistory
+            v-else-if="tab === 'instances' && hasInstanceHistory && task"
+            :task-id="task.id"
+            :linked-instance-id="linkedInstanceId"
+            :realtime="realtime"
+          />
           <div v-else class="fs-info-grid">
             <template v-for="(entry, index) in basicInfo" :key="index">
               <div class="fs-description-label">{{ entry[0] }}</div>
@@ -357,53 +287,6 @@ watch(() => route.query.tab, (value) => {
           </div>
         </section>
       </div>
-      <Modal
-        v-model:open="configOpen"
-        title="配置详情"
-        :width="800"
-        :footer="null"
-        destroy-on-close
-      >
-        <div class="qdata-fullsync fs-config-detail">
-          <label><span>来源物理表名称</span><Input :value="selectedTable" disabled /></label><label><span>来源中文表名称</span><Input
-              :value="String(properties.sourceComment || '')"
-              disabled
-/></label><label><span>目标物理表名称</span><Input
-              :value="
-                config?.configMap?.[selectedTable]?.targetTableName ||
-                properties.targetTable ||
-                selectedTable
-              "
-              disabled
-/></label><label><span>目标中文表名称</span><Input
-              :value="
-                config?.configMap?.[selectedTable]?.targetTableComment ??
-                properties.targetComment
-              "
-              disabled
-/></label><label><span>分区规则</span><Button
-              class="fs-light-button"
-              @click="showSql('partitionRule', '分区规则')"
-              >查看分区规则</Button></label><label><span>分桶规则</span><Button
-              class="fs-light-button"
-              @click="showSql('bucketRule', '分桶规则')"
-              >查看分桶规则</Button></label>
-          <div class="fs-modal-footer">
-            <Button @click="configOpen = false">关 闭</Button>
-          </div>
-        </div>
-      </Modal>
-      <Modal
-        v-model:open="sqlOpen"
-        :title="sqlTitle"
-        :width="800"
-        :footer="null"
-      >
-        <pre class="fs-sql-preview">{{ sqlValue || '未配置' }}</pre>
-        <div class="fs-modal-footer">
-          <Button @click="sqlOpen = false">关 闭</Button>
-        </div>
-      </Modal>
     </Page>
   </ConfigProvider>
 </template>

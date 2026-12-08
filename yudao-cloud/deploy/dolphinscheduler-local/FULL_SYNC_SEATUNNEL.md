@@ -1,8 +1,9 @@
 # DolphinScheduler 的 SeaTunnel Worker
 
-整库同步只使用 SeaTunnel Zeta 一种执行引擎，由 DolphinScheduler 3.4.2 的原生 `SEATUNNEL` 节点调度。DS Worker 以本机模式运行 SeaTunnel Zeta 3.0.0，在实例中记录任务开始、成功、失败和停止。整库逐表读取 PostgreSQL、MySQL 或 MariaDB，写入现有目标表：目标为 PostgreSQL、MySQL、MariaDB 时走 JDBC，目标为 Doris 时走 Stream Load。手动任务追加，周期任务按主键写入。Doris 只能作为目标。目标表需要与来源表核对同名字段、类型和容量。
+整库同步只使用 SeaTunnel Zeta 一种执行引擎，由 DolphinScheduler 3.4.2 的原生 `SEATUNNEL` 节点调度，在实例中记录任务开始、成功、失败和停止。目标表需要预先建好，并与来源表核对同名字段、类型和容量。
 
-DataX 和 DB Switch 不再作为整库同步引擎。升级前已发布的这两类任务保留在列表中，只能查看、停用调度和下线。
+- **手动和周期任务**是批任务。DS Worker 以本机模式运行 SeaTunnel Zeta 3.0.0，逐表读取 PostgreSQL、MySQL 或 MariaDB，写入现有目标表：目标为 PostgreSQL、MySQL、MariaDB 时走 JDBC，目标为 Doris 时走 Stream Load。手动任务追加，周期任务按主键写入。Doris 只能作为目标。
+- **实时同步（CDC）**把 MySQL 或 PostgreSQL 的数据变更持续写入 MySQL 或 PostgreSQL。作业运行在常驻的 Zeta 服务上，DS 实例负责提交、守护和停止。安装和运维见[实时同步（CDC）](#实时同步cdc)。
 
 ## 安装整库同步 Worker
 
@@ -51,7 +52,7 @@ Doris 目标的绑定多一个 `dorisFeNodes`，填同一集群 FE 的 HTTP `hos
 }
 ```
 
-在 DataForge 的 `dataforge.integration` 中配置 `sea-tunnel-worker-groups` 和 `sea-tunnel-database-ids`。设置 `engine-environment-codes.SEATUNNEL` 指向上一步创建的整库同步专用 DS 环境编号。执行发布前，确保连接编号与绑定文件对应。
+在 DataForge 的 `dataforge.integration` 中配置 `sea-tunnel-worker-groups` 和 `sea-tunnel-database-ids`。设置 `engine-environment-codes.SEATUNNEL` 指向上一步创建的整库同步专用 DS 环境编号。执行发布前，确保连接编号与绑定文件对应。能运行实时同步的 Worker 分组另外登记到 `sea-tunnel-cdc-worker-groups`，这些分组须同时列在 `sea-tunnel-worker-groups` 中；未登记时向导的「实时同步（CDC）」不可选。
 
 ## 运行与核对
 
@@ -86,14 +87,178 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 
 浮点数、带时区的时间戳和 MySQL `TIMESTAMP` 不能写入 Doris。
 
-## 从 DataX、DB Switch 切换
+## 实时同步（CDC）
 
-1. 按上文在目标 Worker 分组安装 SeaTunnel、启动器和连接绑定，并登记 `sea-tunnel-worker-groups`、`sea-tunnel-database-ids` 和 `engine-environment-codes.SEATUNNEL`。按主键写入需要本版本的 `seatunnel-full-sync-run.py`；已安装旧版启动器的 Worker 须替换该文件，否则周期任务会被旧启动器拒绝。
-2. 升级平台并执行迁移 `0321_dataforge_full-sync-seatunnel-only.sql`。尚未发布的 DataX、DB Switch 草稿会改由 SeaTunnel 执行，可继续编辑后发布。
-3. 对每个已发布的 DataX、DB Switch 任务，在「整库同步」列表关闭调度并下线，再用同样的来源表和目标表新建 SeaTunnel 任务。升级不会自动停止这些任务在 DS 中的周期调度。
-4. 原任务全部下线后，可以按需回收 DataX、DB Switch 的 Worker 程序、插件和连接绑定。
+向导第四步选择「实时同步（CDC）」后，一个任务对应一个多表流作业，方向为 MySQL、PostgreSQL 到 MySQL、PostgreSQL，每个任务 1 至 100 张表。DS 工作流只有一个 `SEATUNNEL` 节点：Worker 上的启动器通过 REST 把作业提交给常驻的 Zeta 服务，然后守护作业，直到作业结束或实例被停止。读写数据库的是 Zeta 节点，Worker 只负责提交、守护和停止。批任务仍在 Worker 本机运行，不经过 Zeta 服务。
 
-本地校验 Worker 参数、写入 SQL 和连接绑定的单元测试可以在 `deploy/dolphinscheduler-local` 运行。
+### 安装常驻 Zeta 服务
+
+先用单机，负载增加后再加节点。
+
+1. 准备 JDK 17 和 SeaTunnel 3.0.0 发行包，安装 `connector-cdc-mysql`、`connector-cdc-postgres` 和 `connector-jdbc`，把 MySQL Connector/J、PostgreSQL JDBC 驱动放到发行包的 `lib/` 下。内网环境从制品库离线拷贝连接器和驱动。每个 Zeta 节点使用相同的版本、连接器和驱动。 [MySQL CDC 连接器](https://seatunnel.apache.org/docs/3.0.0/connectors/source/MySQL-CDC/) · [PostgreSQL CDC 连接器](https://seatunnel.apache.org/docs/3.0.0/connectors/source/PostgreSQL-CDC)
+2. 在 `config/seatunnel.yaml` 开启 REST 接口和基本认证，并把断点保存到服务重启后仍然存在的目录。
+
+   ```yaml
+   seatunnel:
+     engine:
+       http:
+         enable-http: true
+         port: 8080
+         enable-basic-auth: true
+         basic-auth-username: "datahub_worker"
+         basic-auth-password: "replace-with-zeta-password"
+       checkpoint:
+         storage:
+           type: hdfs
+           max-retained: 3
+           plugin-config:
+             namespace: /data/seatunnel/checkpoint/
+             storage.type: hdfs
+             fs.defaultFS: file:///
+   ```
+
+   `namespace` 须以 `/` 结尾，目录对 Zeta 运行用户可写。多节点部署改用各节点都能访问的共享存储。 [REST 接口](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/rest-api-v2/) · [认证与 HTTPS](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/security/) · [断点存储](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/checkpoint-storage/)
+3. 提交作业的请求带有来源库和目标库的账号口令。REST 端口只对实时同步的 Worker 放行；Worker 与 Zeta 不在同一主机时启用 HTTPS（`enable-https`、`https-port`、`key-store-path`、`key-store-password`、`key-manager-password`）。
+4. 启动服务，并登记为开机自启。日志在 `$SEATUNNEL_HOME/logs/seatunnel-engine-server.log`。
+
+   ```bash
+   mkdir -p "$SEATUNNEL_HOME/logs"
+   "$SEATUNNEL_HOME/bin/seatunnel-cluster.sh" -d
+   ```
+
+5. 建议为 IMap 配置持久化（`map-store`），Zeta 重启后会自动恢复正在运行的作业。未配置时，Zeta 重启后查不到原作业，DS 实例以失败结束，需要在平台「恢复运行」。 [集群部署与 IMap 持久化](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/hybrid-cluster-deployment)
+6. 确认 Zeta 节点能访问每个实时任务的来源库和目标库。
+
+### 准备实时同步的 Worker
+
+实时同步使用的 Worker 分组里，每台 Worker 都要完成下面四步。
+
+1. 安装本版本的 `seatunnel-full-sync-run.py`，位置、权限和 DS 环境与批任务相同。实时任务只访问 Zeta 的 REST 接口，不调用本机发行包；同一分组还要运行批任务时，仍按上文安装发行包。
+2. 在 `connections.json` 登记实时任务的来源和目标连接。连接地址、账号和口令随作业提交给 Zeta，由 Zeta 节点建立连接，所以地址要填 Zeta 节点可达的地址。PostgreSQL 来源的 JDBC 地址里，库名须由字母、数字、下划线组成。来源库时区不是 UTC 时，在来源绑定中增加 `serverTimeZone`，例如 `Asia/Shanghai`。
+3. 新建 `/opt/datahub/seatunnel/conf/cluster.json`，仅 DS 执行用户可读。
+
+   ```json
+   {
+     "restUrl": "https://zeta.internal:8443",
+     "username": "datahub_worker",
+     "password": "replace-with-zeta-password",
+     "caFile": "/opt/datahub/seatunnel/conf/zeta-ca.pem"
+   }
+   ```
+
+   | 字段 | 说明 |
+   | --- | --- |
+   | `restUrl` | 必填。http 或 https 地址，不含账号、查询参数和片段；Zeta 配置了 `context-path` 时一并写入 |
+   | `username`、`password` | Zeta 开启基本认证时填写，两项同时填写或同时省略 |
+   | `caFile` | 只用于 https。Zeta 证书由内部 CA 签发时填 CA 证书路径，省略时使用系统信任的证书 |
+
+   文件只接受这四个字段。启动器直连 `restUrl`，不使用 Worker 环境里的代理设置，也不跟随跳转。
+4. 在平台的 `dataforge.integration.sea-tunnel-cdc-worker-groups` 登记该分组。
+
+使用本地 Compose 时，设置 `DS_SEATUNNEL_CLUSTER_FILE` 为 `cluster.json` 的绝对路径。
+
+### 来源库准备
+
+平台在执行预检、发布和启动时核对来源库的日志配置，不满足时直接拦截。复制权限只作提示，因为 Worker 绑定的来源账号可以与平台登记的账号不同。
+
+**MySQL**
+
+- 开启 binlog（`log_bin`），并设置 `binlog_format=ROW`、`binlog_row_image=FULL`。
+- binlog 的保留时间要长于任务可能停止的最长时间，否则停止期间的变更无法续读。
+- 来源账号授权：
+
+  ```sql
+  GRANT SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '<来源账号>'@'<Zeta 节点地址>';
+  ```
+
+- 作业以 `1500000000 + 任务编号 % 1000000000` 作为 `server-id`。该值不能与同一实例的其他从库或 CDC 读取端重复。
+
+**PostgreSQL**
+
+- 设置 `wal_level=logical`，`max_replication_slots` 和 `max_wal_senders` 大于 0，并在 `pg_hba.conf` 允许 Zeta 节点建立复制连接。
+- 来源账号需要 `REPLICATION` 属性和所选表的 `SELECT` 权限。
+- 每张来源表执行一次下面的语句。缺少时预检会列出表名。
+
+  ```sql
+  ALTER TABLE <模式>.<表> REPLICA IDENTITY FULL;
+  ```
+
+- 每个任务占用一个复制槽和一个发布，名称都是 `dh_full_sync_<任务编号>`，任务详情页会显示。首次启动时作业创建只包含本任务所选表的发布，这要求来源账号是这些表的属主，并有该库的 `CREATE` 权限。账号达不到要求时，由 DBA 预先创建同名发布，并先在验收环境确认作业能直接使用它。
+
+  ```sql
+  CREATE PUBLICATION dh_full_sync_<任务编号> FOR TABLE <模式>.<表1>, <模式>.<表2>;
+  ```
+
+- 任务停止期间，复制槽会让 PostgreSQL 一直保留 WAL。请监控 `pg_replication_slots`，长期不用的任务按「永久下线后的清理」处理。
+
+### 同步范围与边界
+
+- 来源表和目标表须有相同的非空主键，写入时按主键插入或更新。从断点恢复后会重放一小段变更，按主键写入保证不产生重复行。
+- 目标表须预先建好，字段类型规则与批任务相同。MySQL 目标表在主键之外还有唯一索引时，注意事项同周期任务。
+- 向导的「启动方式」决定首次启动读什么：先同步现有数据再持续同步变更，或只同步启动之后的变更。
+- 向导的「删除处理」决定来源删除数据时是否删除目标数据。选择保留时，目标表会留下来源已删除的行。
+- 来源表的结构变更和清空表（`TRUNCATE`）不会同步到目标表。
+- 任务发布后不能修改。来源表或目标表结构变化后，原任务再次启动会提示运行配置已变更：请停止并下线原任务，调整目标表，再新建任务发布。
+- 向导的失败重试次数和间隔交给 Zeta：读写出错时，Zeta 在作业内从最近的断点重试。DS 节点自身不重试。
+
+### 启动、停止与恢复
+
+实时任务在「整库同步」列表用开关启停。每次启动产生一个 DS 实例和一个 Zeta 作业：
+
+- 作业名是 `dh_full_sync_<任务编号>`，作业编号是 `任务编号 × 1000000 + 启动序号`。启动序号每次启动加一，不复用。任务详情页显示当前的作业编号。
+- **启动**：启动器先确认之前各次启动的作业都已停止，仍在运行的会先停掉，一个任务任何时刻只有一个作业。然后从最近一次留有断点的作业继续；找不到断点时，按任务的启动方式重新读取，并在实例日志里写明。
+- **运行中**：启动器每 5 秒查询一次作业状态，状态变化或每 5 分钟在实例日志输出一行。作业结束、连续 5 分钟访问不到 Zeta，或在 Zeta 上查不到作业时，实例以失败结束，列表的运行状态显示「已中断」。
+- **停止**：DS 向启动器发停止信号，启动器让 Zeta 带保存点停止作业，等待过半仍未结束就直接取消，取消后保留的断点同样可以恢复。15 秒内没有确认结束时，启动器先退出，下次启动前会再次确认。
+- **恢复运行**：对「已中断」的任务再次启动，从最近的断点继续。
+- **重新同步**：仅在停止后可用。放弃已有断点，按启动方式重新读取。先同步现有数据的任务会重新读取全部现有数据并按主键覆盖，目标表中来源已删除的行不会被清掉；只同步变更的任务会丢弃停止期间的变更。
+
+「只同步启动之后的变更」的任务如果在启动时找不到断点（例如启动后还没产生断点就被停止），同样会跳过停止期间的变更。实例日志里出现「没有找到可恢复的断点」时，请核对目标数据。
+
+实例日志只输出作业编号、状态和脱敏后的错误首行。完整的引擎日志在 Zeta 节点上。
+
+### 运维
+
+查看作业状态，把地址和账号换成 `cluster.json` 中的值：
+
+```bash
+curl -sS -u '<账号>' 'https://zeta.internal:8443/job-info/<作业编号>'
+```
+
+作业配置里带有数据库口令，`job-info` 的返回不要贴到工单或聊天里。
+
+**永久下线后的清理**
+
+任务不再使用时，先在平台停止并下线，再做下面的清理。
+
+- PostgreSQL 来源：删除该任务的复制槽和发布。不删除复制槽会让 WAL 持续堆积。
+
+  ```sql
+  SELECT pg_drop_replication_slot('dh_full_sync_<任务编号>');
+  DROP PUBLICATION IF EXISTS dh_full_sync_<任务编号>;
+  ```
+
+- Zeta 断点存储：按作业编号删除该任务各次启动留下的断点目录。
+
+### 验收清单
+
+实时同步的启动器逻辑有单元测试覆盖，下列行为依赖真实的 Zeta 服务、DS 和来源库，上线前请在验收环境逐项确认。
+
+1. 两个方向各建一个小任务（MySQL 到 PostgreSQL、PostgreSQL 到 MySQL），启动后核对现有数据，再在来源做插入、更新、删除，核对目标数据。
+2. 目标表名与来源表名不同的映射、以及「保留目标数据」的删除处理，各验证一次。
+3. 在列表停止任务，确认 DS 实例结束、Zeta 作业结束。停止期间在来源写入数据，再启动，确认实例日志显示从上一个作业的断点继续，且停止期间的变更已同步。
+4. 直接取消 Zeta 作业或重启 Zeta 服务，确认列表显示「已中断」，「恢复运行」后从断点继续。
+5. 执行「重新同步」，确认数据重新读取。PostgreSQL 来源同时确认复制槽被复用，没有多出新的复制槽。
+6. PostgreSQL 来源：确认发布 `dh_full_sync_<任务编号>` 只包含所选的表；使用 DBA 预建发布时，确认作业能直接使用。
+7. 用不带账号的请求访问 Zeta REST，确认被拒绝；从 Worker 以外的主机访问，确认端口不可达。
+
+## 升级已有部署
+
+1. 按上文在目标 Worker 分组安装 SeaTunnel、启动器和连接绑定，并登记 `sea-tunnel-worker-groups`、`sea-tunnel-database-ids` 和 `engine-environment-codes.SEATUNNEL`。按主键写入和实时同步都需要本版本的 `seatunnel-full-sync-run.py`；已安装旧版启动器的 Worker 须替换该文件，否则周期任务和实时任务会被旧启动器拒绝。
+2. 升级平台，并按编号顺序在平台库执行迁移 `0321_dataforge_full-sync-seatunnel-only.sql`、`0322_dataforge_full-sync-seatunnel-cleanup.sql`、`0323_dataforge_full-sync-realtime-cdc.sql`。
+3. `0322` 会物理删除执行引擎不是 SeaTunnel 的整库同步任务，平台不再提供这些引擎，也不保留这类任务的查看入口。若它们在 DS 中还有上线的工作流或周期调度，先在 DS 停用并下线；迁移不访问 DS。需要保留的同步请用同样的来源表和目标表新建 SeaTunnel 任务。
+4. 整库同步不再使用 DataX、DB Switch 的 Worker 程序、插件和连接绑定，可以按需回收。「数据集成」使用的 DataX 不受影响。
+
+本地校验 Worker 参数、写入 SQL、连接绑定和实时同步提交流程的单元测试可以在 `deploy/dolphinscheduler-local` 运行。
 
 ```bash
 python3 -B test_seatunnel_full_sync_run.py

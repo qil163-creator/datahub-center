@@ -71,15 +71,6 @@
   border-color: #a6b8f6;
 }
 
-.fsm-outline {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  color: #4267ff;
-  background: #f1f5ff;
-  border-color: #afc1ff;
-}
-
 .fsm-filter {
   width: 300px;
   min-width: 220px;
@@ -170,18 +161,6 @@
 }
 
 .fsm-actions button,
-.fsm-delete-column {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  padding: 0;
-  font-size: 14px;
-  line-height: 24px;
-  color: #4267ff;
-  cursor: pointer;
-  background: none;
-  border: 0;
-}
 
 .fsm-actions button:hover {
   color: #6685ff;
@@ -192,54 +171,10 @@
   color: #ff6b6b;
 }
 
-.fsm-append {
-  margin-top: 42px;
-}
-
-.fsm-add-column {
-  margin-bottom: 20px;
-}
-
 .fsm-empty {
   padding: 36px 12px;
   font-size: 14px;
   color: #909399;
-}
-
-.fsm-empty-large {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: center;
-  justify-content: center;
-  min-height: 220px;
-}
-
-.fsm-empty-large img {
-  width: 180px;
-  height: 105px;
-  object-fit: contain;
-}
-
-.fsm-form {
-  display: grid;
-  grid-template-columns: 136px minmax(0, 1fr);
-  gap: 16px 12px;
-  align-items: center;
-  padding: 4px 20px 16px 0;
-}
-
-.fsm-form label {
-  color: #303133;
-  text-align: right;
-}
-
-.fsm-required {
-  color: #f56c6c;
-}
-
-.fsm-rule-button {
-  justify-self: start;
 }
 
 .fsm-form-prefix {
@@ -293,15 +228,6 @@
 }
 
 @media (width <= 600px) {
-  .fsm-form {
-    grid-template-columns: 1fr;
-    padding: 0;
-  }
-
-  .fsm-form label {
-    text-align: left;
-  }
-
   .fsm-toolbar-buttons {
     gap: 8px;
   }
@@ -364,7 +290,6 @@
 .fsm-dialog .ant-btn {
   font-weight: 400;
 }
-
 
 .fsm-table :is(.ant-table-tbody > tr > .ant-table-cell-fix-end) {
   background: #fff;

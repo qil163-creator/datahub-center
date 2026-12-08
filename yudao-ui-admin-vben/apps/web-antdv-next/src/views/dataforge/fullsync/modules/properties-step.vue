@@ -5,7 +5,6 @@ import { computed } from 'vue';
 
 import {
   Button,
-  Input,
   InputNumber,
   Radio,
   RadioGroup,
@@ -14,14 +13,23 @@ import {
 
 import { CronTab } from '#/components/cron-tab';
 
+import { switchExecutionMethod } from '../selection';
+
 const props = defineProps<{
+  /** 手动和周期任务可用的 Worker 分组。 */
+  batchWorkerGroups: string[];
   config: FullSyncConfig;
-  native: boolean;
+  /** 不能选择周期执行的原因，可以选择时为空。 */
   periodicUnavailable: string;
-  workerGroups?: string[];
+  /** 不能选择实时同步的原因，可以选择时为空。 */
+  realtimeUnavailable: string;
+  /** 实时同步可用的 Worker 分组。 */
+  realtimeWorkerGroups: string[];
 }>();
 const emit = defineEmits<{ 'update:config': [config: FullSyncConfig] }>();
-const workerOptions = computed(() => props.workerGroups?.map((group) => ({ label: group, value: group })));
+const realtime = computed(() => props.config.executionMethod === 'REALTIME');
+const workerGroups = computed(() => realtime.value ? props.realtimeWorkerGroups : props.batchWorkerGroups);
+const workerOptions = computed(() => workerGroups.value.map((group) => ({ label: group, value: group })));
 function patch<K extends keyof FullSyncConfig>(
   key: K,
   value: FullSyncConfig[K],
@@ -29,14 +37,21 @@ function patch<K extends keyof FullSyncConfig>(
   emit('update:config', { ...props.config, [key]: value });
 }
 function setExecutionMethod(value: unknown) {
-  if (value !== 'MANUAL' && value !== 'CRON') return;
+  if (value !== 'MANUAL' && value !== 'CRON' && value !== 'REALTIME') return;
+  if (value === props.config.executionMethod) return;
   if (value === 'CRON' && props.periodicUnavailable) return;
-  emit('update:config', {
-    ...props.config,
-    executionMethod: value,
-    ...(props.native ? { taskType: value === 'CRON' ? 3 : 2 } : {}),
-    ...(props.native && value === 'MANUAL' ? { cron: '', retryTimes: 0, scheduleEnabled: false } : {}),
-  });
+  if (value === 'REALTIME' && props.realtimeUnavailable) return;
+  emit('update:config', switchExecutionMethod(
+    props.config,
+    value,
+    value === 'REALTIME' ? props.realtimeWorkerGroups : props.batchWorkerGroups,
+  ));
+}
+function setStartupMode(value: unknown) {
+  if (value === 'INITIAL' || value === 'LATEST') patch('cdcStartupMode', value);
+}
+function setSyncDelete(value: unknown) {
+  if (typeof value === 'boolean') patch('cdcSyncDelete', value);
 }
 const priorities = [
   { label: '最高', value: 'HIGHEST' },
@@ -46,18 +61,14 @@ const priorities = [
   { label: '最低', value: 'LOWEST' },
 ];
 const strategies = [
-  { label: '并行', value: 'PARALLEL' },
   { label: '串行等待', value: 'SERIAL_WAIT' },
   { label: '串行抛弃', value: 'SERIAL_DISCARD' },
   { label: '串行优先', value: 'SERIAL_PRIORITY' },
 ];
-const availableStrategies = computed(() => props.native
-  ? strategies.filter((item) => item.value !== 'PARALLEL')
-  : strategies);
 function setStrategy(value: unknown) {
   if (
     typeof value === 'string' &&
-    availableStrategies.value.some((item) => item.value === value)
+    strategies.some((item) => item.value === value)
   )
     patch('executionStrategy', value);
 }
@@ -69,108 +80,49 @@ function setPriority(value: unknown) {
     patch('taskPriority', value as FullSyncConfig['taskPriority']);
 }
 function setWorkerGroup(value: unknown) {
-  if (typeof value === 'string' && props.workerGroups?.includes(value)) {
+  if (typeof value === 'string' && workerGroups.value.includes(value)) {
     patch('workerGroup', value);
   }
 }
-const engines = [
+const numericFields = computed(() => [
   {
-    value: 'SPARK',
-    tag: '分布式',
-    description: '适合批处理和大规模数据计算。',
-  },
-  {
-    value: 'FLINK',
-    tag: '分布式',
-    description: '适合处理大规模离线数据与定时批处理任务。',
-  },
-  {
-    value: 'DATAX',
-    tag: '轻量级',
-    description: '由 DolphinScheduler Worker 执行 DataX 数据写入。',
-  },
-] as const;
-const numericFields = [
-  {
-    key: 'retryTimes',
+    key: 'retryTimes' as const,
     label: '失败重试次数',
     unit: '次',
-    hint: '定义任务失败后的最大自动重试次数',
-    min: 0,
+    hint: realtime.value ? '同步出错后，从最近断点自动重试的最大次数' : '定义任务失败后的最大自动重试次数',
     max: 1000,
+    visible: props.config.executionMethod !== 'MANUAL',
   },
   {
-    key: 'retryInterval',
+    key: 'retryInterval' as const,
     label: '失败重试间隔',
     unit: '分',
     hint: '定义相邻两次失败重试的间隔分钟数',
-    min: 0,
     max: 10_080,
+    visible: props.config.executionMethod !== 'MANUAL',
   },
   {
-    key: 'delayTime',
+    key: 'delayTime' as const,
     label: '延迟执行时间',
     unit: '分',
     hint: '定义调度触发后的延迟执行分钟数',
-    min: 0,
     max: 10_080,
+    visible: !realtime.value,
   },
-] as const;
-const resourceFields = [
-  {
-    key: 'driverCores',
-    label: 'Driver核心数',
-    hint: '定义任务节点的执行组织方式',
-    numeric: true,
-  },
-  {
-    key: 'driverMemory',
-    label: 'Driver内存数',
-    hint: '单个 Spark Executor 的内存大小',
-    numeric: false,
-  },
-  {
-    key: 'executorCount',
-    label: 'Executor数量',
-    hint: 'Spark Executor 的进程数量',
-    numeric: true,
-  },
-  {
-    key: 'executorMemory',
-    label: 'Executor内存数',
-    hint: '单个 Spark Executor 的内存大小',
-    numeric: false,
-  },
-  {
-    key: 'executorCores',
-    label: 'Executor核心数',
-    hint: '单个 Executor 使用的 CPU 核心数',
-    numeric: true,
-  },
-  {
-    key: 'yarnQueue',
-    label: 'Yarn队列',
-    hint: 'Spark 作业提交使用的 Yarn 资源队列',
-    numeric: false,
-  },
-] as const;
-const visibleNumericFields = computed(() => numericFields.filter(
-  (item) => !props.native || item.key === 'delayTime' || props.config.executionMethod === 'CRON',
-));
+].filter((field) => field.visible));
 </script>
 
 <template>
   <section class="fws-properties">
     <h2 class="fws-section-title">调度周期</h2>
     <p class="fws-section-description">
-      设置任务的运行频率，例如每天、每小时或按自定义 Cron
-      表达式执行，让任务按照计划自动触发。
+      设置任务的运行方式：手动执行一次，按 Cron 表达式周期执行，或持续同步来源库的数据变更。
     </p>
-    <p v-if="native" class="fws-section-description">
-      手动任务使用追加写入，仅允许发起一次。周期任务要求两端使用相同的非空主键，运行时按主键插入或更新，保留目标表独有的数据。
+    <p class="fws-section-description">
+      手动任务使用追加写入，仅允许发起一次。周期任务和实时同步要求两端使用相同的非空主键，运行时按主键插入或更新，保留目标表独有的数据。
     </p>
     <p v-if="periodicUnavailable" class="fws-section-description">{{ periodicUnavailable }}</p>
-    <div class="fws-schedule-row">
+    <div class="fws-schedule-row" :class="{ 'fws-schedule-row-compact': realtime }">
       <label class="fws-required">执行方式</label>
       <RadioGroup
         :value="config.executionMethod"
@@ -178,6 +130,9 @@ const visibleNumericFields = computed(() => numericFields.filter(
       >
         <Radio value="MANUAL">手动执行</Radio>
         <Radio value="CRON" :disabled="!!periodicUnavailable">Cron表单式</Radio>
+        <span :title="realtimeUnavailable || undefined">
+          <Radio value="REALTIME" :disabled="!!realtimeUnavailable">实时同步（CDC）</Radio>
+        </span>
       </RadioGroup>
       <template v-if="config.executionMethod === 'CRON'">
         <label class="fws-required fws-cron-label">调度周期</label>
@@ -195,132 +150,53 @@ const visibleNumericFields = computed(() => numericFields.filter(
         </CronTab>
       </template>
     </div>
+    <template v-if="realtime">
+      <div class="fws-schedule-row fws-schedule-row-compact">
+        <label class="fws-required">启动方式</label>
+        <RadioGroup
+          aria-label="启动方式"
+          :value="config.cdcStartupMode ?? 'INITIAL'"
+          @update:value="setStartupMode"
+        >
+          <Radio value="INITIAL">先同步现有数据，再持续同步变更</Radio>
+          <Radio value="LATEST">只同步启动之后的变更</Radio>
+        </RadioGroup>
+      </div>
+      <div class="fws-schedule-row fws-schedule-row-compact">
+        <label class="fws-required">删除处理</label>
+        <RadioGroup
+          aria-label="删除处理"
+          :value="config.cdcSyncDelete ?? true"
+          @update:value="setSyncDelete"
+        >
+          <Radio :value="true">来源删除数据时，同步删除目标数据</Radio>
+          <Radio :value="false">来源删除数据时，保留目标数据</Radio>
+        </RadioGroup>
+      </div>
+      <p class="fws-section-description fws-realtime-note">
+        发布后在任务列表启动和停止。停止后再次启动，会从上次同步到的位置继续。来源表的结构变更和清空表操作不会同步到目标表。
+      </p>
+    </template>
 
     <h2 class="fws-section-title">异常处理策略</h2>
     <p class="fws-section-description">
       用于控制任务在执行异常或数据异常发生时的处理方式。
     </p>
-    <p v-if="native" class="fws-section-description">
+    <p v-if="realtime" class="fws-section-description">
+      出现连接或写入错误时，按下方的失败重试设置从最近的断点自动重试。重试用尽后同步中断，可在任务列表恢复运行。
+    </p>
+    <p v-else class="fws-section-description">
       出现连接、写入或脏数据错误时停止同步。请在同步实例中核对每张表的执行结果。
     </p>
-    <div v-else class="fws-policy-row">
-      <div class="fws-policy-label">
-        <strong class="fws-required">错误处理策略：</strong>
-        <p>创建数据表、数据库连接异常等非数据基本错误。</p>
-      </div>
-      <div
-        class="fws-policy-options"
-        role="radiogroup"
-        aria-label="错误处理策略"
-      >
-        <button
-          v-for="option in [
-            { value: true, title: '错误继续执行' },
-            { value: false, title: '错误暂停任务' },
-          ]"
-          :key="String(option.value)"
-          type="button"
-          class="fws-policy-option"
-          :class="{ selected: config.errorContinue === option.value }"
-          role="radio"
-          :aria-checked="config.errorContinue === option.value"
-          @click="patch('errorContinue', option.value)"
-        >
-          <span class="fws-policy-heading"><img
-              :src="`/assets/qdata-fullsync/policy-${config.errorContinue === option.value ? 'active' : 'normal'}.png`"
-              alt=""
-            />{{ option.title
-            }}<span v-if="option.value" class="fws-recommend">推荐</span></span>
-          <span class="fws-policy-description">记录错误，跳过当前步骤，任务继续运行。</span>
-        </button>
-      </div>
-    </div>
-    <div v-if="!native" class="fws-policy-row">
-      <div class="fws-policy-label">
-        <strong class="fws-required">脏数据处理策略：</strong>
-        <p>主键冲突、必填字段为空等情况。</p>
-      </div>
-      <div
-        class="fws-policy-options"
-        role="radiogroup"
-        aria-label="脏数据处理策略"
-      >
-        <button
-          v-for="option in [
-            {
-              value: 'IGNORE',
-              title: '忽略',
-              description: '跳过脏数据行，不影响任务继续执行。',
-            },
-            {
-              value: 'STOP',
-              title: '暂停任务',
-              description: '出现脏数据时立即中断整个任务。',
-            },
-            {
-              value: 'CONTINUE',
-              title: '继续执行',
-              description: '记录脏数据，但任务不受影响继续执行。',
-            },
-          ] as const"
-          :key="option.value"
-          type="button"
-          class="fws-policy-option"
-          :class="{ selected: config.dirtyDataStrategy === option.value }"
-          role="radio"
-          :aria-checked="config.dirtyDataStrategy === option.value"
-          @click="patch('dirtyDataStrategy', option.value)"
-        >
-          <span class="fws-policy-heading"><img
-              :src="`/assets/qdata-fullsync/policy-${config.dirtyDataStrategy === option.value ? 'active' : 'normal'}.png`"
-              alt=""
-            />{{ option.title
-            }}<span v-if="option.value === 'IGNORE'" class="fws-recommend">推荐</span></span>
-          <span class="fws-policy-description">{{ option.description }}</span>
-        </button>
-      </div>
-    </div>
 
     <h2 class="fws-section-title">执行参数配置</h2>
-    <p v-if="!native" class="fws-section-description">
-      在这里您可以为任务设置执行引擎、失败处理策略以及运行所需的计算资源。
-    </p>
     <div class="fws-resource-grid">
-      <div v-if="!native" class="fws-field fws-engine-field">
-        <label class="fws-required">执行引擎</label>
-        <div class="fws-engine-options" role="radiogroup" aria-label="执行引擎">
-          <button
-            v-for="engine in engines"
-            :key="engine.value"
-            type="button"
-            class="fws-engine-option"
-            :class="{ selected: config.engine === engine.value }"
-            :disabled="engine.value !== 'SPARK'"
-            role="radio"
-            :aria-checked="config.engine === engine.value"
-            @click="patch('engine', engine.value)"
-          >
-            <img
-              :src="`/assets/qdata-fullsync/engine-${engine.value.toLowerCase()}.png`"
-              alt=""
-            />
-            <span class="fws-engine-content"><span class="fws-engine-heading">{{ engine.value }}<span>{{ engine.tag }}</span></span><span class="fws-engine-description">{{
-                engine.description
-              }}</span></span>
-            <span
-              v-if="config.engine === engine.value"
-              class="fws-engine-check"
-              aria-hidden="true"
-            ></span>
-          </button>
-        </div>
-      </div>
-      <div class="fws-field">
+      <div v-if="!realtime" class="fws-field">
         <label class="fws-required">执行策略</label>
         <div>
           <Select
             :value="config.executionStrategy"
-            :options="availableStrategies"
+            :options="strategies"
             placeholder="请选择执行策略"
             @update:value="setStrategy"
           />
@@ -343,30 +219,24 @@ const visibleNumericFields = computed(() => numericFields.filter(
         <label>Worker分组</label>
         <div>
           <Select
-            v-if="workerGroups !== undefined"
             :value="config.workerGroup"
             :options="workerOptions"
-            :disabled="!workerOptions?.length"
+            :disabled="!workerOptions.length"
             placeholder="请选择Worker分组"
             @update:value="setWorkerGroup"
           />
-          <Input
-            v-else
-            :value="config.workerGroup"
-            :disabled="!native"
-            placeholder="请输入Worker分组"
-            @update:value="patch('workerGroup', $event)"
-          />
-          <p class="fws-field-hint">{{ native ? '使用管理员为当前引擎配置的 Worker 分组' : '指定执行任务的计算资源池' }}</p>
+          <p class="fws-field-hint">
+            {{ realtime ? '使用管理员为实时同步配置的 Worker 分组' : '使用管理员为 SeaTunnel 配置的 Worker 分组' }}
+          </p>
         </div>
       </div>
-      <div v-for="field in visibleNumericFields" :key="field.key" class="fws-field">
+      <div v-for="field in numericFields" :key="field.key" class="fws-field">
         <label>{{ field.label }}</label>
         <div>
           <div class="fws-unit-input">
             <InputNumber
               :value="config[field.key]"
-              :min="field.min"
+              :min="0"
               :max="field.max"
               :precision="0"
               :placeholder="`请输入${field.label}`"
@@ -376,27 +246,6 @@ const visibleNumericFields = computed(() => numericFields.filter(
           <p class="fws-field-hint">{{ field.hint }}</p>
         </div>
       </div>
-      <template v-if="!native">
-      <div v-for="field in resourceFields" :key="field.key" class="fws-field">
-        <label>{{ field.label }}</label>
-        <div>
-          <InputNumber
-            v-if="field.numeric"
-            :value="Number(config[field.key])"
-            :min="1"
-            :precision="0"
-            :placeholder="`请输入${field.label}`"
-            @update:value="patch(field.key, $event ?? 1)"
-          /><Input
-            v-else
-            :value="String(config[field.key] ?? '')"
-            :placeholder="`请输入${field.label}${field.key === 'yarnQueue' ? '(选填)' : ''}`"
-            @update:value="patch(field.key, $event)"
-          />
-          <p class="fws-field-hint">{{ field.hint }}</p>
-        </div>
-      </div>
-      </template>
     </div>
   </section>
 </template>

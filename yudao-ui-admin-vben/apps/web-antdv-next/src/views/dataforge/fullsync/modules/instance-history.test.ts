@@ -63,8 +63,8 @@ let host: HTMLDivElement;
 
 const stopButtons = () => [...host.querySelectorAll('button')].filter((button) => button.textContent?.trim() === '停止');
 
-async function mount(linkedInstanceId?: string) {
-  app = createApp(InstanceHistory, { taskId, linkedInstanceId });
+async function mount(linkedInstanceId?: string, realtime = false) {
+  app = createApp(InstanceHistory, { taskId, linkedInstanceId, realtime });
   app.mount(host);
   await Promise.resolve();
   await nextTick();
@@ -95,6 +95,19 @@ describe('整库同步实例停止', () => {
     expect(harness.page).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain('停止中');
     expect(stopButtons()).toHaveLength(0);
+  });
+
+  it('实时同步的实例只供查看，提示到任务列表启动和停止', async () => {
+    harness.page.mockResolvedValue({ list: [{ ...running, canStop: false }], total: 1 });
+    await mount(undefined, true);
+    expect(host.textContent).toContain('启动和停止请在任务列表操作');
+    expect(host.textContent).toContain('查看日志');
+    expect(stopButtons()).toHaveLength(0);
+  });
+
+  it('批任务的实例页不显示实时同步的说明', async () => {
+    await mount();
+    expect(host.textContent).not.toContain('启动和停止请在任务列表操作');
   });
 
   it('没有运行权限时只提供日志查看', async () => {

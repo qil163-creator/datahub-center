@@ -185,7 +185,7 @@ yudao-cloud
 - Nacos
 - Redis
 - PostgreSQL（平台元数据库）、Apache Doris（业务数仓）、Kafka（消息接入）
-- 整库同步需要 DolphinScheduler 和已安装 SeaTunnel Zeta 的执行 Worker。DB Switch 与 DataX 不再作为整库同步引擎，手册中的相应章节仅用于升级前已发布任务的收尾
+- 整库同步需要 DolphinScheduler 和已安装 SeaTunnel Zeta 的执行 Worker。DB Switch 与 DataX 不再作为整库同步引擎，平台不保留这两种引擎的整库同步任务，手册中的相应章节仅供回收 Worker 上的旧程序时参考。整库同步的实时同步（CDC）另需常驻的 SeaTunnel Zeta 服务
 - XXL-Job 驱动业务后台作业。实时同步还需 DolphinScheduler Worker 的 SeaTunnel 原生客户端和可达的 Zeta 集群
 - 前端单独仓库所需的 Node.js
 

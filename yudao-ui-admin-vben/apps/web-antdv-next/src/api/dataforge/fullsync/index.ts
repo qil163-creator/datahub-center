@@ -8,8 +8,8 @@ import {
 import { requestClient } from '#/api/request';
 
 export type Id = number | string;
-/** DATAX、DBSWITCH 已停用，只出现在升级前发布的原任务中。 */
-export type FullSyncManagedEngine = 'DATAX' | 'DBSWITCH' | 'SEATUNNEL';
+/** MANUAL 手动执行一次全量，CRON 周期全量，REALTIME 实时同步（CDC）。 */
+export type FullSyncExecutionMethod = 'CRON' | 'MANUAL' | 'REALTIME';
 export interface DatabaseOption {
   id: Id;
   name: string;
@@ -90,11 +90,15 @@ export interface FullSyncConfig {
   responsiblePhone?: string;
   taskStatus?: 0 | 1;
   scheduleEnabled?: boolean;
-  executionMethod?: 'CRON' | 'MANUAL';
+  executionMethod?: FullSyncExecutionMethod;
   cron?: string;
+  /** 仅实时同步：INITIAL 先同步现有数据再持续同步变更，LATEST 只同步启动之后的变更。 */
+  cdcStartupMode?: 'INITIAL' | 'LATEST';
+  /** 仅实时同步：来源删除数据时是否同步删除目标数据。 */
+  cdcSyncDelete?: boolean;
   errorContinue?: boolean;
   dirtyDataStrategy?: 'CONTINUE' | 'IGNORE' | 'STOP';
-  engine?: 'FLINK' | 'SPARK' | FullSyncManagedEngine;
+  engine?: typeof FULL_SYNC_ENGINE;
   executionStrategy?: string;
   taskPriority?: 'HIGH' | 'HIGHEST' | 'LOW' | 'LOWEST' | 'MEDIUM';
   workerGroup?: string;
@@ -123,13 +127,17 @@ export interface Wizard {
   currentStep: number;
   status: 'DRAFT' | 'FAILED' | 'SUBMITTED' | 'SUBMITTING' | 'UNKNOWN';
   config: FullSyncConfig;
-  managed?: boolean;
-  nativeDatax?: boolean;
   repeatable?: boolean;
-  dataAccessId?: Id;
   dsWorkflowCode?: Id;
   dsScheduleId?: Id;
   dsInstanceId?: Id;
+  /** 实时同步启动序号，0 表示从未启动。 */
+  streamRunNo?: number;
+  streamBaseRunNo?: number;
+  /** 最近一次启动对应的 SeaTunnel Zeta 作业编号，超出安全整数范围，按字符串返回。 */
+  streamJobId?: string;
+  /** 实时同步在 PostgreSQL 来源上使用的复制槽和发布名称。 */
+  streamSlotName?: string;
   lastError?: string;
   creator?: string;
   createTime?: number;
@@ -144,8 +152,14 @@ export interface FullSyncInstance {
   startTime?: null | string;
   endTime?: null | string;
 }
+export interface FullSyncValidation {
+  valid: boolean;
+  messages: string[];
+  /** 不阻止发布的提示，例如平台账号无法确认复制权限。 */
+  notices?: string[];
+}
 export interface FullSyncEngineCapability {
-  code: FullSyncManagedEngine;
+  code: typeof FULL_SYNC_ENGINE;
   available: boolean;
   description: string;
   workerGroups?: string[];
@@ -153,6 +167,10 @@ export interface FullSyncEngineCapability {
   targetProducts?: string[];
   periodicTargetProducts?: string[];
   targetsBySource?: Record<string, string[]>;
+  /** 部署了 CDC 启动器、可访问 Zeta 服务的 Worker 分组；为空时不能选择实时同步。 */
+  realtimeWorkerGroups?: string[];
+  /** 实时同步支持的方向：来源产品 → 可选目标产品。 */
+  realtimeTargetsBySource?: Record<string, string[]>;
 }
 export interface WizardPageParams {
   pageNo: number;
@@ -163,44 +181,20 @@ export interface WizardPageParams {
 }
 const base = '/dataforge/full-sync/wizard';
 export const LIST_PATH = '/develop/integrate/full-sync';
-/** 整库同步统一由 DolphinScheduler 调度 SeaTunnel Zeta，这是唯一可新建、发布和运行的引擎。 */
-export const FULL_SYNC_ENGINE = 'SEATUNNEL' satisfies FullSyncManagedEngine;
-export const fullSyncExecutionModes = { DATAX: 'DOLPHIN_DATAX', DBSWITCH: 'DOLPHIN_DBSWITCH', SEATUNNEL: 'DOLPHIN_SEATUNNEL' };
-export const fullSyncEngineLabels = { DATAX: 'DataX', DBSWITCH: 'DB Switch', SEATUNNEL: 'SeaTunnel Zeta' };
-export function fullSyncEngineForMode(mode?: string): FullSyncManagedEngine | undefined {
-  switch (mode) {
-    case fullSyncExecutionModes.DATAX: { return 'DATAX'; }
-    case fullSyncExecutionModes.DBSWITCH: { return 'DBSWITCH'; }
-    case fullSyncExecutionModes.SEATUNNEL: { return 'SEATUNNEL'; }
-    default: { return undefined; }
-  }
-}
-export function isManagedExecutionMode(mode?: string) {
-  return fullSyncEngineForMode(mode) !== undefined;
-}
-export function isManagedFullSync(wizard: Wizard) {
-  return wizard.managed ?? wizard.nativeDatax ?? false;
-}
-/** DataX、DB Switch 受管任务已停用：只能停用调度、下线、对账和查看。 */
-export function isRetiredFullSyncMode(mode?: string) {
-  return mode === fullSyncExecutionModes.DATAX || mode === fullSyncExecutionModes.DBSWITCH;
-}
-/** 可以发布、运行和开启调度的受管 SeaTunnel 任务。 */
-export function isActiveFullSync(wizard: Wizard) {
-  return isManagedFullSync(wizard) && wizard.config.executionMode === fullSyncExecutionModes.SEATUNNEL;
-}
-/** 尚未在 DolphinScheduler 留下工作流、调度或实例的草稿；保存时后端会把它改由 SeaTunnel 执行。 */
-export function isConvertibleFullSyncDraft(wizard: Wizard) {
-  return ['DRAFT', 'FAILED'].includes(wizard.status) && wizard.dataAccessId == null
-    && wizard.dsWorkflowCode == null && wizard.dsScheduleId == null && wizard.dsInstanceId == null;
-}
-export function fullSyncEngineLabel(wizard: Wizard) {
-  const label = fullSyncEngineLabels[fullSyncEngineForMode(wizard.config.executionMode) ?? 'DBSWITCH'];
-  if (!isManagedFullSync(wizard)) return `${label}（历史）`;
-  return isRetiredFullSyncMode(wizard.config.executionMode) ? `${label}（已停用）` : label;
+/** 整库同步只有一个执行引擎：由 DolphinScheduler 调度 SeaTunnel Zeta。 */
+export const FULL_SYNC_ENGINE = 'SEATUNNEL';
+export const FULL_SYNC_EXECUTION_MODE = 'DOLPHIN_SEATUNNEL';
+export const FULL_SYNC_ENGINE_LABEL = 'SeaTunnel Zeta';
+export const fullSyncExecutionMethodLabels: Record<FullSyncExecutionMethod, string> = {
+  CRON: 'Cron表单式',
+  MANUAL: '手动执行',
+  REALTIME: '实时同步（CDC）',
+};
+export function isRealtimeFullSync(wizard: Wizard) {
+  return wizard.config.executionMethod === 'REALTIME';
 }
 export function hasFullSyncInstanceHistory(wizard: Wizard) {
-  return wizard.dsWorkflowCode != null && isManagedExecutionMode(wizard.config.executionMode);
+  return wizard.dsWorkflowCode != null;
 }
 export function isPublishedFullSync(wizard: Wizard) {
   return wizard.status === 'SUBMITTED' && wizard.config.taskStatus === 1;
@@ -215,7 +209,7 @@ export function createDefaultConfig(): FullSyncConfig {
     engineType: 1,
     accessMode: 2,
     includeOrExclude: 1,
-    executionMode: fullSyncExecutionModes[FULL_SYNC_ENGINE],
+    executionMode: FULL_SYNC_EXECUTION_MODE,
     mapperType: 'SINGLE',
     configMap: {},
     tableProperties: {},
@@ -266,7 +260,7 @@ export function deleteWizard(id: Id, expectedRevision: Id) {
   );
 }
 export function validateWizard(id: Id) {
-  return requestClient.post<{ messages: string[]; valid: boolean }>(
+  return requestClient.post<FullSyncValidation>(
     `${base}/${encodeURIComponent(String(id))}/validate`,
   );
 }
@@ -280,6 +274,13 @@ export function scheduleWizard(id: Id, expectedRevision: Id, enabled: boolean) {
   return requestClient.post<Wizard>(
     `${base}/${encodeURIComponent(String(id))}/schedule`,
     { expectedRevision, enabled },
+  );
+}
+/** 启动或停止实时同步；reset 为 true 时放弃已有断点，按启动方式重新同步。 */
+export function streamWizard(id: Id, expectedRevision: Id, enabled: boolean, reset = false) {
+  return requestClient.post<Wizard>(
+    `${base}/${encodeURIComponent(String(id))}/stream`,
+    { expectedRevision, enabled, reset },
   );
 }
 export function runWizardOnce(id: Id, expectedRevision: Id) {
@@ -306,10 +307,12 @@ export function getWizardInstances(id: Id, pageNo: number, pageSize: number) {
     { params: { pageNo, pageSize } },
   );
 }
-export function getWizardInstance(id: Id, instanceId: Id) {
-  return requestClient.get<FullSyncInstance>(
-    `${base}/${encodeURIComponent(String(id))}/instances/${encodeURIComponent(String(instanceId))}`,
-  );
+/** silentError 只用于有本地兜底的场景，例如列表里读不到实例状态时退回显示期望状态。 */
+export function getWizardInstance(id: Id, instanceId: Id, requestOptions?: { silentError?: boolean }) {
+  const url = `${base}/${encodeURIComponent(String(id))}/instances/${encodeURIComponent(String(instanceId))}`;
+  return requestOptions
+    ? requestClient.get<FullSyncInstance>(url, requestOptions)
+    : requestClient.get<FullSyncInstance>(url);
 }
 export function getWizardInstanceLog(id: Id, instanceId: Id) {
   return requestClient.get<{ available: boolean; message: string }>(

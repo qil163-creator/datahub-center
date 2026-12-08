@@ -269,7 +269,7 @@ printf '验收通过，表 ods.%s，2 行，合计 18，回执在 %s\n' "$probe"
 
 ## 6. 验收从数据中台经 DS 到 Doris
 
-> **本节的 DataX 步骤已停用：** 整库同步已统一由 SeaTunnel Zeta 执行，向导不再提供 DataX。新任务写入 Doris 的 Worker 安装、连接绑定（`dorisFeNodes`）、表模型和类型要求见 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md)；验收思路不变：用一张行数已知的源表和一张空的 Doris 目标表手动运行一次，在 DS 实例中查看 `SEATUNNEL` 节点，再到 Doris 核对行数。下面的步骤仅供核对升级前已发布的 DataX Doris 任务。
+> **本节的 DataX 步骤已停用：** 整库同步已统一由 SeaTunnel Zeta 执行，向导不再提供 DataX。新任务写入 Doris 的 Worker 安装、连接绑定（`dorisFeNodes`）、表模型和类型要求见 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md)；验收思路不变：用一张行数已知的源表和一张空的 Doris 目标表手动运行一次，在 DS 实例中查看 `SEATUNNEL` 节点，再到 Doris 核对行数。平台不再保留 DataX 的整库同步任务，下面的步骤仅供回收 Worker 上的旧程序时参考。
 
 1. 完成 [DS 与任务插件部署](dolphinscheduler.md) 中的 DataX Doris 步骤。Worker 需具备 `/opt/datax`、相应 reader、`doriswriter`、`/opt/java/openjdk/bin/java`、Python 3.8+ 和受管 `/opt/datahub/datax/bin/run`。给可执行的组配置 `datax-doris-worker-groups`，给已经挂载真实绑定的源、目标 ID 配置 `datax-doris-database-ids`。
 2. 在 Worker 的只读 `/opt/datahub/datax/conf/connections.json` 绑定实际源与 Doris 目标 ID；`datax.<Doris目标ID>.dorisLoadUrls` 填同一集群**FE** 的 `host:8030`。DS 和 DataForge 接收任务参数中的编号和投影，密码保存在受管 Worker 文件。先验证 Worker 到 FE SQL/HTTP、再验证 Worker 到所有返回的 BE HTTP 地址。

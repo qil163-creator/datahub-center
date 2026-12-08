@@ -6,18 +6,17 @@ import {
   createDefaultConfig,
   createWizard,
   deleteWizard,
-  fullSyncEngineForMode,
-  fullSyncEngineLabel,
+  FULL_SYNC_ENGINE_LABEL,
+  fullSyncExecutionMethodLabels,
   getDatabaseOptions,
   getDatabaseTables,
   getFullSyncCapabilities,
+  getWizardInstance,
   getWizardInstanceLog,
   getWizardInstances,
   hasFullSyncInstanceHistory,
-  isActiveFullSync,
-  isConvertibleFullSyncDraft,
-  isManagedFullSync,
-  isRetiredFullSyncMode,
+  isPublishedFullSync,
+  isRealtimeFullSync,
   offlineWizard,
   publishWizard,
   reconcileWizard,
@@ -25,6 +24,7 @@ import {
   saveWizardStep,
   scheduleWizard,
   stopWizardInstance,
+  streamWizard,
   validateWizard,
 } from './index';
 
@@ -60,6 +60,9 @@ describe('整库同步配置契约', () => {
     );
     expect(config.executionMode).toBe('DOLPHIN_SEATUNNEL');
     expect(config.engine).toBe('SEATUNNEL');
+    expect(config.executionMethod).toBe('MANUAL');
+    expect(config.cdcStartupMode).toBeUndefined();
+    expect(config.cdcSyncDelete).toBeUndefined();
     expect(config.targetSyncExit).toBe(true);
     expect(config.writeMode).toBeUndefined();
     expect(config.targetDropTable).toBeUndefined();
@@ -88,6 +91,28 @@ describe('整库同步配置契约', () => {
     ]);
   });
 
+  it('实时同步的启动、停止和重新同步使用同一个启停接口', async () => {
+    const id = '90071992547409931';
+    const revision = '90071992547409932';
+    const path = `/dataforge/full-sync/wizard/${id}/stream`;
+
+    await streamWizard(id, revision, true);
+    await streamWizard(id, revision, false);
+    await streamWizard(id, revision, true, true);
+
+    expect(request.post.mock.calls).toEqual([
+      [path, { enabled: true, expectedRevision: revision, reset: false }],
+      [path, { enabled: false, expectedRevision: revision, reset: false }],
+      [path, { enabled: true, expectedRevision: revision, reset: true }],
+    ]);
+  });
+
+  it('预检结果区分阻止发布的问题和只需人工确认的提示', async () => {
+    const checked = { valid: true, messages: [], notices: ['平台账号无法确认复制权限，请人工确认'] };
+    request.post.mockResolvedValueOnce(checked);
+    expect(await validateWizard('12')).toEqual(checked);
+  });
+
   it('调度实例按平台任务查询，可读取日志并停止指定实例', async () => {
     const id = '90071992547409931';
     const prefix = `/dataforge/full-sync/wizard/${id}/instances`;
@@ -103,74 +128,60 @@ describe('整库同步配置契约', () => {
     expect(request.post).toHaveBeenCalledWith(`${prefix}/145/stop`);
   });
 
-  it('读取整库同步 SeaTunnel 引擎的服务端能力说明', async () => {
+  it('读取单个实例时可以关闭全局错误提示，由调用方自行兜底', async () => {
+    const id = '90071992547409931';
+    const path = `/dataforge/full-sync/wizard/${id}/instances/145`;
+
+    await getWizardInstance(id, 145);
+    await getWizardInstance(id, 145, { silentError: true });
+
+    expect(request.get.mock.calls).toEqual([[path], [path, { silentError: true }]]);
+  });
+
+  it('读取整库同步 SeaTunnel 引擎的服务端能力说明，包含实时同步的分组和方向', async () => {
     const capabilities = [
-      { code: 'SEATUNNEL', available: true, description: '执行引擎', workerGroups: ['seatunnel-batch'], sourceProducts: ['MYSQL', 'POSTGRESQL'], targetProducts: ['POSTGRESQL'], periodicTargetProducts: ['POSTGRESQL'], targetsBySource: { MYSQL: ['POSTGRESQL'], POSTGRESQL: ['POSTGRESQL'] } },
+      {
+        code: 'SEATUNNEL', available: true, description: '执行引擎', workerGroups: ['seatunnel-batch'],
+        sourceProducts: ['MYSQL', 'POSTGRESQL'], targetProducts: ['POSTGRESQL'], periodicTargetProducts: ['POSTGRESQL'],
+        targetsBySource: { MYSQL: ['POSTGRESQL'], POSTGRESQL: ['POSTGRESQL'] },
+        realtimeWorkerGroups: ['seatunnel-cdc'],
+        realtimeTargetsBySource: { MYSQL: ['MYSQL', 'POSTGRESQL'], POSTGRESQL: ['MYSQL', 'POSTGRESQL'] },
+      },
     ];
     request.get.mockResolvedValueOnce(capabilities);
     expect(await getFullSyncCapabilities()).toEqual(capabilities);
     expect(request.get).toHaveBeenCalledWith('/dataforge/full-sync/wizard/capabilities');
   });
 
-  it('区分已停用的受管 DB Switch 与历史本地 DB Switch，实例历史关联工作流', () => {
-    const legacy: Wizard = {
-      id: '1',
-      revision: '2',
-      currentStep: 4,
-      status: 'SUBMITTED',
-      config: { ...createDefaultConfig(), engine: 'DBSWITCH', executionMode: 'DBSWITCH' },
-    };
-    const managed: Wizard = {
-      ...legacy,
-      managed: true,
-      dsWorkflowCode: '90071992547409931',
-      config: { ...legacy.config, executionMode: 'DOLPHIN_DBSWITCH' },
-    };
-    expect(isManagedFullSync(legacy)).toBe(false);
-    expect(fullSyncEngineLabel(legacy)).toBe('DB Switch（历史）');
-    expect(hasFullSyncInstanceHistory(legacy)).toBe(false);
-    expect(isRetiredFullSyncMode(legacy.config.executionMode)).toBe(false);
-    expect(isManagedFullSync(managed)).toBe(true);
-    expect(fullSyncEngineLabel(managed)).toBe('DB Switch（已停用）');
-    expect(isRetiredFullSyncMode(managed.config.executionMode)).toBe(true);
-    expect(isActiveFullSync(managed)).toBe(false);
-    expect(hasFullSyncInstanceHistory(managed)).toBe(true);
-    const datax: Wizard = { ...managed, config: { ...managed.config, engine: 'DATAX', executionMode: 'DOLPHIN_DATAX' } };
-    expect(fullSyncEngineLabel(datax)).toBe('DataX（已停用）');
-    expect(isActiveFullSync(datax)).toBe(false);
-  });
-
-  it('只有未在调度器留下对象的草稿可以改由 SeaTunnel 执行', () => {
-    const draft: Wizard = {
-      id: '1',
-      revision: '2',
-      currentStep: 2,
-      status: 'DRAFT',
-      managed: true,
-      config: { ...createDefaultConfig(), engine: 'DATAX', executionMode: 'DOLPHIN_DATAX' },
-    };
-    expect(isConvertibleFullSyncDraft(draft)).toBe(true);
-    expect(isConvertibleFullSyncDraft({ ...draft, status: 'FAILED' })).toBe(true);
-    expect(isConvertibleFullSyncDraft({ ...draft, status: 'FAILED', dsWorkflowCode: '90071992547409931' })).toBe(false);
-    expect(isConvertibleFullSyncDraft({ ...draft, dataAccessId: 0 })).toBe(false);
-    expect(isConvertibleFullSyncDraft({ ...draft, status: 'SUBMITTED' })).toBe(false);
-  });
-
-  it('识别受管 SeaTunnel 任务的引擎名称及运行实例历史', () => {
+  it('按执行方式识别实时同步，按工作流和发布状态识别实例历史与上线', () => {
     const wizard: Wizard = {
       id: '12',
       revision: '2',
       currentStep: 4,
       status: 'SUBMITTED',
-      managed: true,
-      dsWorkflowCode: '90071992547409931',
-      config: { ...createDefaultConfig(), engine: 'SEATUNNEL', executionMode: 'DOLPHIN_SEATUNNEL' },
+      config: { ...createDefaultConfig(), taskStatus: 1 },
     };
-    expect(fullSyncEngineForMode(wizard.config.executionMode)).toBe('SEATUNNEL');
-    expect(fullSyncEngineLabel(wizard)).toBe('SeaTunnel Zeta');
-    expect(isActiveFullSync(wizard)).toBe(true);
-    expect(isActiveFullSync({ ...wizard, managed: false })).toBe(false);
-    expect(hasFullSyncInstanceHistory(wizard)).toBe(true);
+    const realtime: Wizard = {
+      ...wizard,
+      dsWorkflowCode: '90071992547409931',
+      streamRunNo: 3,
+      streamBaseRunNo: 2,
+      streamJobId: '12000003',
+      streamSlotName: 'dh_full_sync_12',
+      config: { ...wizard.config, executionMethod: 'REALTIME', taskType: 1, cdcStartupMode: 'INITIAL', cdcSyncDelete: true },
+    };
+    expect(isRealtimeFullSync(wizard)).toBe(false);
+    expect(isRealtimeFullSync({ ...wizard, config: { ...wizard.config, executionMethod: 'CRON' } })).toBe(false);
+    expect(isRealtimeFullSync(realtime)).toBe(true);
+    expect(hasFullSyncInstanceHistory(wizard)).toBe(false);
+    expect(hasFullSyncInstanceHistory(realtime)).toBe(true);
+    expect(isPublishedFullSync(realtime)).toBe(true);
+    expect(isPublishedFullSync({ ...realtime, config: { ...realtime.config, taskStatus: 0 } })).toBe(false);
+    expect(isPublishedFullSync({ ...realtime, status: 'UNKNOWN' })).toBe(false);
+    expect(FULL_SYNC_ENGINE_LABEL).toBe('SeaTunnel Zeta');
+    expect(fullSyncExecutionMethodLabels).toEqual({
+      CRON: 'Cron表单式', MANUAL: '手动执行', REALTIME: '实时同步（CDC）',
+    });
   });
 
   it('删除提交当前版本，服务端可以拒绝过期操作', async () => {

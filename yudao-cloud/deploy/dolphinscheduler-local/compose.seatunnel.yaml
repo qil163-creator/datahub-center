@@ -4,3 +4,6 @@ services:
       - ${DS_SEATUNNEL_HOME:?设置 DS_SEATUNNEL_HOME}:/opt/seatunnel:ro
       - ./seatunnel-full-sync-run.py:/opt/datahub/seatunnel/bin/seatunnel.sh:ro
       - ${DS_SEATUNNEL_CONNECTIONS_FILE:?设置 DS_SEATUNNEL_CONNECTIONS_FILE}:/opt/datahub/seatunnel/conf/connections.json:ro
+      # 只在运行实时同步（CDC）时设置为 cluster.json 的绝对路径。未设置时挂载空设备，
+      # 批任务不受影响，实时任务启动时会在实例日志里提示无法读取 Zeta 服务配置。
+      - ${DS_SEATUNNEL_CLUSTER_FILE:-/dev/null}:/opt/datahub/seatunnel/conf/cluster.json:ro

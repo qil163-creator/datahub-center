@@ -12,7 +12,7 @@
 
 ## 整库同步的 DataX 执行环境
 
-> **已停用：** 整库同步已统一由 SeaTunnel Zeta 执行，向导不再提供本节的引擎。本节只用于维持升级前已发布任务的查看、停用调度和下线；新任务按 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md) 准备 Worker。
+> **已停用：** 整库同步只由 SeaTunnel Zeta 执行，平台不再创建、展示或运行本节引擎的整库同步任务，迁移 `0322` 会删除这类任务。本节仅供回收 Worker 上的旧程序时参考；新任务按 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md) 准备 Worker。
 
 整库同步按选中的来源表生成一个 DolphinScheduler 工作流。常规方向执行原生 DataX 节点，写入 Doris 的方向使用受管 Shell 启动同一个 DataX 引擎。发布工作流、手动执行和启停 Cron 调度分别操作。Cron 使用 Asia/Shanghai。任务详情中的运行实例从该工作流查询。
 
@@ -30,7 +30,7 @@ PostgreSQL、MySQL 和 MariaDB 可手动向已有 Doris Duplicate Key 普通表�
 
 ## 整库同步的 DB Switch 执行环境
 
-> **已停用：** 整库同步已统一由 SeaTunnel Zeta 执行，向导不再提供本节的引擎。本节只用于维持升级前已发布任务的查看、停用调度和下线；新任务按 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md) 准备 Worker。
+> **已停用：** 整库同步只由 SeaTunnel Zeta 执行，平台不再创建、展示或运行本节引擎的整库同步任务，迁移 `0322` 会删除这类任务。本节仅供回收 Worker 上的旧程序时参考；新任务按 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md) 准备 Worker。
 
 每张表对应一个 DolphinScheduler 原生 `DBSWITCH` 任务节点。DataHub 创建的任务参数 `job` 记录数据源编号、表、字段、批次大小和主键。DS 插件使用固定入口 `/opt/datahub/dbswitch/bin/run` 在独立的 Java 25 进程中运行本仓库的 DB Switch 迁移组件。Worker 按进程退出码返回终态，采集 Runner 的读取行数、确认写入行数和失败日志，并响应 DS 实例停止操作。手动任务向已有表追加，周期任务在支持的目标表上按主键插入或更新，保留目标端独有行。先用彼此兼容且同名的字段建好目标表。运行时核对两端物理表和字段，跨产品读取原生类型并校验无损映射，周期任务还会核对两端有序主键与发布计划一致。PostgreSQL 普通表路径会锁定表结构，拒绝视图、分区表、目标端自增或生成列，以及带触发器、访问策略或重写规则的表。其他产品按各自的原生写入器约束验收数据类型、存储引擎、键和权限。
 
@@ -98,7 +98,7 @@ DS 的「资源中心 → 文件管理」用于上传任务资源。自定义任
 
 ## 整库同步的 SeaTunnel 执行环境
 
-整库同步唯一的执行引擎。每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管批任务，从 PostgreSQL、MySQL、MariaDB 读取，写入这三种库或 Doris；手动任务追加，周期任务按主键写入。Worker 安装、连接绑定和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。
+整库同步唯一的执行引擎。手动和周期任务里，每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管批任务，从 PostgreSQL、MySQL、MariaDB 读取，写入这三种库或 Doris；手动任务追加，周期任务按主键写入。实时同步（CDC）由同一种节点把多表流作业提交到常驻的 Zeta 服务，方向为 MySQL、PostgreSQL 到 MySQL、PostgreSQL。Worker 安装、连接绑定、Zeta 服务和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。
 
 ## qData 集成页面与执行覆盖
 

@@ -19,7 +19,8 @@ import { useObjectRequest } from '#/hooks/use-object-request';
 import StatusBadge from '../../ops/modules/status-badge.vue';
 import { useFullSyncScope } from '../use-scope';
 
-const props = defineProps<{ linkedInstanceId?: Id; taskId: Id }>();
+/** realtime：实时同步的实例由任务列表的启停开关控制，这里只供查看。 */
+const props = defineProps<{ linkedInstanceId?: Id; realtime?: boolean; taskId: Id }>();
 const { active, scope } = useFullSyncScope(() => props.taskId);
 const { hasAccessByCodes } = useAccess();
 const canRun = computed(() => hasAccessByCodes(['dataforge:full-sync:run']));
@@ -170,7 +171,10 @@ watch(scope, () => {
 
 <template>
   <section class="p-4" aria-label="整库同步实例">
-    <div class="mb-3 flex justify-end">
+    <div class="mb-3 flex items-center justify-end gap-3">
+      <span v-if="realtime" class="text-muted-foreground mr-auto text-sm">
+        每次启动实时同步产生一个实例，实例运行期间同步持续进行。启动和停止请在任务列表操作。
+      </span>
       <Button :loading="loading" @click="load()">刷新实例</Button>
     </div>
     <Alert v-if="linkedFailed" class="mb-3" title="无法定位告警对应的调度实例" type="error" show-icon>

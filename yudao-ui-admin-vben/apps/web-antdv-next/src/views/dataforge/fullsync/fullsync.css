@@ -65,12 +65,6 @@
   box-shadow: none;
 }
 
-.qdata-fullsync:not(.fs-list-page) .fs-light-button {
-  color: var(--fs-primary);
-  background: #f0f6ff;
-  border-color: #a0baff;
-}
-
 .qdata-fullsync:not(.fs-list-page) .ant-input,
 .qdata-fullsync:not(.fs-list-page) .ant-input-affix-wrapper,
 .qdata-fullsync:not(.fs-list-page) .ant-select-selector {
@@ -410,40 +404,6 @@
   border: 1px solid #ebeef5;
 }
 
-.fs-config-detail {
-  padding-top: 12px;
-}
-
-.fs-config-detail > label {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-  margin-bottom: 18px;
-}
-
-.fs-config-detail > label > span {
-  flex: 0 0 140px;
-  text-align: right;
-}
-
-.fs-config-detail > label > .ant-input {
-  flex: 1;
-}
-
-.fs-modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 20px;
-}
-
-.fs-sql-preview {
-  min-height: 260px;
-  padding: 16px;
-  overflow: auto;
-  color: #303133;
-  background: #f8fafc;
-}
-
 @media (width <= 1200px) {
   .fs-search {
     gap: 14px 24px;
@@ -490,7 +450,6 @@
   .fs-detail-heading {
     flex-wrap: wrap;
   }
-
 }
 
 /* 列表使用项目主题，保留原有区域与表格尺寸。 */

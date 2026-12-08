@@ -15,6 +15,8 @@ const harness = vi.hoisted(() => ({
   hasAccess: vi.fn<(codes: string[]) => boolean>(),
   save: vi.fn(),
   schedule: vi.fn(),
+  stream: vi.fn(),
+  instance: vi.fn(),
   run: vi.fn(),
   remove: vi.fn(),
   clear: vi.fn(),
@@ -34,19 +36,17 @@ vi.mock('#/hooks/use-object-request', () => ({
   useObjectRequest: () => ({ begin: () => () => true }),
 }));
 vi.mock('#/api/dataforge/fullsync', () => ({
-  fullSyncEngineLabel: () => 'SeaTunnel Zeta',
+  FULL_SYNC_ENGINE_LABEL: 'SeaTunnel Zeta',
   hasFullSyncInstanceHistory: (task: { dsWorkflowCode?: string }) => task.dsWorkflowCode != null,
-  isActiveFullSync: (row: any) => (row.managed ?? false) && row.config.executionMode === 'DOLPHIN_SEATUNNEL',
-  isConvertibleFullSyncDraft: (row: any) => ['DRAFT', 'FAILED'].includes(row.status) && row.dsWorkflowCode == null,
-  isRetiredFullSyncMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH'].includes(mode),
-  isManagedExecutionMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH', 'DOLPHIN_SEATUNNEL'].includes(mode),
-  isManagedFullSync: (row: any) => row.managed ?? row.nativeDatax ?? false,
   isPublishedFullSync: (row: any) => row.status === 'SUBMITTED' && row.config.taskStatus === 1,
+  isRealtimeFullSync: (row: any) => row.config.executionMethod === 'REALTIME',
   offlineWizard: vi.fn(),
   publishWizard: vi.fn(),
   reconcileWizard: vi.fn(),
   runWizardOnce: harness.run,
   scheduleWizard: harness.schedule,
+  streamWizard: harness.stream,
+  getWizardInstance: harness.instance,
   getWizardPage: harness.page,
   deleteWizard: harness.remove,
   getDatabaseOptions: vi.fn(async () => [
@@ -127,18 +127,34 @@ const row = {
 };
 const published = {
   ...row,
-  managed: true,
   status: 'SUBMITTED',
   config: { ...row.config, executionMode: 'DOLPHIN_SEATUNNEL', taskStatus: 1 },
 };
-// 升级前发布的 DataX、DB Switch 任务：引擎已停用，只能收尾。
-const retired = [
-  { ...published, nativeDatax: true, config: { ...published.config, executionMode: 'DOLPHIN_DATAX' } },
-  { ...published, config: { ...published.config, executionMode: 'DOLPHIN_DBSWITCH' } },
-];
+// 已发布、尚未启动的实时同步任务。
+const realtime = {
+  ...published,
+  dsWorkflowCode: '601',
+  config: { ...published.config, executionMethod: 'REALTIME', cdcStartupMode: 'INITIAL', cdcSyncDelete: true },
+};
+// 已启动的实时同步任务：期望运行，901 是最近一次启动产生的调度实例。
+const started = { ...realtime, dsInstanceId: 901, config: { ...realtime.config, scheduleEnabled: true } };
+const stopped = { ...started, config: { ...started.config, scheduleEnabled: false } };
 
 function stateSwitch(label: string) {
   return host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+}
+function menu() {
+  return [...host.querySelectorAll<HTMLButtonElement>('[data-more-action]')].map((item) => item.textContent);
+}
+function menuItem(label: string) {
+  return host.querySelector<HTMLButtonElement>(`[data-more-action="${label}"]`)!;
+}
+async function refresh() {
+  await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+  await nextTick();
+}
+function instanceStatus(status: string) {
+  harness.instance.mockResolvedValue({ id: 901, name: '实时同步', status });
 }
 
 beforeEach(async () => {
@@ -147,13 +163,14 @@ beforeEach(async () => {
   harness.hasAccess.mockReturnValue(true);
   harness.page.mockResolvedValue({ list: [row], total: 1 });
   harness.remove.mockResolvedValue(undefined);
+  instanceStatus('RUNNING');
   host = document.createElement('div');
   document.body.append(host);
   app = createApp(FullSync);
   app.mount(host);
   for (let i = 0; i < 4; i++) { await Promise.resolve(); await nextTick(); }
 });
-afterEach(() => { app.unmount(); host.remove(); });
+afterEach(() => { app.unmount(); host.remove(); vi.useRealTimers(); });
 
 describe('整库同步列表列布局', () => {
   it.each(['info', 'schedule', 'responsible', 'creator'])('多行列 %s 左对齐', (field) => {
@@ -226,51 +243,11 @@ describe('整库同步列表运行状态', () => {
     expect(harness.schedule).toHaveBeenCalledWith(row.id, row.revision, true);
     expect(harness.save).not.toHaveBeenCalled();
   });
-  it('历史任务保留状态展示，关闭模拟调度开关', () => {
+  it('草稿不能开启调度', () => {
     expect(stateSwitch('任务状态')).toBeNull();
     expect(stateSwitch('调度状态').disabled).toBe(true);
     expect(harness.save).not.toHaveBeenCalled();
     expect(harness.schedule).not.toHaveBeenCalled();
-  });
-
-  it.each(retired)('已停用的 $config.executionMode 任务只能关闭调度，不能再开启或执行', async (task) => {
-    const scheduled = { ...task, dsWorkflowCode: '501', config: { ...task.config, scheduleEnabled: true } };
-    const paused = { ...scheduled, config: { ...scheduled.config, scheduleEnabled: false } };
-    harness.page.mockResolvedValue({ list: [scheduled], total: 1 });
-    harness.detail.mockResolvedValue(scheduled);
-    harness.schedule.mockImplementation(async () => {
-      harness.page.mockResolvedValue({ list: [paused], total: 1 });
-      return paused;
-    });
-    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
-    await nextTick();
-
-    const menu = () => [...host.querySelectorAll<HTMLButtonElement>('[data-more-action]')].map((item) => item.textContent);
-    expect(menu()).toEqual(['同步实例', '下线', '删除任务']);
-    expect(stateSwitch('调度状态').disabled).toBe(false);
-    stateSwitch('调度状态').click();
-    await vi.waitFor(() => expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('false'));
-
-    expect(harness.schedule).toHaveBeenCalledTimes(1);
-    expect(harness.schedule).toHaveBeenCalledWith(row.id, row.revision, false);
-    expect(stateSwitch('调度状态').disabled).toBe(true);
-    stateSwitch('调度状态').click();
-    await nextTick();
-    expect(harness.schedule).toHaveBeenCalledTimes(1);
-    expect(menu()).toEqual(['同步实例', '下线', '删除任务']);
-    expect(harness.run).not.toHaveBeenCalled();
-  });
-
-  it('已下线的停用引擎任务不能重新发布', async () => {
-    const offline = retired.map((task, index) => ({
-      ...task, id: String(index + 1), dsWorkflowCode: '501', config: { ...task.config, taskStatus: 0 },
-    }));
-    harness.page.mockResolvedValue({ list: offline, total: offline.length });
-    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
-    await nextTick();
-
-    expect([...host.querySelectorAll('[data-more-action]')].map((item) => item.textContent))
-      .toEqual(['同步实例', '删除任务', '同步实例', '删除任务']);
   });
 
   it('已发布的手动 SeaTunnel 任务可执行一次，周期调度开关不可用', async () => {
@@ -311,6 +288,163 @@ describe('整库同步列表运行状态', () => {
     expect(harness.schedule).not.toHaveBeenCalled();
     expect(stateSwitch('调度状态').disabled).toBe(true);
     expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('false');
+  });
+});
+
+describe('整库同步列表实时同步', () => {
+  it('已发布的实时任务用启停接口启动，不提供调度开关和执行一次', async () => {
+    harness.page.mockResolvedValue({ list: [realtime], total: 1 });
+    harness.detail.mockResolvedValue(realtime);
+    harness.stream.mockImplementation(async () => {
+      harness.page.mockResolvedValue({ list: [started], total: 1 });
+      return started;
+    });
+    await refresh();
+
+    expect(stateSwitch('调度状态')).toBeNull();
+    expect(host.textContent).toContain('未启动');
+    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    expect(harness.instance).not.toHaveBeenCalled();
+    stateSwitch('实时同步').click();
+    await vi.waitFor(() => expect(stateSwitch('实时同步').getAttribute('aria-checked')).toBe('true'));
+
+    expect(harness.stream).toHaveBeenCalledWith(row.id, row.revision, true);
+    expect(harness.schedule).not.toHaveBeenCalled();
+    expect(harness.run).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(host.textContent).toContain('运行中'));
+    expect(harness.instance).toHaveBeenCalledWith(row.id, 901, { silentError: true });
+  });
+
+  it('运行中的实时任务关闭开关即停止，运行和停止期间不能重新同步或下线', async () => {
+    harness.page.mockResolvedValue({ list: [started], total: 1 });
+    harness.detail.mockResolvedValue(started);
+    harness.stream.mockImplementation(async () => {
+      harness.page.mockResolvedValue({ list: [stopped], total: 1 });
+      instanceStatus('STOP_REQUESTED');
+      return stopped;
+    });
+    await refresh();
+    await vi.waitFor(() => expect(host.textContent).toContain('运行中'));
+    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    expect(menuItem('重新同步').disabled).toBe(true);
+    expect(menuItem('下线').disabled).toBe(true);
+
+    stateSwitch('实时同步').click();
+    await vi.waitFor(() => expect(stateSwitch('实时同步').getAttribute('aria-checked')).toBe('false'));
+
+    expect(harness.stream).toHaveBeenCalledWith(row.id, row.revision, false);
+    await vi.waitFor(() => expect(host.textContent).toContain('停止中'));
+    expect(menuItem('重新同步').disabled).toBe(true);
+    expect(menuItem('下线').disabled).toBe(false);
+  });
+
+  it('停止过程中定时刷新实例状态，实例结束后显示已停止并允许重新同步', async () => {
+    vi.useFakeTimers();
+    harness.page.mockResolvedValue({ list: [stopped], total: 1 });
+    instanceStatus('STOP_REQUESTED');
+    await refresh();
+    await vi.waitFor(() => expect(host.textContent).toContain('停止中'));
+    const pageCalls = harness.page.mock.calls.length;
+
+    instanceStatus('STOPPED');
+    await vi.advanceTimersByTimeAsync(3000);
+    await vi.waitFor(() => expect(host.textContent).toContain('已停止'));
+
+    expect(harness.page).toHaveBeenCalledTimes(pageCalls);
+    expect(menuItem('重新同步').disabled).toBe(false);
+    const instanceCalls = harness.instance.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(harness.instance).toHaveBeenCalledTimes(instanceCalls);
+  });
+
+  it('期望运行但实例已结束时显示已中断，可从断点恢复运行', async () => {
+    harness.page.mockResolvedValue({ list: [started], total: 1 });
+    harness.stream.mockResolvedValue(started);
+    instanceStatus('FAILURE');
+    await refresh();
+    await vi.waitFor(() => expect(host.textContent).toContain('已中断'));
+
+    expect(menu()).toEqual(['恢复运行', '重新同步', '同步实例', '下线', '删除任务']);
+    expect(stateSwitch('实时同步').getAttribute('aria-checked')).toBe('true');
+    menuItem('恢复运行').click();
+    expect(harness.stream).not.toHaveBeenCalled();
+    expect(harness.confirm.content).toContain('从上次同步到的位置继续');
+    await harness.confirm.onOk();
+
+    expect(harness.stream).toHaveBeenCalledTimes(1);
+    expect(harness.stream).toHaveBeenCalledWith(row.id, row.revision, true);
+  });
+
+  it.each([
+    { mode: 'INITIAL', warning: '重新同步全部现有数据后继续同步变更' },
+    { mode: 'LATEST', warning: '停止期间的变更不会补上' },
+  ])('已停止的任务重新同步前按启动方式 $mode 说明后果，确认后放弃断点启动', async ({ mode, warning }) => {
+    const task = { ...stopped, config: { ...stopped.config, cdcStartupMode: mode } };
+    harness.page.mockResolvedValue({ list: [task], total: 1 });
+    harness.stream.mockResolvedValue(task);
+    instanceStatus('STOPPED');
+    await refresh();
+    await vi.waitFor(() => expect(host.textContent).toContain('已停止'));
+
+    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    menuItem('重新同步').click();
+    expect(harness.confirm.content).toContain(warning);
+    expect(harness.stream).not.toHaveBeenCalled();
+    await harness.confirm.onOk();
+
+    expect(harness.stream).toHaveBeenCalledWith(row.id, row.revision, true, true);
+  });
+
+  it('实例状态读取失败时按期望状态显示，期望运行的任务不能重新同步', async () => {
+    harness.page.mockResolvedValue({ list: [started], total: 1 });
+    harness.instance.mockRejectedValue(new Error('调度器不可用'));
+    await refresh();
+    await vi.waitFor(() => expect(harness.instance).toHaveBeenCalled());
+    await nextTick();
+
+    expect(host.textContent).toContain('已启动');
+    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    expect(menuItem('重新同步').disabled).toBe(true);
+    expect(stateSwitch('实时同步').disabled).toBe(false);
+  });
+
+  it('没有运行权限时不能启停实时同步，也不提供重新同步', async () => {
+    harness.hasAccess.mockImplementation((codes) => !codes.includes('dataforge:full-sync:run'));
+    harness.page.mockResolvedValue({ list: [stopped], total: 1 });
+    instanceStatus('STOPPED');
+    await refresh();
+    await vi.waitFor(() => expect(host.textContent).toContain('已停止'));
+
+    expect(stateSwitch('实时同步').disabled).toBe(true);
+    expect(menu()).toEqual(['同步实例', '下线', '删除任务']);
+    stateSwitch('实时同步').click();
+    await nextTick();
+    expect(harness.stream).not.toHaveBeenCalled();
+  });
+
+  it('开关操作前发现任务已改为周期执行时只刷新，不调用启停接口', async () => {
+    harness.page.mockResolvedValue({ list: [realtime], total: 1 });
+    await refresh();
+    const periodic = { ...published, dsWorkflowCode: '601' };
+    harness.detail.mockResolvedValue(periodic);
+    harness.page.mockResolvedValue({ list: [periodic], total: 1 });
+
+    stateSwitch('实时同步').click();
+    await vi.waitFor(() => expect(stateSwitch('调度状态')).not.toBeNull());
+
+    expect(harness.stream).not.toHaveBeenCalled();
+    expect(harness.schedule).not.toHaveBeenCalled();
+  });
+
+  it('未上线的实时任务不显示运行状态，开关不可用', async () => {
+    const offline = { ...realtime, config: { ...realtime.config, taskStatus: 0 } };
+    harness.page.mockResolvedValue({ list: [offline], total: 1 });
+    await refresh();
+
+    expect(stateSwitch('实时同步').disabled).toBe(true);
+    expect(host.textContent).not.toContain('运行状态');
+    expect(menu()).toEqual(['同步实例', '重新发布', '删除任务']);
+    expect(harness.instance).not.toHaveBeenCalled();
   });
 });
 

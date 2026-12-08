@@ -2,6 +2,7 @@
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type {
   DatabaseOption,
+  FullSyncInstance,
   Id,
   ResponsibleUser,
   Wizard,
@@ -33,23 +34,21 @@ import {
 } from '#/adapter/business-vxe-table';
 import {
   deleteWizard,
-  fullSyncEngineLabel,
+  FULL_SYNC_ENGINE_LABEL,
   getDatabaseOptions,
   getResponsibleUsers,
   getWizard,
+  getWizardInstance,
   getWizardPage,
   hasFullSyncInstanceHistory,
-  isActiveFullSync,
-  isConvertibleFullSyncDraft,
-  isManagedExecutionMode,
-  isManagedFullSync,
   isPublishedFullSync,
-  isRetiredFullSyncMode,
+  isRealtimeFullSync,
   offlineWizard,
   publishWizard,
   reconcileWizard,
   runWizardOnce,
   scheduleWizard,
+  streamWizard,
 } from '#/api/dataforge/fullsync';
 import { ConnectionIcon } from '#/components/connection-icon';
 import ListPagination from '#/components/list-pagination/index.vue';
@@ -91,6 +90,9 @@ const { active, scope } = useFullSyncScope();
 const request = useObjectRequest(() => scope.value);
 const optionRequest = useObjectRequest(() => scope.value);
 const actionRequest = useObjectRequest(() => scope.value);
+const streamRequest = useObjectRequest(() => scope.value);
+// 实时任务最近一次启动对应的调度实例状态，按任务编号存放；读不到时退回显示期望状态。
+const streamInstances = ref<Record<string, FullSyncInstance['status']>>({});
 function databaseInfo(id?: Id): Pick<DatabaseOption, 'iconPath' | 'name' | 'productId' | 'type'> {
   return databases.value.find((entry) => String(entry.id) === String(id)) ?? {
     name: id == null ? '-' : `数据连接 ${id}`,
@@ -102,25 +104,59 @@ const creatorName = (id?: string) =>
 const creatorPhone = (id?: string) =>
   users.value.find((user) => String(user.id) === id)?.mobile;
 const editable = (row: Wizard) => ['DRAFT', 'FAILED'].includes(row.status);
-const canEdit = (row: Wizard) => editable(row) &&
-  (isManagedFullSync(row) || !isManagedExecutionMode(row.config.executionMode)) &&
-  (!isRetiredFullSyncMode(row.config.executionMode) || isConvertibleFullSyncDraft(row));
-// DataX、DB Switch 已停用：原任务不能再运行、重新发布或开启调度，只保留关闭调度、下线和核对。
-const canSchedule = (row: Wizard) => can('schedule') && isManagedFullSync(row) &&
-  isPublishedFullSync(row) && row.config.executionMethod === 'CRON' &&
-  (isActiveFullSync(row) || row.config.scheduleEnabled === true);
+// 周期任务的开关控制 DolphinScheduler 调度，实时任务的开关控制启动和停止，两者使用不同的接口和权限。
+const canSchedule = (row: Wizard) => can('schedule') && isPublishedFullSync(row) &&
+  row.config.executionMethod === 'CRON';
+const canStream = (row: Wizard) => can('run') && isPublishedFullSync(row) && isRealtimeFullSync(row);
 const pending = computed(() => !!pendingSchedule.value || !!pendingOperation.value);
 const canRun = (row: Wizard) =>
-  can('run') && isActiveFullSync(row) && isPublishedFullSync(row) &&
+  can('run') && isPublishedFullSync(row) && !isRealtimeFullSync(row) &&
   (row.dsInstanceId == null || row.repeatable === true);
 const canOffline = (row: Wizard) =>
-  can('release') && isManagedFullSync(row) && isPublishedFullSync(row) &&
-  !row.config.scheduleEnabled;
+  can('release') && isPublishedFullSync(row) && !row.config.scheduleEnabled;
 const canRepublish = (row: Wizard) =>
-  can('release') && isActiveFullSync(row) && row.status === 'SUBMITTED' &&
+  can('release') && row.status === 'SUBMITTED' &&
   row.config.taskStatus === 0 && row.dsWorkflowCode != null;
-const canReconcile = (row: Wizard) =>
-  can('release') && isManagedFullSync(row) && row.status === 'UNKNOWN';
+const canReconcile = (row: Wizard) => can('release') && row.status === 'UNKNOWN';
+const streamStatus = (row: Wizard) => streamInstances.value[String(row.id)];
+const streamEnded = (row: Wizard) => ['FAILURE', 'STOPPED', 'SUCCESS'].includes(streamStatus(row) ?? '');
+/** 实例还在运行、启动或停止过程中；读不到实例状态时按期望状态判断。 */
+const streamActive = (row: Wizard) => {
+  if (row.dsInstanceId == null) return false;
+  const status = streamStatus(row);
+  return status ? !streamEnded(row) : row.config.scheduleEnabled === true;
+};
+// 期望在运行但实例已经结束：同步因失败或外部停止而中断，可以从断点恢复。
+const canResume = (row: Wizard) => canStream(row) && row.config.scheduleEnabled === true && streamEnded(row);
+const canResync = (row: Wizard) => canStream(row) && !streamActive(row);
+function streamLabel(row: Wizard) {
+  if (row.dsInstanceId == null) return '未启动';
+  switch (streamStatus(row)) {
+    case 'FAILURE': {
+      return '已中断';
+    }
+    case 'RUNNING': {
+      return row.config.scheduleEnabled ? '运行中' : '停止中';
+    }
+    case 'STOP_REQUESTED': {
+      return '停止中';
+    }
+    case 'STOPPED':
+    case 'SUCCESS': {
+      return row.config.scheduleEnabled ? '已中断' : '已停止';
+    }
+    case 'WAITING': {
+      return '启动中';
+    }
+    default: {
+      return row.config.scheduleEnabled ? '已启动' : '已停止';
+    }
+  }
+}
+const scheduleText = (row: Wizard) => {
+  if (isRealtimeFullSync(row)) return '实时同步';
+  return row.config.executionMethod === 'CRON' ? row.config.cron || '未配置调度周期' : '手动执行';
+};
 const wizardState = (row: Wizard) => ({
   DRAFT: '草稿',
   FAILED: '提交失败',
@@ -152,12 +188,26 @@ async function load() {
       total.value = result.total;
       selected.value = [];
       void gridApi.grid?.clearCheckboxRow();
+      void loadStreamStates();
     }
   } catch {
     if (current()) failed.value = true;
   } finally {
     if (current()) loading.value = false;
   }
+}
+/** 读取当前页实时任务的实例状态；单个任务读取失败不影响其他任务，也不弹出错误提示。 */
+async function loadStreamStates() {
+  const current = streamRequest.begin();
+  const targets = rows.value.filter((row) =>
+    isRealtimeFullSync(row) && isPublishedFullSync(row) && row.dsInstanceId != null);
+  const results = await Promise.allSettled(targets.map((row) =>
+    getWizardInstance(row.id, row.dsInstanceId!, { silentError: true })));
+  if (!current()) return;
+  streamInstances.value = Object.fromEntries(targets.flatMap((row, index) => {
+    const result = results[index];
+    return result?.status === 'fulfilled' ? [[String(row.id), result.value.status]] : [];
+  }));
 }
 async function loadOptions() {
   const current = optionRequest.begin();
@@ -205,25 +255,34 @@ async function toggle(
   row: Wizard,
   checked: boolean,
 ) {
-  if (pending.value || !canSchedule(row) || (checked && !isActiveFullSync(row))) return;
+  const realtime = isRealtimeFullSync(row);
+  const allowed = realtime ? canStream : canSchedule;
+  if (pending.value || !allowed(row)) return;
   const current = actionRequest.begin();
   const attempt = { id: String(row.id) };
   pendingSchedule.value = attempt;
   try {
     const latest = await getWizard(row.id);
     if (!current()) return;
-    if (!canSchedule(latest) || (checked && !isActiveFullSync(latest))) {
+    // 执行方式或发布状态已经变化时只刷新，不按旧行的含义操作。
+    if (isRealtimeFullSync(latest) !== realtime || !allowed(latest)) {
       await load();
       return;
     }
-    const updated = await scheduleWizard(latest.id, latest.revision, checked);
+    const updated = realtime
+      ? await streamWizard(latest.id, latest.revision, checked)
+      : await scheduleWizard(latest.id, latest.revision, checked);
     if (current()) {
       const index = rows.value.findIndex(
         (entry) => String(entry.id) === String(row.id),
       );
       if (index !== -1) rows.value[index] = updated;
       if (updated.status !== 'UNKNOWN') {
-        message.success(updated.config.scheduleEnabled ? '调度已开启' : '调度已关闭');
+        const enabled = updated.config.scheduleEnabled;
+        const done = realtime
+          ? `已提交${enabled ? '启动' : '停止'}，请稍后查看运行状态`
+          : `调度已${enabled ? '开启' : '关闭'}`;
+        message.success(done);
       }
       await load();
     }
@@ -234,7 +293,10 @@ async function toggle(
     if (pendingSchedule.value === attempt) pendingSchedule.value = undefined;
   }
 }
-function performRuntimeAction(row: Wizard, action: 'offline' | 'publish' | 'reconcile' | 'run') {
+function performRuntimeAction(
+  row: Wizard,
+  action: 'offline' | 'publish' | 'reconcile' | 'resume' | 'resync' | 'run',
+) {
   const operation = {
     offline: {
       allowed: canOffline, label: '下线', request: offlineWizard,
@@ -247,6 +309,19 @@ function performRuntimeAction(row: Wizard, action: 'offline' | 'publish' | 'reco
     reconcile: {
       allowed: canReconcile, label: '核对结果', request: reconcileWizard,
       detail: '从调度器读取当前状态。', success: '任务状态已恢复',
+    },
+    resume: {
+      allowed: canResume, label: '恢复运行',
+      request: (id: Id, revision: Id) => streamWizard(id, revision, true),
+      detail: '将从上次同步到的位置继续。', success: '已提交启动，请稍后查看运行状态',
+    },
+    resync: {
+      allowed: canResync, label: '重新同步',
+      request: (id: Id, revision: Id) => streamWizard(id, revision, true, true),
+      detail: row.config.cdcStartupMode === 'LATEST'
+        ? '将放弃上次同步到的位置，只同步此后产生的变更，停止期间的变更不会补上。'
+        : '将放弃上次同步到的位置，重新同步全部现有数据后继续同步变更。目标表已有的数据不会清空，按主键覆盖。',
+      success: '已提交重新同步，请稍后查看运行状态',
     },
     run: {
       allowed: canRun, label: '执行一次', request: runWizardOnce,
@@ -370,10 +445,22 @@ const [Grid, gridApi] = useVbenVxeGrid<Wizard>({
   },
 });
 watch(loading, (value) => gridApi.setLoading(value), { immediate: true });
+// 启动和停止需要一点时间才会反映到调度实例上，过渡期间定时刷新实例状态。
+const streamSettling = computed(() => rows.value.some((row) => {
+  const status = streamStatus(row);
+  return status === 'WAITING' || status === 'STOP_REQUESTED' ||
+    (status === 'RUNNING' && row.config.scheduleEnabled !== true);
+}));
+watch([active, streamSettling], ([enabled, settling], _, onCleanup) => {
+  if (!enabled || !settling) return;
+  const timer = setInterval(() => void loadStreamStates(), 3000);
+  onCleanup(() => clearInterval(timer));
+});
 watch(
   scope,
   () => {
     rows.value = [];
+    streamInstances.value = {};
     databases.value = [];
     users.value = [];
     selected.value = [];
@@ -464,7 +551,7 @@ watch(
                     <span class="truncate">{{ row.config.taskName }}</span>
                   </button>
                   <span class="fs-tag purple">同步{{ row.config.sourceSelectedTables?.length || 0 }}张表</span>
-                  <span class="fs-tag blue">{{ fullSyncEngineLabel(row) }}</span>
+                  <span class="fs-tag blue">{{ FULL_SYNC_ENGINE_LABEL }}</span>
                 </div>
                 <div class="fs-secondary fs-description">
                   {{ row.config.description || '-' }}
@@ -498,7 +585,24 @@ watch(
                 <div class="fs-state">
                   任务状态: <span>{{ wizardState(row) }}</span>
                 </div>
+                <template v-if="isRealtimeFullSync(row)">
+                  <div class="fs-state">
+                    实时同步:
+                    <Switch
+                      aria-label="实时同步"
+                      size="small"
+                      :checked="row.config.scheduleEnabled === true"
+                      :loading="isToggling(row)"
+                      :disabled="pending || !canStream(row)"
+                      @change="(value) => toggle(row, Boolean(value))"
+                    />
+                  </div>
+                  <div v-if="isPublishedFullSync(row)" class="fs-state">
+                    运行状态: <span>{{ streamLabel(row) }}</span>
+                  </div>
+                </template>
                 <div
+                  v-else
                   class="fs-state"
                   :title="
                     row.config.executionMethod === 'CRON'
@@ -523,11 +627,7 @@ watch(
               <template #schedule="{ row }">
                 <div>{{ strategy(row.config.executionStrategy) }}</div>
                 <div class="fs-schedule">
-                  <ReferenceIcon name="clock" />{{
-                    row.config.executionMethod === 'CRON'
-                      ? row.config.cron || '未配置调度周期'
-                      : '手动执行'
-                  }}
+                  <ReferenceIcon name="clock" />{{ scheduleText(row) }}
                 </div>
               </template>
               <template #responsible="{ row }">
@@ -564,7 +664,7 @@ watch(
                       type: 'link',
                       icon: ACTION_ICON.CONFIG,
                       ifShow: can('update'),
-                      disabled: !canEdit(row),
+                      disabled: !editable(row),
                       onClick: () => openWizard(row),
                     },
                   ]"
@@ -573,9 +673,25 @@ watch(
                       label: '执行一次',
                       type: 'link',
                       icon: 'lucide:play',
-                      ifShow: can('run') && isActiveFullSync(row) && isPublishedFullSync(row),
+                      ifShow: can('run') && isPublishedFullSync(row) && !isRealtimeFullSync(row),
                       disabled: pending || !canRun(row),
                       onClick: () => performRuntimeAction(row, 'run'),
+                    },
+                    {
+                      label: '恢复运行',
+                      type: 'link',
+                      icon: 'lucide:play',
+                      ifShow: canResume(row),
+                      disabled: pending,
+                      onClick: () => performRuntimeAction(row, 'resume'),
+                    },
+                    {
+                      label: '重新同步',
+                      type: 'link',
+                      icon: 'lucide:refresh-cw',
+                      ifShow: canStream(row),
+                      disabled: pending || !canResync(row),
+                      onClick: () => performRuntimeAction(row, 'resync'),
                     },
                     {
                       label: '同步实例',
@@ -588,7 +704,7 @@ watch(
                       label: '下线',
                       type: 'link',
                       icon: 'lucide:circle-arrow-down',
-                      ifShow: can('release') && isManagedFullSync(row) && isPublishedFullSync(row),
+                      ifShow: can('release') && isPublishedFullSync(row),
                       disabled: pending || !canOffline(row),
                       onClick: () => performRuntimeAction(row, 'offline'),
                     },

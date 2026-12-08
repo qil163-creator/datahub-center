@@ -552,7 +552,9 @@ public class FullSyncWizardService {
                 || !Objects.equals(row.getDsProjectCode(), plan.projectCode())
                 || !Objects.equals(row.getDsWorkerGroup(), plan.workerGroup())
                 || !Objects.equals(row.getDsTenantCode(), plan.executionUser())) {
-            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "运行配置已变更，请停用调度后新建并发布任务");
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, realtime(config)
+                    ? "运行配置已变更，请停止实时同步后新建并发布任务"
+                    : "运行配置已变更，请停用调度后新建并发布任务");
         }
     }
 
