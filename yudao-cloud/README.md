@@ -31,7 +31,7 @@
 | 定时任务 | XXL-Job |
 | 工作流 | Flowable |
 | 数据开发调度 | DolphinScheduler |
-| 实时同步 | SeaTunnel（Zeta 引擎） |
+| 实时同步 | DolphinScheduler 调度 SeaTunnel（Zeta 引擎） |
 | 版本号 | 2026.07-jdk25-SNAPSHOT |
 
 ## 架构
@@ -103,11 +103,10 @@ flowchart TB
 | --- | --- |
 | yudao-spring-boot-starter-biz-dbswitch | 多库元数据读取、离线同步、建表 DDL、SQL 方言转换（含 Doris / OLAP 写入） |
 | yudao-spring-boot-starter-biz-etl | 可视化 ETL 引擎：DAG 编排、流式执行、内置读写 / 转换 / 脚本节点 |
-| yudao-spring-boot-starter-biz-seatunnel | SeaTunnel（Zeta）作业提交，实时同步 |
-| yudao-spring-boot-starter-biz-dolphinscheduler | DolphinScheduler REST 客户端及原生任务参数协议，数据开发任务的调度执行底座 |
+| yudao-spring-boot-starter-biz-dolphinscheduler | DolphinScheduler REST 客户端及原生任务参数协议，用于调度 SeaTunnel 和数据开发任务 |
 | yudao-spring-boot-starter-biz-quality | 质量稽查 SQL 生成、清洗函数执行 |
 
-Flink / Spark 任务通过 DolphinScheduler 原生插件提交。匹配版本的引擎客户端、连接器和 Python 环境部署在 DS Worker 或相应集群环境，业务服务通过上述客户端管理任务定义、启动、状态、日志和停止。
+SeaTunnel、Flink 和 Spark 任务通过 DolphinScheduler 原生插件提交。匹配版本的引擎客户端、连接器和 Python 环境部署在 DS Worker 或相应集群环境，业务服务通过上述客户端管理任务定义、启动、状态、日志和停止。
 
 业务表前缀统一为 `dh_模块名_`，例如 `dh_dataforge_*`、`dh_modeling_*`、`dh_governance_*`、`dh_supply_*`、`dh_asset_*`。少量历史表仍沿用 `dh_foundation_*`、`dh_safety_*` 前缀。
 
@@ -118,7 +117,7 @@ Flink / Spark 任务通过 DolphinScheduler 原生插件提交。匹配版本的
 | 通道 | 说明 | 引擎 |
 | --- | --- | --- |
 | 离线库表同步 | 一次性全量，或一次全量 + 周期增量（cron，可配增量策略）；入中台库自动加 `ods_` 前缀，也可自定义目标库 | dbswitch |
-| 实时同步 | 提交 SeaTunnel Zeta 作业 | SeaTunnel |
+| 实时同步 | 通过 DolphinScheduler 的原生 `SEATUNNEL` 节点运行作业 | SeaTunnel |
 | API 接入 | 把外部 HTTP API 定义为数据源，拉取入库 | dataforge |
 | 可视化 ETL | 拖拽 DAG：读写、转换、脚本节点，流式执行 | biz-etl |
 | 在线填报 | 设计填报表与字段，人工录入 | dataforge |
@@ -164,7 +163,7 @@ yudao-cloud
 ├── sql
 │   └── postgresql               # datahub-center.sql（全新平台库），migrations/（已有平台库增量）
 ├── yudao-dependencies
-├── yudao-framework              # 含 dbswitch、etl、seatunnel、dolphinscheduler、quality 等能力组件
+├── yudao-framework              # 含 dbswitch、etl、dolphinscheduler、quality 等能力组件
 ├── yudao-gateway
 ├── yudao-server
 ├── yudao-module-system
@@ -187,7 +186,7 @@ yudao-cloud
 - Redis
 - PostgreSQL（平台元数据库）、Apache Doris（业务数仓）、Kafka（消息接入）
 - 整库同步需要 DolphinScheduler、执行 Worker 和相应引擎。项目的部署手册包括 DB Switch 与 DataX 两条路径
-- XXL-Job 驱动业务后台作业。使用实时同步等能力时另按任务配置 SeaTunnel Zeta 或对应运行环境
+- XXL-Job 驱动业务后台作业。实时同步还需 DolphinScheduler Worker 的 SeaTunnel 原生客户端和可达的 Zeta 集群
 - 前端单独仓库所需的 Node.js
 
 ## Maven 构建
@@ -207,8 +206,8 @@ IDEA 的 Maven 设置中勾选 **Use settings from .mvn/maven.config**，将 **U
 ## 本地启动
 
 1. 全新平台 PostgreSQL 数据库只导入一次 `sql/postgresql/datahub-center.sql`。已有库按已部署版本顺序应用 `sql/postgresql/migrations/` 中待执行的编号迁移。
-2. 启动 Nacos、Redis、数据库；用到 SQL 开发、实时同步时再起 DolphinScheduler、SeaTunnel。
-3. 配置各服务的 `application-local.yaml` 或 Nacos 配置（DolphinScheduler、SeaTunnel 地址在 dataforge 配置中），不要把密码提交进 Git。
+2. 启动 Nacos、Redis 和数据库。SQL 开发和实时同步需要 DolphinScheduler，实时同步还需启动 SeaTunnel 集群。
+3. 配置各服务的 `application-local.yaml` 或 Nacos 配置。DataForge 连接 DolphinScheduler，实时同步任务使用 `dataforge.access.seatunnel` 指定 DS 项目、Worker 分组、执行租户和环境。Worker 配置见 [SeaTunnel 部署说明](deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md)。
 4. 建议启动顺序：gateway → system-server → infra-server → 其余业务服务。
 5. 默认网关端口是 48083，BPM 端口是 48183。
 

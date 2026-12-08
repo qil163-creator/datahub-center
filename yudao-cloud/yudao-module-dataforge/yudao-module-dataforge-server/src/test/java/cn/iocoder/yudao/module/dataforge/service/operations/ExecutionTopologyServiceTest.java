@@ -13,7 +13,8 @@ class ExecutionTopologyServiceTest {
     void shouldExposeAllQdataTaskKinds() {
         assertEquals(9, service.catalog().size());
         assertEquals("DBSWITCH", service.resolve("data_access_offline").getEngine());
-        assertEquals("SEATUNNEL_REST", service.resolve("DATA_ACCESS_REALTIME").getScheduler());
+        assertEquals("SEATUNNEL", service.resolve("DATA_ACCESS_REALTIME").getEngine());
+        assertEquals("DOLPHIN_SCHEDULER", service.resolve("DATA_ACCESS_REALTIME").getScheduler());
         assertEquals("LOCAL_FILE", service.resolve("batch_file_import").getEngine());
         assertEquals("DOLPHIN_SCHEDULER", service.resolve("job_orchestration").getEngine());
     }

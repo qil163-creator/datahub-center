@@ -394,7 +394,8 @@ SELECT id, name FROM warehouse_qa.dh_datax_doris_acceptance ORDER BY id;
 | 场景 | 还要安装及登记的内容 |
 | --- | --- |
 | DataX 周期任务或 PostgreSQL 幂等写入 | 安装本项目单独的 DS `DATAX_UPSERT` 插件和 DataX `datahubpostgresqlwriter`，源目标配置匹配主键，登记 `datax-upsert-worker-groups`；前后置 SQL 还需 V2 契约。按组件说明构建、分发并验证目标写入与重跑。[PostgreSQL 写入插件与部署](../../yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/runtime/postgresql-upsert/README.md) |
-| SeaTunnel 整库同步 | DS 原生 `SEATUNNEL` 节点，Worker 装 SeaTunnel Zeta 3.0.0、JDK 17、Python 3.10+、`connector-jdbc` 和匹配驱动。项目启动器放到 `/opt/datahub/seatunnel/bin/seatunnel.sh`，只读绑定、专用分组、环境编号均按手册配置。实时任务走 `seatunnel.server-url` 时另部署可达的 Zeta REST 服务。[两种运行形态的 Worker 安装与绑定](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md) |
+| SeaTunnel 整库同步 | DS 原生 `SEATUNNEL` 节点，Worker 装 SeaTunnel Zeta 3.0.0、JDK 17、Python 3.10+、`connector-jdbc` 和匹配驱动。项目启动器放到 `/opt/datahub/seatunnel/bin/seatunnel.sh`，并配置只读连接绑定。[整库同步 Worker 安装与绑定](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md) |
+| SeaTunnel 数据同步原文作业 | 在 DS 单独创建环境，将 `SEATUNNEL_HOME` 指向官方发行包，配置原生客户端访问 Zeta 集群。DataForge 的 `dataforge.access.seatunnel` 指定该环境及其 DS 项目、执行租户和 Worker 分组。[原文作业的 Worker 配置与验收](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md#数据同步原文作业) |
 | Spark/Flink SQL 与其它连接器 | 仓库已有 Spark 3.5.6、Flink 1.20.3、Java 17 的本地验收记录。生产按所用集群部署模式安装匹配客户端/运行环境，登记集群端点、Catalog、受管数据源、驱动、作业及观察权限。需要 Kafka、HDFS、Hive、Redis、MongoDB 等的具体任务，再装相应连接器；DS 节点图标本身不安装引擎或外部服务。[原生运行环境说明](../../deploy/dolphinscheduler-local/NATIVE_RUNTIME.md) · [连接器绑定](../../deploy/dolphinscheduler-local/CONNECTOR_BINDINGS.md) |
 | Sqoop | DS 原版工具箱里有 SQOOP。现有整库向导提供的引擎由 DataForge 已实现的发布路径和 Worker 配置决定。当前 DB Switch / DataX 路径均无需安装 Sqoop |
 

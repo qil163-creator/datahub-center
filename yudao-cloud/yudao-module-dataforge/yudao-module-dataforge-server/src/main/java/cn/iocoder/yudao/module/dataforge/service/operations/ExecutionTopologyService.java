@@ -18,8 +18,8 @@ public class ExecutionTopologyService {
     private static final List<ExecutionTopologyRespVO> CATALOG = List.of(
             item("DATA_ACCESS_OFFLINE", "DBSWITCH", "XXL_JOB", "本平台受控执行器", true, true,
                     "离线整库、全量和增量同步由 DB Switch 读写器及恢复协调器执行"),
-            item("DATA_ACCESS_REALTIME", "SEATUNNEL", "SEATUNNEL_REST", "SeaTunnel 集群", true, true,
-                    "实时同步通过 SeaTunnel REST 提交和停止，不经过 DolphinScheduler"),
+            item("DATA_ACCESS_REALTIME", "SEATUNNEL", "DOLPHIN_SCHEDULER", "DolphinScheduler 工作流", true, true,
+                    "实时同步通过 DolphinScheduler 原生 SEATUNNEL 节点运行，按工作流实例查询状态和请求停止"),
             item("DATA_ACCESS_API", "API_ACCESS", "XXL_JOB", "本平台 API 接入执行器", true, true,
                     "API 接入使用平台受控执行器并持久化运行记录"),
             item("BATCH_FILE_IMPORT", "LOCAL_FILE", "XXL_JOB", "本平台文件入库执行器", true, true,

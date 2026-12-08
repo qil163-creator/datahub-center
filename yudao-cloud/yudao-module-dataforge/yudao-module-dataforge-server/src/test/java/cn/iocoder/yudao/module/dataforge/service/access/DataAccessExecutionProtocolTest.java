@@ -3,7 +3,6 @@ package cn.iocoder.yudao.module.dataforge.service.access;
 import cn.hutool.json.JSONUtil;
 import cn.iocoder.yudao.framework.dbswitch.data.domain.MigrationTermination;
 import cn.iocoder.yudao.framework.dbswitch.data.service.MigrationService;
-import cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.access.*;
 import cn.iocoder.yudao.module.dataforge.framework.execution.config.RunExecutionProperties;
@@ -19,6 +18,10 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class DataAccessExecutionProtocolTest {
+    private static final String DEFINITION = "ds:12:9007199254740993";
+    private static final String INSTANCE = DEFINITION + ":31";
+    private final AccessSeatunnelDsRuntime remote = mock(AccessSeatunnelDsRuntime.class);
+
     @AfterEach void cleanup() { TenantContextHolder.clear(); Thread.interrupted(); }
 
     @Test void localCapacityUsesSharedConfigurationIncludingZeroQueue() {
@@ -38,55 +41,43 @@ class DataAccessExecutionProtocolTest {
     @Test void confirmedRemoteCancellationRetainsStoppedStatusAndPartialEffect() {
         var coordinator = mock(AccessRunCoordinator.class);
         var executor = fixture(coordinator);
-        when(coordinator.startEffects(any(), any())).thenReturn(true);
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            remote.when(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString())).thenReturn(JSONUtil.parseObj("{\"jobId\":\"remote-31\"}"));
-            remote.when(() -> SeatunnelRestApi.getJobInfo("remote-31")).thenReturn(JSONUtil.parseObj("{\"jobId\":\"remote-31\",\"jobStatus\":\"CANCELED\"}"));
-            executor.submit(31L);
-            verify(coordinator).finish(any(), argThat(result -> result.getRunStatus() == 6), eq(true), eq(RunProtocol.Effect.PARTIAL));
-        }
+        when(remote.status(INSTANCE)).thenReturn("STOP");
+        executor.submit(31L);
+        verify(coordinator).finish(any(), argThat(result -> result.getRunStatus() == 6), eq(true), eq(RunProtocol.Effect.PARTIAL));
     }
 
     @Test void clearedExecutionTokenCannotLetOldMonitorInterruptTerminalPersistence() {
         var coordinator = mock(AccessRunCoordinator.class);
         var executor = fixture(coordinator);
-        when(coordinator.startEffects(any(), any())).thenReturn(true);
         when(coordinator.finish(any(), any(), anyBoolean(), any())).thenAnswer(inv -> {
             when(coordinator.shouldStop(any())).thenReturn(true);
             ReflectionTestUtils.invokeMethod(executor, "monitorLocalRuns");
             assertFalse(Thread.currentThread().isInterrupted(), "execution handle must detach before terminal persistence");
             return true;
         });
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            remote.when(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString())).thenReturn(JSONUtil.parseObj("{\"jobId\":\"remote-31\"}"));
-            remote.when(() -> SeatunnelRestApi.getJobInfo("remote-31")).thenReturn(JSONUtil.parseObj("{\"jobId\":\"remote-31\",\"jobStatus\":\"FINISHED\"}"));
-            executor.submit(31L);
-        }
+        executor.submit(31L);
+        verify(remote).status(INSTANCE);
     }
 
     @Test void expiredPreparationCannotSubmitRemoteEffects() {
         var coordinator = mock(AccessRunCoordinator.class);
         var executor = fixture(coordinator);
-        when(coordinator.startEffects(any(), any())).thenReturn(false);
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            assertTrue(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(executor, "submit", 31L)));
-            remote.verifyNoInteractions();
-        }
+        when(coordinator.startSeatunnelSubmission(any(), anyString())).thenReturn(false);
+        assertTrue(executor.submit(31L));
+        verify(remote, never()).start(anyString());
     }
 
     @Test void invalidNativeJsonFailsPreparationWithoutRemoteEffects() {
         var coordinator = mock(AccessRunCoordinator.class);
         var executor = fixture(coordinator);
         setNativeConfig(coordinator, "json", "{invalid-native-fixture");
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            assertTrue(executor.submit(31L));
-            remote.verifyNoInteractions();
-            verify(coordinator, never()).startEffects(any(), any());
-            verify(coordinator).finish(any(), argThat(run -> run.getRunStatus() == 4
-                    && "PREPARE".equals(run.getExecutionStage())
-                    && !run.getErrorInfo().contains("invalid-native-fixture")
-                    && !run.getRealTimeLog().contains("invalid-native-fixture")), eq(true), eq(RunProtocol.Effect.NONE));
-        }
+        assertTrue(executor.submit(31L));
+        verifyNoInteractions(remote);
+        verify(coordinator, never()).startSeatunnelSubmission(any(), anyString());
+        verify(coordinator).finish(any(), argThat(run -> run.getRunStatus() == 4
+                && "PREPARE".equals(run.getExecutionStage())
+                && !run.getErrorInfo().contains("invalid-native-fixture")
+                && !run.getRealTimeLog().contains("invalid-native-fixture")), eq(true), eq(RunProtocol.Effect.NONE));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -98,21 +89,16 @@ class DataAccessExecutionProtocolTest {
                 ? "{\"env\": {\"job.name\":\"original\"}, \"source\":[{\"plugin_name\":\"Kafka\"}], \"sink\":[{\"plugin_name\":\"Console\"}]}"
                 : "# 用户原文\nenv { job.name = original }\nsource { Kafka {} }\nsink { Console {} }\n";
         setNativeConfig(coordinator, format, original);
-        when(coordinator.startEffects(any(), eq(RunProtocol.Stage.SUBMIT_SENT))).thenReturn(true);
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            remote.when(() -> SeatunnelRestApi.submitJob(original, format, "access-31"))
-                    .thenAnswer(inv -> {
-                        verify(coordinator).startEffects(any(), eq(RunProtocol.Stage.SUBMIT_SENT));
-                        return JSONUtil.parseObj("{\"jobId\":\"remote-31\"}");
-                    });
-            remote.when(() -> SeatunnelRestApi.getJobInfo("remote-31"))
-                    .thenReturn(JSONUtil.parseObj("{\"jobId\":\"remote-31\",\"jobStatus\":\"FINISHED\"}"));
-            assertTrue(executor.submit(31L));
-            remote.verify(() -> SeatunnelRestApi.submitJob(original, format, "access-31"));
-            verify(coordinator).finish(any(), argThat(run -> run.getRunStatus() == 3
-                    && original.equals(AccessRunSnapshot.restore(run.getConfigJson()).getSeatunnelConfig())
-                    && !run.getRealTimeLog().contains(original)), eq(true), eq(RunProtocol.Effect.COMPLETE));
-        }
+        assertTrue(executor.submit(31L));
+        var order = inOrder(remote, coordinator);
+        order.verify(remote).prepare(31L, original, format);
+        order.verify(coordinator).startSeatunnelSubmission(any(), eq(DEFINITION));
+        order.verify(remote).start(DEFINITION);
+        order.verify(remote).status(INSTANCE);
+        verify(coordinator).finish(any(), argThat(run -> run.getRunStatus() == 3
+                && INSTANCE.equals(run.getSeatunnelJobId())
+                && original.equals(AccessRunSnapshot.restore(run.getConfigJson()).getSeatunnelConfig())
+                && !run.getRealTimeLog().contains(original)), eq(true), eq(RunProtocol.Effect.COMPLETE));
     }
 
     private void setNativeConfig(AccessRunCoordinator coordinator, String format, String original) {
@@ -144,29 +130,32 @@ class DataAccessExecutionProtocolTest {
     @Test void remoteResponseLossPersistsUnknownAndNeverBlindlyResubmits() {
         var coordinator = mock(AccessRunCoordinator.class);
         var executor = fixture(coordinator);
-        when(coordinator.startEffects(any(), any())).thenReturn(true);
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            remote.when(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString())).thenThrow(new IllegalStateException("response lost"));
-            ReflectionTestUtils.invokeMethod(executor, "submit", 31L);
-            verify(coordinator).finish(any(), argThat(result -> result.getRunStatus() == 5), eq(false), eq(RunProtocol.Effect.UNKNOWN));
-            remote.verify(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString()), times(1));
-            when(coordinator.claim(eq(31L), anyString())).thenReturn(Optional.empty());
-            ReflectionTestUtils.invokeMethod(executor, "submit", 31L);
-            remote.verify(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString()), times(1));
-        }
+        when(remote.start(DEFINITION)).thenThrow(new IllegalStateException("response lost"));
+        executor.submit(31L);
+        verify(coordinator).finish(any(), argThat(result -> result.getRunStatus() == 5
+                && DEFINITION.equals(result.getSeatunnelJobId())), eq(false), eq(RunProtocol.Effect.UNKNOWN));
+        when(coordinator.claim(eq(31L), anyString())).thenReturn(Optional.empty());
+        executor.submit(31L);
+        verify(remote).start(DEFINITION);
     }
 
-    @Test void persistedRemoteJobIdentityIsQueriedWithoutSubmittingAgain() {
+    @Test void acceptedSubmissionWithoutInstanceKeepsFrozenDefinitionForReconciliation() {
         var coordinator = mock(AccessRunCoordinator.class);
         var executor = fixture(coordinator);
-        var run = coordinator.run(31L); run.setSeatunnelJobId("remote-31"); run.setExecutionStage("SUBMIT_SENT");
-        when(coordinator.startEffects(any(), any())).thenReturn(true);
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            remote.when(() -> SeatunnelRestApi.getJobInfo("remote-31")).thenReturn(JSONUtil.parseObj("{\"jobId\":\"remote-31\",\"jobStatus\":\"FINISHED\"}"));
-            ReflectionTestUtils.invokeMethod(executor, "submit", 31L);
-            remote.verify(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString()), never());
-            remote.verify(() -> SeatunnelRestApi.getJobInfo("remote-31"), times(1));
-        }
+        when(remote.start(DEFINITION)).thenReturn(null);
+        executor.submit(31L);
+        verify(remote, never()).status(anyString());
+        verify(coordinator).finish(any(), argThat(result -> result.getRunStatus() == 5
+                && DEFINITION.equals(result.getSeatunnelJobId())), eq(false), eq(RunProtocol.Effect.UNKNOWN));
+    }
+
+    @Test void forcedSuccessCannotConfirmOutputOrReleaseSlot() {
+        var coordinator = mock(AccessRunCoordinator.class);
+        var executor = fixture(coordinator);
+        when(remote.status(INSTANCE)).thenReturn("FORCED_SUCCESS");
+        executor.submit(31L);
+        verify(coordinator).finish(any(), argThat(result -> result.getRunStatus() == 5
+                && INSTANCE.equals(result.getSeatunnelJobId())), eq(false), eq(RunProtocol.Effect.UNKNOWN));
     }
 
     @Test void revokedAuthorizationRequestsRemoteStopAndRetainsUnknownUntilReconciled() {
@@ -175,15 +164,10 @@ class DataAccessExecutionProtocolTest {
         var authorization = (AccessRunAuthorization) ReflectionTestUtils.getField(executor, "authorization");
         doNothing().doThrow(new IllegalStateException("permission revoked"))
                 .when(authorization).execution(any(), eq(99L));
-        when(coordinator.startEffects(any(), any())).thenReturn(true);
-        try (var remote = mockStatic(SeatunnelRestApi.class)) {
-            remote.when(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString()))
-                    .thenReturn(JSONUtil.parseObj("{\"jobId\":\"remote-31\"}"));
-            executor.submit(31L);
-            remote.verify(() -> SeatunnelRestApi.stopJob(argThat(body -> body.contains("remote-31"))));
-            verify(coordinator).finish(any(), argThat(run -> run.getRunStatus() == 5), eq(false), eq(RunProtocol.Effect.UNKNOWN));
-            remote.verify(() -> SeatunnelRestApi.submitJob(anyString(), anyString(), anyString()), times(1));
-        }
+        executor.submit(31L);
+        verify(remote).stop(INSTANCE);
+        verify(coordinator).finish(any(), argThat(run -> run.getRunStatus() == 5), eq(false), eq(RunProtocol.Effect.UNKNOWN));
+        verify(remote).start(DEFINITION);
     }
 
     @Test void dbswitchEntryPersistsActualBindingBeforeEngineAndKeepsCompletionManifest() {
@@ -507,6 +491,11 @@ class DataAccessExecutionProtocolTest {
         var run = DataAccessTaskDO.builder().id(31L).dataAccessId(10L).protocolVersion(1).runStatus(1).runType(2)
                 .executionStage("PREPARE").executionToken("token-one").executionUserId(99L)
                 .configJson("{\"id\":10,\"engineType\":2,\"taskName\":\"frozen\",\"configFormat\":\"json\",\"seatunnelConfig\":\"{\\\"env\\\":{}}\"}").build();
+        ReflectionTestUtils.setField(executor, "seatunnelRuntime", remote);
+        when(remote.prepare(eq(31L), anyString(), anyString())).thenReturn(DEFINITION);
+        when(remote.start(DEFINITION)).thenReturn(INSTANCE);
+        when(remote.status(INSTANCE)).thenReturn("SUCCESS");
+        when(coordinator.startSeatunnelSubmission(any(), eq(DEFINITION))).thenReturn(true);
         when(coordinator.run(31L)).thenReturn(run);
         when(coordinator.requireRun(31L)).thenReturn(run);
         when(coordinator.claim(eq(31L), anyString())).thenReturn(Optional.of(lease));

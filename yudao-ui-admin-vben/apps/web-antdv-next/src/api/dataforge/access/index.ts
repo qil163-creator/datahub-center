@@ -243,7 +243,7 @@ export namespace DataforgeAccessApi {
     runStatus?: number;
     runType?: number; // 1-自动调度 2-手动执行
     executeNo?: string;
-    seatunnelJobId?: string; // Seatunnel 作业编号
+    seatunnelJobId?: string; // DS 项目、工作流和可选实例引用，历史记录保存 Zeta 作业编号
 
     startTime?: number;
     endTime?: number;

@@ -130,6 +130,17 @@ beforeEach(() => {
 afterEach(() => { app?.unmount(); app = undefined; host?.remove(); vi.useRealTimers(); });
 
 describe('access execution record component', () => {
+  it.each([
+    ['ds:9007199254740993:9007199254740995', 'DS 项目 9007199254740993 · 工作流 9007199254740995 · 待确认实例'],
+    ['ds:11:22:33', 'DS 项目 11 · 工作流 22 · 实例 33'],
+    ['historic-job', 'SeaTunnel 作业 historic-job'],
+  ])('按提交回执显示远端引用 %s', async (seatunnelJobId, expected) => {
+    vi.mocked(api.getAccessTask).mockResolvedValue({ ...record, seatunnelJobId });
+    await mountTask();
+    await click('日志');
+    expect(host.textContent).toContain(expected);
+  });
+
   const mappingPlan: DataforgeAccessApi.TypeMappingPlan = { schemaVersion: 1,
     sourceProduct: 'SQLITE3', sourceSchema: 'main', sourceTable: 'orders',
     targetProduct: 'POSTGRESQL', targetSchema: 'public', targetTable: 'orders_copy',

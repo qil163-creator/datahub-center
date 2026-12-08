@@ -153,7 +153,7 @@ public class DataAccessTaskDO extends BaseDO {
     private String executeNo;
 
     /**
-     * Seatunnel 作业编号（engine_type=2 时有值）
+     * SeaTunnel 运行的 DS 工作流或实例引用；历史直连运行保存 Zeta 作业编号
      */
     private String seatunnelJobId;
 

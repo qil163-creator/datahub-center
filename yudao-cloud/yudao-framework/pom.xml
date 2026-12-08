@@ -32,7 +32,6 @@
         <module>yudao-spring-boot-starter-biz-data-permission</module>
         <module>yudao-spring-boot-starter-biz-ip</module>
         <module>yudao-spring-boot-starter-biz-file</module>
-        <module>yudao-spring-boot-starter-biz-seatunnel</module>
         <module>yudao-spring-boot-starter-biz-dolphinscheduler</module>
         <module>yudao-dbswitch</module>
         <module>yudao-spring-boot-starter-biz-dbswitch</module>

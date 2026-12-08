@@ -232,6 +232,14 @@ async function handleStop(row: DataforgeAccessApi.AccessTask) {
 const logVisible = ref(false);
 const logLoading = ref(false);
 const currentTask = ref<DataforgeAccessApi.AccessTask>();
+const seaTunnelRunLabel = computed(() => {
+  const reference = currentTask.value?.seatunnelJobId;
+  if (!reference) return '';
+  const match = /^ds:(\d+):(\d+)(?::(\d+))?$/.exec(reference);
+  if (!match) return `SeaTunnel 作业 ${reference}`;
+  const [, project, workflow, instance] = match;
+  return `DS 项目 ${project} · 工作流 ${workflow} · ${instance ? `实例 ${instance}` : '待确认实例'}`;
+});
 
 const logTitle = computed(() =>
   currentTask.value ? `实时日志（记录 #${currentTask.value.id}）` : '实时日志',
@@ -645,12 +653,15 @@ const [DrawerComponent, drawerApi] = useVbenDrawer({
               {{ state(record).label }}
             </Tag>
           </template>
+          <template v-else-if="column.key === 'dataCount'">
+            {{ record.dataCount ?? '-' }}
+          </template>
           <template v-else-if="column.key === 'tableCount'">
             <span class="text-green-600">{{
-              record.tableSuccessCount ?? 0
+              record.tableSuccessCount ?? '-'
             }}</span>
             /
-            <span class="text-red-500">{{ record.tableFailCount ?? 0 }}</span>
+            <span class="text-red-500">{{ record.tableFailCount ?? '-' }}</span>
           </template>
           <template v-else-if="column.key === 'actions'">
             <TableAction
@@ -724,8 +735,8 @@ const [DrawerComponent, drawerApi] = useVbenDrawer({
           <Tag v-if="currentTask" :color="state(currentTask).color">
             {{ state(currentTask).label }}
           </Tag>
-          <Tag v-if="currentTask?.seatunnelJobId" color="cyan">
-            Seatunnel JobId: {{ currentTask.seatunnelJobId }}
+          <Tag v-if="seaTunnelRunLabel" color="cyan">
+            {{ seaTunnelRunLabel }}
           </Tag>
           <span
             v-if="currentTask && state(currentTask).shouldPoll"

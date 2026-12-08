@@ -50,6 +50,9 @@ public class AccessRunCoordinator {
     private AccessRunAuthorization authorization;
 
     @Resource
+    private AccessSeatunnelDsRuntime seatunnelRuntime;
+
+    @Resource
     private AccessGroupRewriteCoordinator groupRewriteCoordinator;
 
     @Resource
@@ -158,7 +161,8 @@ public class AccessRunCoordinator {
                 .eq(DataAccessTaskDO::getOccupiesSlot, true)
                 .lt(DataAccessTaskDO::getReconcileAttempts, properties.getAutomaticFailureLimit())
                 .apply("(next_reconcile_at IS NULL OR next_reconcile_at <= clock_timestamp())")
-                .apply("(seatunnel_job_id IS NOT NULL OR execution_stage='SUBMIT_SENT')")
+                .eq(DataAccessTaskDO::getExecutionStage, "SUBMIT_SENT")
+                .likeRight(DataAccessTaskDO::getSeatunnelJobId, "ds:")
                 .orderByAsc(DataAccessTaskDO::getId).last("LIMIT " + Math.min(bounded(limit), 8)));
         int processed = 0, failures = 0;
         for (DataAccessTaskDO candidate : candidates) {
@@ -176,38 +180,24 @@ public class AccessRunCoordinator {
     }
 
     /**
-     * 使用持久执行或停止操作者身份核对远程任务状态，推进同步运行的对账结果。
+     * 按冻结的 DS 工作流或实例身份核对运行状态，重验执行权限并处理停止意图。
      *
      * @param id 记录编号
      * @return 处理是否成功
      */
     public boolean reconcileRecord(Long id) {
         DataAccessTaskDO observed = requireRun(id);
-        // 此身份仅用于控制已知的远程任务，不能用于重放运行
-        // 或授权数据源操作。历史记录可能没有执行者信息或执行快照。
-        boolean authorizedStop = Boolean.TRUE.equals(observed.getStopRequested()) && observed.getStopActorId() != null
-                && cn.hutool.core.util.StrUtil.isNotBlank(observed.getSeatunnelJobId());
-        Long controlActor = authorizedStop ? observed.getStopActorId() : observed.getExecutionUserId();
-        boolean policyStop = false;
-        DataAccessDO remoteDefinition = null;
-        if (observed.getConfigJson() != null) {
-            try {
-                DataAccessDO snapshot = AccessRunSnapshot.restore(observed.getConfigJson());
-                if (Integer.valueOf(2).equals(snapshot.getEngineType())) {
-                    remoteDefinition = snapshot;
-                }
-            } catch (RuntimeException invalidSnapshot) {
-                // 历史运行仍按原有控制身份查询，绝不将损坏定义用于新提交。
-            }
+        // 历史直连作业及没有 DS 定义回执的旧提交只能人工核验，不能用其编号控制 DS 实例。
+        if (!AccessSeatunnelDsRuntime.isDefinitionRef(observed.getSeatunnelJobId())
+                && !AccessSeatunnelDsRuntime.isInstanceRef(observed.getSeatunnelJobId())) {
+            return false;
         }
-        if (remoteDefinition != null) {
-            try {
-                authorization.execution(remoteDefinition, observed.getExecutionUserId());
-            } catch (RuntimeException revoked) {
-                policyStop = true;
-            }
-        } else {
-            authorization.action(task(observed.getDataAccessId(), false), controlActor, "dataforge:access:run");
+        DataAccessDO snapshot = AccessRunSnapshot.restore(observed.getConfigJson());
+        boolean policyStop = false;
+        try {
+            authorization.execution(snapshot, observed.getExecutionUserId());
+        } catch (RuntimeException revoked) {
+            policyStop = true;
         }
         var claim = claimReconciliation(id);
         if (claim.isEmpty()) {
@@ -216,44 +206,36 @@ public class AccessRunCoordinator {
         Reconciliation lease = claim.get();
         String jobId = lease.jobId();
         try {
-            if (jobId == null || jobId.isBlank()) {
-                String name = "access-" + id;
-                var jobs = cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.getAllJobs();
-                List<String> matches = new ArrayList<>();
-                for (int i = 0; i < jobs.size(); i++) {
-                    var job = jobs.getJSONObject(i);
-                    if (name.equals(job.getStr("jobName")) && job.getStr("jobId") != null) {
-                        matches.add(job.getStr("jobId"));
-                    }
+            if (AccessSeatunnelDsRuntime.isDefinitionRef(jobId)) {
+                String instance = seatunnelRuntime.findInstance(jobId);
+                if (instance == null) {
+                    return completeReconciliation(lease, jobId, null, RunProtocol.Effect.UNKNOWN, false, true);
                 }
-                if (matches.size() != 1) {
-                    return completeReconciliation(lease, null, null, RunProtocol.Effect.UNKNOWN, false, true);
-                }
-                jobId = matches.getFirst();
+                jobId = instance;
             }
-            // 系统只控制该持久记录绑定的已有作业；撤权后重试停止不能依赖已撤销的运行权限。
-            if (policyStop || Boolean.TRUE.equals(requireRun(id).getStopRequested())) {
-                cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.stopJob(
-                        JSONUtil.toJsonStr(Map.of("jobId", jobId, "isStopWithSavePoint", false)));
+            String state = seatunnelRuntime.status(jobId);
+            Integer terminal = terminalDsStatus(state);
+            if (terminal == null && !"READY_STOP".equals(state)
+                    && (policyStop || Boolean.TRUE.equals(requireRun(id).getStopRequested()))) {
+                seatunnelRuntime.stop(jobId);
             }
-            var remote = cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.getJobInfo(jobId);
-            if (!jobId.equals(remote.getStr("jobId"))) {
-                return completeReconciliation(lease, jobId, null, RunProtocol.Effect.UNKNOWN, false, true);
-            }
-            String state = remote.getStr("jobStatus", "");
-            // 非终态必须保留 null，避免嵌套数字三元表达式拆箱导致对账异常。
-            Integer terminal = switch (state) {
-                case "FINISHED" -> cn.hutool.core.util.StrUtil.isBlank(remote.getStr("errorMsg")) ? 3 : 4;
-                case "FAILED" -> 4;
-                case "CANCELED", "CANCEL" -> 6;
-                default -> null;
-            };
             return completeReconciliation(lease, jobId, terminal, terminal != null && terminal == 3
                     ? RunProtocol.Effect.COMPLETE : RunProtocol.Effect.PARTIAL, terminal != null, false);
         } catch (RuntimeException unavailable) {
             completeReconciliation(lease, jobId, null, RunProtocol.Effect.UNKNOWN, false, true);
             throw unavailable;
         }
+    }
+
+    /** 只有 DS 确认工作流终态后才可结束运行，暂停或正在停止仍需继续观察。 */
+    static Integer terminalDsStatus(String state) {
+        return switch (state) {
+            case "SUCCESS" -> 3;
+            case "FORCED_SUCCESS" -> throw new IllegalStateException("DS 实例被强制标记成功，需要核查执行与产出");
+            case "FAILURE", "FAILED" -> 4;
+            case "STOP", "KILL" -> 6;
+            default -> null;
+        };
     }
 
     /**
@@ -800,6 +782,18 @@ public class AccessRunCoordinator {
      * @return 处理是否成功
      */
     public boolean startEffects(RunLease lease, RunProtocol.Stage stage) {
+        return startEffects(lease, stage, null);
+    }
+
+    /** 同一事务写入冻结的 DS 工作流身份和提交意图，回执丢失后只能观察这个工作流。 */
+    public boolean startSeatunnelSubmission(RunLease lease, String definitionRef) {
+        if (!AccessSeatunnelDsRuntime.isDefinitionRef(definitionRef)) {
+            throw new IllegalArgumentException("DS 工作流身份无效");
+        }
+        return startEffects(lease, RunProtocol.Stage.SUBMIT_SENT, definitionRef);
+    }
+
+    private boolean startEffects(RunLease lease, RunProtocol.Stage stage, String definitionRef) {
         if (stage == null || stage == RunProtocol.Stage.PREPARE) {
             throw exception(DATA_ACCESS_PREVIEW_PARAM_MISSING, "执行阶段");
         }
@@ -810,6 +804,11 @@ public class AccessRunCoordinator {
             }
             int changed = runs.update(null, owned(lease).eq(DataAccessTaskDO::getStopRequested, false)
                     .eq(DataAccessTaskDO::getExecutionStage, "PREPARE")
+                    .isNull(definitionRef != null, DataAccessTaskDO::getSeatunnelJobId)
+                    .set(definitionRef != null, DataAccessTaskDO::getSeatunnelJobId, definitionRef)
+                    .set(definitionRef != null, DataAccessTaskDO::getDataCount, null)
+                    .set(definitionRef != null, DataAccessTaskDO::getTableSuccessCount, null)
+                    .set(definitionRef != null, DataAccessTaskDO::getTableFailCount, null)
                     .set(DataAccessTaskDO::getExecutionStage, stage.name())
                     .set(DataAccessTaskDO::getEffectState, "UNKNOWN").set(DataAccessTaskDO::getRunStatus, 2)
                     .setSql("start_time=clock_timestamp(),row_version=row_version+1"));

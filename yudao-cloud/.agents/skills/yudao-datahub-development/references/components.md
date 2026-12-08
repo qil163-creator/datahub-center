@@ -32,7 +32,7 @@ Do not create an abstraction for hypothetical reuse alone. Conversely, do not us
 | IP and region lookup | biz-ip starter | Reuse its searchers and area utilities rather than adding another IP database/parser. |
 | metadata, dialects, DDL, supported SQL generation/templates, readers/writers and runtime data movement | `yudao-spring-boot-starter-biz-dbswitch` | Read `references/dbswitch.md` and verify the exact implementation. Repository migrations remain numbered SQL files. |
 | ETL executor mechanics and quality rule/audit mechanics | biz-etl and biz-quality starters | Pipeline definitions, quality policy and business lifecycle stay in their modules. |
-| SeaTunnel and DolphinScheduler integration | their existing biz starters | Extend the existing client/configuration boundary instead of adding another client in a business module. |
+| DolphinScheduler integration, including SeaTunnel tasks | DolphinScheduler biz starter | Use the existing DS client and native task protocol. |
 
 For lineage, inspect `biz-lineage` for parsing/OpenLineage mechanics, while the current platform persistence/reporting contract is governance `LineageApi`. For any capability with historical and current ownership candidates, inspect the root README, active dependencies and production callers before choosing. Never resurrect an inactive, removed, or empty starter merely because its name matches the requirement.
 

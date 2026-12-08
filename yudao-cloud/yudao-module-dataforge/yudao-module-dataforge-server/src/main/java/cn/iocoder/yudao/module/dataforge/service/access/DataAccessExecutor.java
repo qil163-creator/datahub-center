@@ -10,7 +10,6 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
-import cn.iocoder.yudao.framework.seatunnel.NativeSeatunnelConfig;
 import cn.iocoder.yudao.framework.dbswitch.common.constant.ChangeDataSyncType;
 import cn.iocoder.yudao.framework.dbswitch.common.constant.MapperType;
 import cn.iocoder.yudao.framework.dbswitch.common.entity.MapperConfig;
@@ -35,7 +34,7 @@ import cn.iocoder.yudao.framework.dbswitch.data.util.DataTransUtils;
 import cn.iocoder.yudao.framework.dbswitch.dbcommon.database.IDatabaseOperator;
 import cn.iocoder.yudao.framework.dbswitch.dbsynch.IDatabaseSynchronize;
 import cn.iocoder.yudao.framework.dbswitch.dbwriter.IDatabaseWriter;
-import cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi;
+import cn.iocoder.yudao.module.dataforge.service.execution.RunProtocol;
 import cn.iocoder.yudao.module.dataforge.service.security.DatabaseQuerySupport;
 import cn.iocoder.yudao.module.dataforge.controller.admin.access.vo.ApiAccessMappingVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.dataapi.vo.DataApiSaveReqVO;
@@ -82,7 +81,7 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.DATA_AC
  *
  * 按同步引擎分派：
  * - 离线同步（DBSwitch）：参考 srt-cloud 的 DbswitchTaskAdapter，调用 {@link MigrationService} 执行库表迁移
- * - 实时同步（Seatunnel）：参考 srt-cloud 的 SeatunnelTaskAdapter，提交作业到 Seatunnel 集群并轮询状态
+ * - 实时同步（SeaTunnel）：由 DolphinScheduler 的 SEATUNNEL 节点执行，通过工作流实例跟踪结果
  *
  * @author Li
  */
@@ -135,6 +134,9 @@ public class DataAccessExecutor {
 
     @Resource
     private AccessRunAuthorization authorization;
+
+    @Resource
+    private AccessSeatunnelDsRuntime seatunnelRuntime;
 
     @Resource
     private cn.iocoder.yudao.module.dataforge.framework.execution.config.RunExecutionProperties properties;
@@ -861,9 +863,6 @@ public class DataAccessExecutor {
             seatunnel = AccessEngineTypeEnum.SEATUNNEL.getType().equals(snapshot.getEngineType());
             api = AccessEngineTypeEnum.API_ACCESS.getType().equals(snapshot.getEngineType());
             authorization.execution(snapshot, task.getExecutionUserId());
-            // 原文校验失败属于准备失败，不能误记为已发送作业。
-            String seatunnelConfig = seatunnel && StrUtil.isBlank(task.getSeatunnelJobId())
-                    ? remoteConfig(snapshot) : null;
             if (!seatunnel && !api) {
                 requireSingleManagedSource(snapshot);
             }
@@ -871,16 +870,29 @@ public class DataAccessExecutor {
                 coordinator.releaseBeforeExecution(handle.lease, "执行前取消");
                 return;
             }
-            var stage = seatunnel ? cn.iocoder.yudao.module.dataforge.service.execution.RunProtocol.Stage.SUBMIT_SENT
-                    : cn.iocoder.yudao.module.dataforge.service.execution.RunProtocol.Stage.EXECUTION_STARTED;
-            if (!coordinator.startEffects(handle.lease, stage)) {
+            String definitionRef = null;
+            boolean started;
+            if (seatunnel) {
+                NativeSeatunnelConfig.validate(snapshot.getSeatunnelConfig(), snapshot.getConfigFormat());
+                definitionRef = seatunnelRuntime.prepare(task.getId(), snapshot.getSeatunnelConfig(),
+                        NativeSeatunnelConfig.normalizeFormat(snapshot.getConfigFormat()));
+                started = coordinator.startSeatunnelSubmission(handle.lease, definitionRef);
+            } else {
+                started = coordinator.startEffects(handle.lease, RunProtocol.Stage.EXECUTION_STARTED);
+            }
+            if (!started) {
                 coordinator.releaseBeforeExecution(handle.lease, "未获有效执行许可");
                 return;
             }
             effects = true;
-            task.setExecutionStage(stage.name());
+            task.setExecutionStage((seatunnel ? RunProtocol.Stage.SUBMIT_SENT : RunProtocol.Stage.EXECUTION_STARTED).name());
             if (seatunnel) {
-                executeSeatunnel(snapshot, task, logText, seatunnelConfig);
+                task.setSeatunnelJobId(definitionRef);
+                // DS 工作流不返回行数和成功、失败表数，不能把待执行时的零值当作同步结果。
+                task.setDataCount(null);
+                task.setTableSuccessCount(null);
+                task.setTableFailCount(null);
+                executeSeatunnel(snapshot, task, handle, logText);
             } else if (api) {
                 executeApiAccess(snapshot, task, logText, rows, successes, failures);
             } else {
@@ -1792,161 +1804,59 @@ public class DataAccessExecutor {
                 .build()));
     }
 
-    // ==================== 实时同步（Seatunnel） ====================
+    // ==================== 实时同步（SeaTunnel） ====================
 
-    /**
-     * 提交 Seatunnel 作业并轮询直至结束：
-     * FINISHED 视为成功；FAILED/CANCELED 视为失败；线程被中断（手动停止/停服）时向集群发送停止指令
-     */
-    private void executeSeatunnel(DataAccessDO dataAccess, DataAccessTaskDO task, StringBuffer realTimeLog,
-            String preparedConfig) {
-        appendLog(realTimeLog, "Start to run seatunnel access task [" + dataAccess.getTaskName() + "]");
+    private void executeSeatunnel(DataAccessDO dataAccess, DataAccessTaskDO task, RunningTask handle,
+            StringBuffer realTimeLog) {
+        String definitionRef = task.getSeatunnelJobId();
+        boundary(task);
+        String instanceRef = seatunnelRuntime.start(definitionRef);
+        if (instanceRef == null) {
+            throw new IllegalStateException("DS 已接收提交，等待按工作流身份核对实例");
+        }
+        task.setSeatunnelJobId(instanceRef);
+        appendLog(realTimeLog, "DolphinScheduler 已启动 SeaTunnel，实例 " + instanceRef);
         updateTaskLog(task, realTimeLog);
 
-        String jobId = task.getSeatunnelJobId();
-        if (StrUtil.isBlank(jobId)) {
-            boundary(task);
-            JSONObject submitResult = SeatunnelRestApi.submitJob(preparedConfig,
-                    NativeSeatunnelConfig.normalizeFormat(dataAccess.getConfigFormat()),
-                    "access-" + task.getId());
-            jobId = submitResult.getStr("jobId");
-        }
-        if (StrUtil.isBlank(jobId)) {
-            throw new IllegalStateException("Seatunnel 提交结果缺少作业身份，须查询原实例");
-        }
-        appendLog(realTimeLog, "Submit to seatunnel success, jobId is " + jobId);
-        synchronized (task) {
-            task.setSeatunnelJobId(jobId);
-            task.setRealTimeLog(realTimeLog.toString());
-            persistProgress(task);
-        }
-
-        String lastDataCount = null;
         while (true) {
-            if (Thread.currentThread().isInterrupted()) {
-                stopSeatunnelJobQuietly(jobId);
-                throw new IllegalStateException("任务已被手动停止，已向 Seatunnel 集群发送停止指令，jobId=" + jobId);
-            }
-            if (coordinator.shouldStop(lease(task))) {
-                stopSeatunnelJobQuietly(jobId);
-                throw new IllegalStateException("停止已请求，等待远端终态");
-            }
             try {
-                // 长驻任务定期复核当前执行主体的运行权限；拒绝后请求远端停止。
+                boundary(task);
                 authorization.execution(dataAccess, task.getExecutionUserId());
-            } catch (RuntimeException revoked) {
-                stopSeatunnelJobQuietly(jobId);
-                throw new IllegalStateException("实时同步授权复核失败，已请求远端停止，等待终态对账");
+            } catch (RuntimeException stopped) {
+                stopSeatunnelQuietly(instanceRef);
+                throw stopped;
             }
-            JSONObject jobInfo = SeatunnelRestApi.getJobInfo(jobId);
-            if (StrUtil.isBlank(jobInfo.getStr("jobId"))) {
-                throw new IllegalStateException(String.format("Seatunnel 作业 [%s] 不存在", jobId));
-            }
-            String jobStatus = jobInfo.getStr("jobStatus");
-            String dataCount = readSinkWriteCount(jobInfo);
-            if (dataCount != null && !dataCount.equals(lastDataCount)) {
-                lastDataCount = dataCount;
-                appendLog(realTimeLog,
-                        String.format("seatunnel job[%s] has been sync data count[%s]", jobId, dataCount));
-            }
-            updateSeatunnelProgress(task, realTimeLog, dataCount);
-
-            if ("FINISHED".equals(jobStatus)) {
-                RunningTask handle = runningTasks.get(localKey(task.getId()));
-                if (handle != null) {
-                    handle.remoteTerminated = true;
+            String state = seatunnelRuntime.status(instanceRef);
+            Integer terminal = AccessRunCoordinator.terminalDsStatus(state);
+            if (terminal != null) {
+                handle.remoteTerminated = true;
+                task.setRunStatus(terminal);
+                appendLog(realTimeLog, "DolphinScheduler 实例终态 " + state);
+                if (terminal != 3) {
+                    task.setErrorInfo("DolphinScheduler 实例终态 " + state);
                 }
-                String errorMsg = jobInfo.getStr("errorMsg");
-                if (StrUtil.isNotBlank(errorMsg)) {
-                    task.setRunStatus(AccessRunStatusEnum.FAILED.getStatus());
-                    task.setErrorInfo("SeaTunnel 作业返回错误；原始远端消息未持久化");
-                    return;
-                }
-                appendLog(realTimeLog, "Seatunnel access run success end, jobId is " + jobId);
-                task.setRunStatus(AccessRunStatusEnum.SUCCESS.getStatus());
-                return;
-            }
-            if ("FAILED".equals(jobStatus) || "CANCELED".equals(jobStatus) || "CANCEL".equals(jobStatus)) {
-                RunningTask handle = runningTasks.get(localKey(task.getId()));
-                if (handle != null) {
-                    handle.remoteTerminated = true;
-                }
-                task.setRunStatus("FAILED".equals(jobStatus) ? 4 : 6);
-                task.setErrorInfo("SeaTunnel 已确认终态：" + jobStatus);
                 return;
             }
             try {
                 Thread.sleep(SEATUNNEL_POLL_INTERVAL_MS);
             } catch (InterruptedException ex) {
+                stopSeatunnelQuietly(instanceRef);
                 Thread.currentThread().interrupt();
-                stopSeatunnelJobQuietly(jobId);
-                throw new IllegalStateException("任务已被手动停止，已向 Seatunnel 集群发送停止指令，jobId=" + jobId);
+                throw new IllegalStateException("停止已请求，等待 DS 实例终态", ex);
             }
         }
     }
 
-    /** 读取路径绝不在没有租约的情况下进行权威状态对账。 */
+    /** 读取路径只返回持久状态，统一由持有对账租约的调度任务更新。 */
     public DataAccessTaskDO reconcileSeatunnel(DataAccessTaskDO task) {
         return task == null ? null : coordinator.run(task.getId());
     }
 
-    /**
-     * 获取数据同步任务的远程配置。
-     *
-     * @param snapshot 快照
-     * @return 数据同步任务的远程配置文本
-     */
-    private String remoteConfig(DataAccessDO snapshot) {
-        NativeSeatunnelConfig.validate(snapshot.getSeatunnelConfig(), snapshot.getConfigFormat());
-        return snapshot.getSeatunnelConfig();
-    }
-
-    /**
-     * 读取输出写入数量。
-     *
-     * @param jobInfo 任务信息
-     * @return 输出写入数量文本
-     */
-    private String readSinkWriteCount(JSONObject jobInfo) {
-        JSONObject metrics = jobInfo.getJSONObject("metrics");
-        return metrics == null ? null : metrics.getStr("SinkWriteCount");
-    }
-
-    /**
-     * 更新SeaTunnel进度。
-     *
-     * @param task 任务记录
-     * @param realTimeLog 实际时间日志
-     * @param dataCount 数据数量
-     */
-    private void updateSeatunnelProgress(DataAccessTaskDO task, StringBuffer realTimeLog, String dataCount) {
-        synchronized (task) {
-            if (dataCount != null) {
-                try {
-                    task.setDataCount(Long.parseLong(dataCount.trim()));
-                } catch (NumberFormatException ignored) {
-                    // SinkWriteCount 非数字时忽略，仅记录日志
-                }
-            }
-            task.setRealTimeLog(realTimeLog.toString());
-            persistProgress(task);
-        }
-    }
-
-    /**
-     * 停止SeaTunnel任务静默。
-     *
-     * @param jobId 任务编号
-     */
-    private void stopSeatunnelJobQuietly(String jobId) {
+    private void stopSeatunnelQuietly(String instanceRef) {
         try {
-            JSONObject body = new JSONObject();
-            body.set("jobId", jobId);
-            body.set("isStopWithSavePoint", false);
-            SeatunnelRestApi.stopJob(body.toString());
-        } catch (Exception ex) {
-            log.warn("[stopSeatunnelJobQuietly][停止 Seatunnel 作业({}) 失败：{}]", jobId,
-                    ex.getClass().getSimpleName());
+            seatunnelRuntime.stop(instanceRef);
+        } catch (RuntimeException failure) {
+            log.warn("DS 实例停止待对账 instance={} error={}", instanceRef, failure.getClass().getSimpleName());
         }
     }
 

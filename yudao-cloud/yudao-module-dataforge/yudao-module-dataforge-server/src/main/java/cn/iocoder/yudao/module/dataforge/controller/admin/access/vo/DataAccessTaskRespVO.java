@@ -27,7 +27,7 @@ public class DataAccessTaskRespVO {
     @Schema(description = "执行编号")
     private String executeNo;
 
-    @Schema(description = "Seatunnel 作业编号")
+    @Schema(description = "SeaTunnel 调度引用：ds:项目编号:工作流编号[:实例编号]，历史记录为 Zeta 作业编号")
     private String seatunnelJobId;
 
     @Schema(description = "开始时间")

@@ -133,7 +133,7 @@ const STEP_META: Record<
   seatunnel: {
     title: 'Seatunnel 配置',
     rail: '作业配置怎么写',
-    desc: '粘贴 Seatunnel 作业配置，提交到集群运行',
+    desc: '填写由 DolphinScheduler 调度的 SeaTunnel 作业配置',
   },
   apiaccess: {
     title: '配置目标表与映射',
@@ -1753,7 +1753,7 @@ onMounted(() => {
                 @change="handleEngineChange"
               />
               <div class="form-item__tip">
-                离线同步走 DBSwitch 库表迁移；实时同步提交 Seatunnel 作业
+                离线同步使用 DBSwitch，实时同步由 DolphinScheduler 调度 SeaTunnel
               </div>
             </div>
             <template v-if="model.engineType === 1">
@@ -1834,11 +1834,7 @@ onMounted(() => {
                   :options="taskTypeOptions"
                 />
                 <div class="form-item__tip">
-                  {{
-                    model.engineType === 2
-                      ? '实时任务发布后提交集群常驻运行；一次性任务发布后立即执行；周期任务按 cron 调度'
-                      : '一次性任务发布后立即执行；周期任务按 cron 表达式调度'
-                  }}
+                  实时任务发布后持续运行，一次性任务发布后立即执行，周期任务按 cron 表达式触发。
                 </div>
               </div>
               <div

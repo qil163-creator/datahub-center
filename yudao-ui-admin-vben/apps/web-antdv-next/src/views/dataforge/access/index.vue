@@ -284,14 +284,14 @@ const [Grid, gridApi] = useVbenVxeGrid({
                     row.status === 1
                       ? `确认取消发布「${row.taskName}」吗？${
                           row.taskType === 1
-                            ? '将请求停止 SeaTunnel 集群上的实时作业，请在执行记录中确认最终状态。'
+                            ? '将通过 DolphinScheduler 请求停止 SeaTunnel 实时作业，请在执行记录中确认最终状态。'
                             : ''
                         }`
                       : `确认发布「${row.taskName}」吗？${
                           row.taskType === 2
                             ? '一次性任务发布后将立即执行。'
                             : row.taskType === 1
-                              ? '将提交 SeaTunnel 实时作业，请在执行记录中查看受理和运行结果。'
+                              ? '将通过 DolphinScheduler 启动 SeaTunnel 实时作业，请在执行记录中查看运行结果。'
                               : ''
                         }`,
                   confirm:

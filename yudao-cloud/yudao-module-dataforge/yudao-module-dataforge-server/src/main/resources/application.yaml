@@ -130,11 +130,6 @@ xxl:
       logpath: ${user.home}/logs/xxl-job/${spring.application.name} # 执行器运行日志文件存储磁盘路径
     accessToken: default_token # 执行器通讯TOKEN
 
---- #################### 数据同步相关配置 ####################
-
-seatunnel:
-  server-url: http://127.0.0.1:5801 # Seatunnel（Zeta 引擎）REST 地址，实时同步任务提交作业用
-
 --- #################### 数据开发（DolphinScheduler 执行底座）相关配置 ####################
 
 dolphinscheduler:
@@ -144,6 +139,12 @@ dolphinscheduler:
   password: dolphinscheduler123 # DS 登录密码
 
 dataforge:
+  access:
+    seatunnel:
+      ds-project-code: 0 # 实时同步使用的 DS 项目编号
+      worker-group: '' # 安装原生 SeaTunnel CLI 的专用 Worker 分组
+      tenant-code: '' # 有权读取任务配置资源的非 root 执行租户
+      environment-code: 0 # 指向原生 SeaTunnel 发行包的 DS 环境编号
   dev:
     ds-project-code: 0 # DS 项目 code（在 DS 项目管理创建项目后填入，0 表示未配置）
     worker-group: '' # 研发任务提交到的 DS Worker 组，为空时使用 default；Shell/存储过程任务必须配置专用 Worker 组

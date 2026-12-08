@@ -40,7 +40,7 @@ qData 流程保存接口包括 `/dpp/etlTask/createProcessDefinitionEx`、`/dpp/
 | 任务 | 实际执行器 | 调度/控制面 | 结论依据 |
 | --- | --- | --- | --- |
 | 离线整库、全量、增量同步 | DB Switch | XXL-Job 扫描与恢复 | `DataAccessExecutor`、`MigrationService` 和数据同步运行记录 |
-| 实时同步 | SeaTunnel | SeaTunnel REST | `SeatunnelRestApi` 提交/停止作业；不经过 DolphinScheduler |
+| 实时同步 | SeaTunnel | DolphinScheduler | `DataAccessExecutor` 通过 DS 原生 `SEATUNNEL` 节点运行作业，按工作流实例跟踪状态和请求停止 |
 | API 接入 | 平台 API 接入执行器 | XXL-Job | `DataAccessExecutor` 的 API 分支 |
 | SQL、Shell、Flink、Spark、PyFlink 开发任务 | DolphinScheduler | DolphinScheduler | `DevDsSubmitter` 创建、发布、触发工作流 |
 | 可视化 ETL 画布 | 平台本地 DAG 执行器 | XXL-Job 扫描与触发 | `EtlPipelineExecutor`、有界线程池和节点记录 |
@@ -54,6 +54,6 @@ qData 流程保存接口包括 `/dpp/etlTask/createProcessDefinitionEx`、`/dpp/
 
 `DATA_ACCESS_OFFLINE`、`DATA_ACCESS_REALTIME`、`DATA_ACCESS_API`、`BATCH_FILE_IMPORT`、`DEVELOPMENT_SQL`、`DEVELOPMENT_NATIVE`、`ETL_PIPELINE`、`INTEGRATION_TASK`、`JOB_ORCHESTRATION`。
 
-该接口只输出已存在的执行器能力，不会凭空创建调度任务，也不会改变已有任务的运行路径；已有实现继续复用 `DbSwitchRuntime`、`MigrationService`、`SeatunnelRestApi`、`DolphinSchedulerClient`、`EtlPipelineExecutor` 和 `OpsInstanceService`。
+该接口展示 `DbSwitchRuntime`、`MigrationService`、`DolphinSchedulerClient`、`EtlPipelineExecutor` 和 `OpsInstanceService` 等已有执行与运维能力。
 
 REA 运行证据：`ev_e23a5c56bf4938e332da5ca4c1dcf5bee2cf3d8929d26f45dc9cd048c79b3b42`、`ev_e65552638adf5917c96f59b0b58d1e40f19b741ad6b96320c7ad604e9ced45a8`、`ev_1ebc7a49044102bfc56d5954ea669e7721b58e5e633a8fd7baec30b2c91c7a7c`。

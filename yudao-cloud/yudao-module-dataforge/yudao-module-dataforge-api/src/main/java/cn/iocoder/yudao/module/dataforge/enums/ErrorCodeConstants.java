@@ -89,7 +89,6 @@ public interface ErrorCodeConstants {
     ErrorCode DATA_ACCESS_ENGINE_NOT_SUPPORTED = new ErrorCode(1_500_013_014, "未知的同步引擎类型");
     ErrorCode DATA_ACCESS_SEATUNNEL_CONFIG_BLANK = new ErrorCode(1_500_013_015,
             "实时同步（Seatunnel）任务必须填写作业配置");
-    ErrorCode DATA_ACCESS_SEATUNNEL_REQUEST_FAILED = new ErrorCode(1_500_013_016, "Seatunnel 集群请求失败：{}");
     ErrorCode DATA_ACCESS_REALTIME_ONLY_SEATUNNEL = new ErrorCode(1_500_013_017,
             "实时同步调度类型仅支持 Seatunnel 引擎");
     ErrorCode DATA_ACCESS_RUN_REQUEST_CONFLICT = new ErrorCode(1_500_013_018,

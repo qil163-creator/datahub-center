@@ -2,7 +2,6 @@ package cn.iocoder.yudao.module.dataforge.service.access;
 
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
-import cn.iocoder.yudao.framework.seatunnel.NativeSeatunnelConfig;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.access.DataAccessDO;
 import cn.iocoder.yudao.module.dataforge.service.access.config.AccessTaskConfigCodec;
 

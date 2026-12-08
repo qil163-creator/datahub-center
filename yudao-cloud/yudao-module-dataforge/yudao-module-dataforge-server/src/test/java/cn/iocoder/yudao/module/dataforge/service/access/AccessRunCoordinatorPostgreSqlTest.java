@@ -274,29 +274,24 @@ class AccessRunCoordinatorPostgreSqlTest {
         assertEquals(6, runs.selectById(one.recordId()).getRunStatus());
     }
 
-    @Test void historicKnownRemoteJobUsesPersistedAuthorizedStopActorWithoutNewSnapshot() throws Exception {
+    @Test void historicSeaTunnelJobCanOnlyBeResolvedManually() throws Exception {
         var receipt = manual("historic-remote");
         sql("UPDATE dh_dataforge_access_task SET protocol_version=0,execution_user_id=NULL,config_json=NULL,"
                 + "run_status=5,execution_stage='SUBMIT_SENT',effect_state='UNKNOWN',occupies_slot=true,review_required=true,"
-                + "seatunnel_job_id='historic-job' WHERE id=" + receipt.recordId());
+                + "seatunnel_job_id='31' WHERE id=" + receipt.recordId());
         call("requestStop", receipt.recordId(), "historic-stop", "stop old remote job");
-        var authorization = (AccessRunAuthorization) ReflectionTestUtils.getField(coordinator, "authorization");
-        org.mockito.Mockito.doAnswer(inv -> {
-            assertEquals(99L, inv.getArgument(1, Long.class), "stop reconciliation must use the authorized persisted stop actor");
-            return null;
-        }).when(authorization).action(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
-        try (var remote = org.mockito.Mockito.mockStatic(cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.class)) {
-            remote.when(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.getJobInfo("historic-job"))
-                    .thenReturn(cn.hutool.json.JSONUtil.parseObj("{\"jobId\":\"historic-job\",\"jobStatus\":\"CANCELED\"}"));
-            assertTrue(this.<Boolean>call("reconcileRecord", receipt.recordId()));
-            remote.verify(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.stopJob(org.mockito.ArgumentMatchers.anyString()));
-            remote.verify(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.submitJob(
-                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()), org.mockito.Mockito.never());
-            remote.verify(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.submitJob(
-                    anyString(), anyString(), anyString()), never());
-        }
-        assertEquals(6, runs.selectById(receipt.recordId()).getRunStatus());
-        assertTrue(runs.selectById(receipt.recordId()).getOccupiesSlot(), "partial output still requires review");
+        var remote = mock(AccessSeatunnelDsRuntime.class);
+        ReflectionTestUtils.setField(coordinator, "seatunnelRuntime", remote);
+        assertFalse(this.<Boolean>call("reconcileRecord", receipt.recordId()));
+        assertEquals(0, this.<Integer>call("reconcileDue", 10));
+        verifyNoInteractions(remote);
+        var pending = runs.selectById(receipt.recordId());
+        assertEquals(5, pending.getRunStatus());
+        assertTrue(pending.getOccupiesSlot());
+        resolve(receipt, pending.getRowVersion(), true, true);
+        var reviewed = runs.selectById(receipt.recordId());
+        assertEquals(6, reviewed.getRunStatus());
+        assertFalse(reviewed.getOccupiesSlot());
     }
 
     @Test void revokedNativeSeatunnelReconciliationStopsKnownJobWithoutSubmittingAgain() throws Exception {
@@ -305,9 +300,18 @@ class AccessRunCoordinatorPostgreSqlTest {
         definition.setEngineType(2); definition.setTaskType(1);
         definition.setConfigFormat("json");
         definition.setSeatunnelConfig("{\"env\":{},\"source\":[{\"plugin_name\":\"Kafka\"}],\"sink\":[{\"plugin_name\":\"Console\"}]}");
-        try (var statement = control.prepareStatement("UPDATE dh_dataforge_access_task SET config_json=?::jsonb,"
-                + "run_status=5,execution_stage='SUBMIT_SENT',effect_state='UNKNOWN',occupies_slot=true,review_required=true,"
-                + "seatunnel_job_id='managed-job' WHERE id=?")) {
+        String definitionRef = "ds:12:9007199254740993";
+        String instanceRef = definitionRef + ":31";
+        var lease = claim(receipt);
+        assertTrue(this.<Boolean>call("startSeatunnelSubmission", lease, definitionRef));
+        var submitted = runs.selectById(receipt.recordId());
+        assertNull(submitted.getDataCount());
+        assertNull(submitted.getTableSuccessCount());
+        assertNull(submitted.getTableFailCount());
+        expire();
+        assertTrue(this.<Boolean>call("recoverExpiredRecord", receipt.recordId()));
+        assertEquals(definitionRef, runs.selectById(receipt.recordId()).getSeatunnelJobId());
+        try (var statement = control.prepareStatement("UPDATE dh_dataforge_access_task SET config_json=?::jsonb WHERE id=?")) {
             statement.setString(1, AccessRunSnapshot.freeze(definition));
             statement.setLong(2, receipt.recordId());
             assertEquals(1, statement.executeUpdate());
@@ -316,23 +320,20 @@ class AccessRunCoordinatorPostgreSqlTest {
         clearInvocations(authorization);
         doThrow(new SecurityException("运行权限已撤销")).when(authorization).execution(any(), eq(99L));
         doThrow(new SecurityException("运行权限已撤销")).when(authorization).action(any(), any(), anyString());
-        try (var remote = mockStatic(cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.class)) {
-            remote.when(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.getJobInfo("managed-job"))
-                    .thenReturn(cn.hutool.json.JSONUtil.parseObj("{\"jobId\":\"managed-job\",\"jobStatus\":\"RUNNING\"}"),
-                            cn.hutool.json.JSONUtil.parseObj("{\"jobId\":\"managed-job\",\"jobStatus\":\"CANCELED\"}"));
-            assertTrue(this.<Boolean>call("reconcileRecord", receipt.recordId()));
-            assertEquals(5, runs.selectById(receipt.recordId()).getRunStatus(), "停止请求不等于远端作业已经退出");
-            assertTrue(runs.selectById(receipt.recordId()).getOccupiesSlot());
-            sql("UPDATE dh_dataforge_access_task SET next_reconcile_at=NULL WHERE id=" + receipt.recordId());
-            assertTrue(this.<Boolean>call("reconcileRecord", receipt.recordId()));
-            remote.verify(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.stopJob(argThat(body -> {
-                var request = cn.hutool.json.JSONUtil.parseObj(body);
-                return "managed-job".equals(request.getStr("jobId")) && Boolean.FALSE.equals(request.getBool("isStopWithSavePoint"));
-            })), times(2));
-            remote.verify(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.submitJob(anyString(), anyString()), never());
-            remote.verify(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.submitJob(anyString(), anyString(), anyString()), never());
-            remote.verify(() -> cn.iocoder.yudao.framework.seatunnel.SeatunnelRestApi.getAllJobs(), never());
-        }
+        var remote = mock(AccessSeatunnelDsRuntime.class);
+        ReflectionTestUtils.setField(coordinator, "seatunnelRuntime", remote);
+        when(remote.findInstance(definitionRef)).thenReturn(instanceRef);
+        when(remote.status(instanceRef)).thenReturn("RUNNING_EXECUTION", "STOP");
+        assertTrue(this.<Boolean>call("reconcileRecord", receipt.recordId()));
+        verify(remote).stop(instanceRef);
+        var stopping = runs.selectById(receipt.recordId());
+        assertEquals(instanceRef, stopping.getSeatunnelJobId());
+        assertEquals(5, stopping.getRunStatus(), "停止请求尚未获得 DS 终态");
+        assertTrue(stopping.getOccupiesSlot());
+        sql("UPDATE dh_dataforge_access_task SET next_reconcile_at=NULL WHERE id=" + receipt.recordId());
+        assertTrue(this.<Boolean>call("reconcileRecord", receipt.recordId()));
+        verify(remote).findInstance(definitionRef);
+        verify(remote, never()).start(anyString());
         verify(authorization, times(2)).execution(argThat(task -> Integer.valueOf(2).equals(task.getEngineType())
                 && task.getSourceDatabaseId() == null && task.getTargetDatabaseId() == null), eq(99L));
         verify(authorization, never()).action(any(), any(), anyString());

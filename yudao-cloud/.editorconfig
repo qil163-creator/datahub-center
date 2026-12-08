@@ -1,7 +1,7 @@
 root = true
 
 # 数据中台业务模块及指定组件的正式源码统一采用四空格缩进，保留现有文件换行符。
-[{yudao-module-asset/**/src/main/java,yudao-module-dataforge/**/src/main/java,yudao-module-governance/**/src/main/java,yudao-module-modeling/**/src/main/java,yudao-module-supply/**/src/main/java,yudao-framework/yudao-dbswitch/**/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-dbswitch/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-etl/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-quality/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-seatunnel/src/main/java}/**.java]
+[{yudao-module-asset/**/src/main/java,yudao-module-dataforge/**/src/main/java,yudao-module-governance/**/src/main/java,yudao-module-modeling/**/src/main/java,yudao-module-supply/**/src/main/java,yudao-framework/yudao-dbswitch/**/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-dbswitch/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-etl/src/main/java,yudao-framework/yudao-spring-boot-starter-biz-quality/src/main/java}/**.java]
 charset = utf-8
 indent_style = space
 indent_size = 4
