@@ -18,10 +18,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -32,22 +34,16 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
 /**
  * 整库同步四步向导服务。
  *
- * <p>草稿与 DolphinScheduler 的发布、周期调度和人工执行分别维护，异步提交结果未知时保留记录供对账。</p>
+ * <p>草稿与 DolphinScheduler 的发布、周期调度、人工执行和实时同步启停分别维护，异步提交结果未知时保留记录供对账。</p>
  *
- * <p>运行统一由 DolphinScheduler 调度 SeaTunnel Zeta；DataX、DB Switch 引擎已停用，
- * 已发布的原任务只保留停用调度、下线、对账和查看，避免远端工作流失去管控。</p>
+ * <p>运行统一由 DolphinScheduler 调度 SeaTunnel Zeta：手动和周期任务每次运行一个批实例；
+ * 实时同步由一个常驻的 DS 实例守护 Zeta 上的 CDC 作业，实例在即作业在。</p>
  */
 @Service
 @Validated
 public class FullSyncWizardService {
 
-    /** 历史本地执行模式，仅供查看。 */
-    public static final String EXECUTION_MODE_DB_SWITCH = "DBSWITCH";
-    /** 已停用的受管模式，原任务只能收尾。 */
-    public static final String EXECUTION_MODE_DOLPHIN_DATAX = "DOLPHIN_DATAX";
-    /** 已停用的受管模式，原任务只能收尾。 */
-    public static final String EXECUTION_MODE_DOLPHIN_DBSWITCH = "DOLPHIN_DBSWITCH";
-    /** 唯一可新建、发布、运行和启用调度的模式。 */
+    /** 唯一的执行模式：由 DolphinScheduler 调度 SeaTunnel Zeta。 */
     public static final String EXECUTION_MODE_DOLPHIN_SEATUNNEL = "DOLPHIN_SEATUNNEL";
 
     public static final String STATUS_DRAFT = "DRAFT";
@@ -55,6 +51,14 @@ public class FullSyncWizardService {
     public static final String STATUS_SUBMITTED = "SUBMITTED";
     public static final String STATUS_FAILED = "FAILED";
     public static final String STATUS_UNKNOWN = "UNKNOWN";
+
+    /** Zeta 作业编号 = 任务编号 × 1000000 + 启动序号；平台、Worker 启动器和运维文档使用同一公式。 */
+    private static final long STREAM_JOB_ID_SPAN = 1_000_000L;
+    private static final int MAX_STREAM_RUN = 999_999;
+    /** PostgreSQL 来源的复制槽和发布名前缀，后接任务编号；与 Worker 启动器保持一致。 */
+    private static final String STREAM_NAME_PREFIX = "dh_full_sync_";
+    /** 触发后实例可能稍晚才能在 DS 查到；超过这段时间仍查不到，才认定启动没有生效。 */
+    private static final Duration STREAM_START_GRACE = Duration.ofMinutes(2);
 
     @Resource
     private FullSyncWizardMapper mapper;
@@ -67,6 +71,9 @@ public class FullSyncWizardService {
 
     @Resource
     private FullSyncPlanCompiler planCompiler;
+
+    @Resource
+    private FullSyncCdcPrecheck cdcPrecheck;
 
     @Resource
     private TransactionTemplate transactionTemplate;
@@ -101,18 +108,13 @@ public class FullSyncWizardService {
 
     /** 创建第 1 步草稿，不触发数据源访问或调度器提交。 */
     public FullSyncWizardRespVO create(FullSyncWizardSaveReqVO req) {
-        FullSyncWizardConfigVO config = requestConfig(req.getConfig(), EXECUTION_MODE_DOLPHIN_SEATUNNEL);
+        FullSyncWizardConfigVO config = requestConfig(req.getConfig());
         validateStep(config, 1);
         FullSyncWizardDO wizard = new FullSyncWizardDO();
         wizard.setCurrentStep(1);
         wizard.setRevision(1L);
         wizard.setStatus(STATUS_DRAFT);
         wizard.setExecutionMode(config.getExecutionMode());
-        wizard.setDsProjectCode(config.getDsProjectCode());
-        wizard.setDsWorkerGroup(config.getDsWorkerGroup());
-        wizard.setDsTenantCode(config.getDsTenantCode());
-        wizard.setDsSourceDatasourceCode(config.getDsSourceDatasourceCode());
-        wizard.setDsTargetDatasourceCode(config.getDsTargetDatasourceCode());
         wizard.setConfigJson(JsonUtils.toJsonString(config));
         mapper.insert(wizard);
         return toResp(wizard, List.of());
@@ -126,16 +128,7 @@ public class FullSyncWizardService {
         if (!STATUS_DRAFT.equals(old.getStatus()) && !STATUS_FAILED.equals(old.getStatus())) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
-        String expectedMode = old.getExecutionMode();
-        boolean convertible = old.getDataAccessId() == null && old.getDsWorkflowCode() == null
-                && old.getDsScheduleId() == null && old.getDsInstanceId() == null;
-        if (convertible) {
-            // 尚未在 DS 留下任何对象的草稿可以直接改由 SeaTunnel 执行。
-            expectedMode = EXECUTION_MODE_DOLPHIN_SEATUNNEL;
-        } else if (isRetiredExecutionMode(expectedMode)) {
-            throw retired();
-        }
-        FullSyncWizardConfigVO config = requestConfig(req.getConfig(), expectedMode);
+        FullSyncWizardConfigVO config = requestConfig(req.getConfig());
         validateStep(config, req.getStep());
         FullSyncWizardDO update = new FullSyncWizardDO();
         update.setId(id);
@@ -143,11 +136,6 @@ public class FullSyncWizardService {
         update.setRevision(old.getRevision() + 1);
         update.setStatus(STATUS_DRAFT);
         update.setExecutionMode(config.getExecutionMode());
-        update.setDsProjectCode(config.getDsProjectCode());
-        update.setDsWorkerGroup(config.getDsWorkerGroup());
-        update.setDsTenantCode(config.getDsTenantCode());
-        update.setDsSourceDatasourceCode(config.getDsSourceDatasourceCode());
-        update.setDsTargetDatasourceCode(config.getDsTargetDatasourceCode());
         update.setConfigJson(JsonUtils.toJsonString(config));
         update.setLastError(null);
         mapper.updateById(update);
@@ -164,13 +152,18 @@ public class FullSyncWizardService {
         FullSyncWizardDO wizard = require(id);
         FullSyncWizardConfigVO config = parseConfig(wizard);
         List<String> messages = new ArrayList<>();
+        List<String> notices = new ArrayList<>();
         int sourceCount = 0;
         try {
-            requireActive(wizard, config);
             validateStep(config, 4);
-            planCompiler.compile(id, config);
+            var plan = planCompiler.compile(id, config);
             var sourceTables = databaseService.getTableList(config.getSourceDatabaseId());
             sourceCount = sourceTables == null ? 0 : sourceTables.size();
+            if (plan.realtime()) {
+                var precheck = cdcPrecheck.check(config);
+                messages.addAll(precheck.problems());
+                notices.addAll(precheck.notices());
+            }
         } catch (ServiceException ex) {
             messages.add(ex.getMessage());
         } catch (IllegalArgumentException ex) {
@@ -182,6 +175,7 @@ public class FullSyncWizardService {
         result.setValid(messages.isEmpty());
         result.setCurrentStep(wizard.getCurrentStep());
         result.setMessages(messages);
+        result.setNotices(notices);
         result.setSourceTableCount(sourceCount);
         result.setSelectedTableCount(config.getSourceSelectedTables() == null ? 0 : config.getSourceSelectedTables().size());
         result.setExecutionMode(config.getExecutionMode());
@@ -197,7 +191,6 @@ public class FullSyncWizardService {
         var current = require(id);
         checkCommandRevision(current, expected);
         var config = parseConfig(current);
-        requireActive(current, config);
         validateStep(config, 4);
         var plan = compile(id, config);
         if (current.getDsWorkflowCode() != null) {
@@ -206,6 +199,7 @@ public class FullSyncWizardService {
                 return toResp(current, List.of());
             }
         }
+        requireCdcReady(plan, config);
         var prepared = transactionTemplate.execute(status -> {
             var row = begin(id, expected, "PUBLISH", STATUS_DRAFT, STATUS_SUBMITTED);
             config.setNativePlanFingerprint(plan.fingerprint());
@@ -242,8 +236,7 @@ public class FullSyncWizardService {
         }
         boolean enable = request.getEnabled();
         var current = require(id);
-        // 停用调度属于收尾操作，已停用引擎的原任务也必须能执行。
-        var config = controlConfig(current, request, !enable);
+        var config = controlConfig(current, request);
         if (!"CRON".equals(config.getExecutionMethod())) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
@@ -281,7 +274,10 @@ public class FullSyncWizardService {
 
     public FullSyncWizardRespVO run(Long id, FullSyncWizardCommandReqVO request) {
         var current = require(id);
-        var config = controlConfig(current, request, false);
+        var config = controlConfig(current, request);
+        if (realtime(config)) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "实时同步没有单次执行，请使用启动和停止");
+        }
         var plan = compile(id, config);
         requireFrozenPlan(current, config, plan);
         if (!plan.repeatable() && current.getDsInstanceId() != null) {
@@ -299,10 +295,89 @@ public class FullSyncWizardService {
         return get(id);
     }
 
+    /**
+     * 启动或停止实时同步。
+     *
+     * <p>启动会触发一个 DS 实例，实例里的启动器向 Zeta 提交 CDC 作业并守护它；停止则停掉该实例，
+     * 启动器收到信号后停止 Zeta 作业。是否在运行以 DS 的活动实例为准，开关只记录期望状态，
+     * 所以作业自行失败后可以直接再次启动，从最近的断点续跑。</p>
+     */
+    public FullSyncWizardRespVO stream(Long id, FullSyncWizardCommandReqVO request) {
+        if (request.getEnabled() == null) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请选择启动还是停止实时同步");
+        }
+        var current = require(id);
+        var config = controlConfig(current, request);
+        if (!realtime(config)) {
+            throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
+        }
+        return request.getEnabled() ? startStream(id, current, config, request) : stopStream(id, config, request);
+    }
+
+    private FullSyncWizardRespVO startStream(Long id, FullSyncWizardDO current, FullSyncWizardConfigVO config,
+                                             FullSyncWizardCommandReqVO request) {
+        var plan = compile(id, config);
+        requireFrozenPlan(current, config, plan);
+        verifyOnline(current);
+        requireCdcReady(plan, config);
+        if (!activeInstances(current).isEmpty()) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "实时同步已在运行或正在停止，请刷新后查看");
+        }
+        boolean reset = Boolean.TRUE.equals(request.getReset());
+        var prepared = transactionTemplate.execute(status -> {
+            var row = begin(id, request.getExpectedRevision(), "STREAM_ON", STATUS_SUBMITTED);
+            int run = (row.getStreamRunNo() == null ? 0 : row.getStreamRunNo()) + 1;
+            if (run > MAX_STREAM_RUN) {
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "该任务的启动次数已达上限，请新建任务");
+            }
+            // 启动序号不复用，保证每次启动对应唯一的 Zeta 作业编号；重新同步从本次序号另起一条断点链。
+            row.setStreamRunNo(run);
+            if (reset || row.getStreamBaseRunNo() == null || row.getStreamBaseRunNo() == 0) {
+                row.setStreamBaseRunNo(run);
+            }
+            mapper.updateById(row);
+            return row;
+        });
+        try {
+            prepared.setDsInstanceId(runtime.trigger(prepared, config, plan.environmentCode(), Map.of(
+                    FullSyncDsRuntime.STREAM_RUN_PARAM, prepared.getStreamRunNo(),
+                    FullSyncDsRuntime.STREAM_BASE_PARAM, prepared.getStreamBaseRunNo())));
+            persistRemoteReferences(prepared);
+            config.setScheduleEnabled(true);
+            complete(prepared, config, STATUS_SUBMITTING);
+        } catch (RuntimeException failure) {
+            throw uncertain(prepared, failure);
+        }
+        return get(id);
+    }
+
+    private FullSyncWizardRespVO stopStream(Long id, FullSyncWizardConfigVO config,
+                                            FullSyncWizardCommandReqVO request) {
+        var prepared = prepareControl(id, request, "STREAM_OFF");
+        try {
+            for (var instance : runtime.activeInstances(prepared)) {
+                if (!instance.stopping()) {
+                    runtime.stop(prepared, instance.id());
+                }
+            }
+            config.setScheduleEnabled(false);
+            complete(prepared, config, STATUS_SUBMITTING);
+        } catch (RuntimeException failure) {
+            throw uncertain(prepared, failure);
+        }
+        return get(id);
+    }
+
     public FullSyncWizardRespVO offline(Long id, FullSyncWizardCommandReqVO request) {
-        var config = controlConfig(require(id), request, true);
+        var current = require(id);
+        var config = controlConfig(current, request);
+        boolean realtime = realtime(config);
         if (Boolean.TRUE.equals(config.getScheduleEnabled())) {
-            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请先停用周期调度，再下线工作流");
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID,
+                    realtime ? "请先停止实时同步，再下线工作流" : "请先停用周期调度，再下线工作流");
+        }
+        if (realtime && !activeInstances(current).isEmpty()) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "实时同步仍在运行或正在停止，请稍后再下线");
         }
         var prepared = prepareControl(id, request, "OFFLINE");
         try {
@@ -331,7 +406,7 @@ public class FullSyncWizardService {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
         var config = parseConfig(row);
-        requireManaged(row, config);
+        boolean realtime = realtime(config);
         try {
             String action = StrUtil.subBefore(row.getSubmitRequestId(), ':', false);
             if (row.getDsWorkflowCode() == null && "PUBLISH".equals(action)) {
@@ -347,14 +422,31 @@ public class FullSyncWizardService {
                 }
                 row.setDsInstanceId(instanceId);
             }
+            if ("STREAM_ON".equals(action)) {
+                Integer instanceId = runtime.findTriggeredInstance(row);
+                if (instanceId != null) {
+                    row.setDsInstanceId(instanceId);
+                } else if (row.getUpdateTime() == null
+                        || row.getUpdateTime().isAfter(LocalDateTime.now().minus(STREAM_START_GRACE))) {
+                    throw new IllegalStateException("尚未确认运行实例身份");
+                }
+                // 超过等待时间仍查不到实例，说明这次启动没有生效；下次启动换新的序号，断点链不受影响。
+            }
             boolean online = runtime.online(row);
-            var schedule = runtime.findSchedule(row);
-            if (!knownOutcome(action, online, schedule.online())) {
+            boolean active;
+            if (realtime) {
+                // 实时任务没有 DS 定时调度，是否在运行只看有没有未进入停止流程的活动实例。
+                active = runtime.activeInstances(row).stream().anyMatch(instance -> !instance.stopping());
+            } else {
+                var schedule = runtime.findSchedule(row);
+                row.setDsScheduleId(schedule.id());
+                active = schedule.online();
+            }
+            if (!knownOutcome(action, online, active)) {
                 throw new IllegalStateException("DS 尚未确认请求所对应的状态");
             }
             config.setTaskStatus(online ? 1 : 0);
-            row.setDsScheduleId(schedule.id());
-            config.setScheduleEnabled(schedule.online());
+            config.setScheduleEnabled(active);
             complete(row, config, row.getStatus());
         } catch (RuntimeException failure) {
             throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "结果仍待核对，系统未再次提交执行");
@@ -368,21 +460,15 @@ public class FullSyncWizardService {
             case "OFFLINE" -> !online && !scheduleOnline;
             case "SCHEDULE_ON" -> online && scheduleOnline;
             case "SCHEDULE_OFF" -> !scheduleOnline;
-            case "RUN" -> true;
+            // 实时同步的启停以远端实例的真实状态为准，核对只负责把它记下来。
+            case "RUN", "STREAM_ON", "STREAM_OFF" -> true;
             default -> false;
         };
     }
 
-    /** windDown 为 true 时放行已停用引擎的原任务，仅用于停用调度和下线。 */
-    private FullSyncWizardConfigVO controlConfig(FullSyncWizardDO row, FullSyncWizardCommandReqVO request,
-                                                 boolean windDown) {
+    private FullSyncWizardConfigVO controlConfig(FullSyncWizardDO row, FullSyncWizardCommandReqVO request) {
         checkCommandRevision(row, request.getExpectedRevision());
         var config = parseConfig(row);
-        if (windDown) {
-            requireManaged(row, config);
-        } else {
-            requireActive(row, config);
-        }
         if (!STATUS_SUBMITTED.equals(row.getStatus()) || row.getDsWorkflowCode() == null
                 || row.getDsProjectCode() == null || config.getTaskStatus() != 1) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
@@ -431,8 +517,38 @@ public class FullSyncWizardService {
         }
     }
 
+    /** 实时同步发布和启动前拦截来源库缺失的 CDC 前置条件；访问来源库在行锁事务之外进行。 */
+    private void requireCdcReady(FullSyncPlanCompiler.Plan plan, FullSyncWizardConfigVO config) {
+        if (!plan.realtime()) {
+            return;
+        }
+        FullSyncCdcPrecheck.Result result;
+        try {
+            result = cdcPrecheck.check(config);
+        } catch (ServiceException known) {
+            throw known;
+        } catch (RuntimeException failure) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "无法核对来源库的 CDC 前置条件");
+        }
+        if (!result.problems().isEmpty()) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, String.join("；", result.problems()));
+        }
+    }
+
+    private List<FullSyncDsRuntime.ActiveInstance> activeInstances(FullSyncWizardDO row) {
+        try {
+            return runtime.activeInstances(row);
+        } catch (RuntimeException failure) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对 DolphinScheduler 实例状态");
+        }
+    }
+
+    private static boolean realtime(FullSyncWizardConfigVO config) {
+        return FullSyncPlanCompiler.METHOD_REALTIME.equals(config.getExecutionMethod());
+    }
+
     private void requireFrozenPlan(FullSyncWizardDO row, FullSyncWizardConfigVO config, FullSyncPlanCompiler.Plan plan) {
-        if (!Objects.equals(config.getNativePlanFingerprint(), plan.fingerprint())
+        if (!plan.frozenAs(config.getNativePlanFingerprint())
                 || !Objects.equals(row.getDsProjectCode(), plan.projectCode())
                 || !Objects.equals(row.getDsWorkerGroup(), plan.workerGroup())
                 || !Objects.equals(row.getDsTenantCode(), plan.executionUser())) {
@@ -440,49 +556,11 @@ public class FullSyncWizardService {
         }
     }
 
-    private void requireManaged(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
-        if (!isNative(row, config)) {
-            throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID,
-                    "历史运行配置仅供查看，请使用 DolphinScheduler 受管任务");
-        }
-    }
-
-    /** 校验、发布、运行和启用调度只对 SeaTunnel 任务开放。 */
-    private void requireActive(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
-        requireManaged(row, config);
-        if (isRetiredExecutionMode(config.getExecutionMode())) {
-            throw retired();
-        }
-    }
-
-    private static ServiceException retired() {
-        return exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID,
-                "DataX 和 DB Switch 引擎已停用，原任务只能停用调度、下线和查看；请新建 SeaTunnel 任务");
-    }
-
-    private boolean isNative(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
-        return isManagedExecutionMode(config.getExecutionMode())
-                && (config.getNativePlanFingerprint() != null
-                    || (row.getDsWorkflowCode() == null && row.getDsProjectCode() == null
-                        && row.getDataAccessId() == null && config.getDataxJobJson() == null));
-    }
-
-    public static boolean isManagedExecutionMode(String mode) {
-        return EXECUTION_MODE_DOLPHIN_DATAX.equals(mode) || EXECUTION_MODE_DOLPHIN_DBSWITCH.equals(mode)
-                || EXECUTION_MODE_DOLPHIN_SEATUNNEL.equals(mode);
-    }
-
-    /** DataX、DB Switch 受管模式已停用；历史本地模式不在此列，它本来就只读。 */
-    public static boolean isRetiredExecutionMode(String mode) {
-        return EXECUTION_MODE_DOLPHIN_DATAX.equals(mode) || EXECUTION_MODE_DOLPHIN_DBSWITCH.equals(mode);
-    }
-
-    private FullSyncWizardConfigVO requestConfig(FullSyncWizardConfigVO config, String mode) {
-        if (config.getExecutionMode() != null && !mode.equals(config.getExecutionMode())) {
+    private FullSyncWizardConfigVO requestConfig(FullSyncWizardConfigVO config) {
+        if (config.getExecutionMode() != null && !EXECUTION_MODE_DOLPHIN_SEATUNNEL.equals(config.getExecutionMode())) {
             throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID, config.getExecutionMode());
         }
-        config.setExecutionMode(mode);
-        if (EXECUTION_MODE_DOLPHIN_SEATUNNEL.equals(mode) && !FullSyncProductCatalog.ENGINE.equals(config.getEngine())) {
+        if (!FullSyncProductCatalog.ENGINE.equals(config.getEngine())) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "整库同步统一由 DolphinScheduler 调度 SeaTunnel Zeta 执行，请选择 SeaTunnel 引擎");
         }
         clearExternalInputs(config);
@@ -494,34 +572,32 @@ public class FullSyncWizardService {
     private static void clearExternalInputs(FullSyncWizardConfigVO config) {
         config.setNativePlanFingerprint(null);
         config.setNativePlanRepeatable(null);
-        config.setDataxJobJson(null);
-        config.setDsProjectCode(null);
-        config.setDsWorkerGroup(null);
-        config.setDsTenantCode(null);
-        config.setDsSourceDatasourceCode(null);
-        config.setDsTargetDatasourceCode(null);
-        config.setDsExecutionType(null);
-        config.setDsTaskPriority(null);
         config.setSeatunnelConfig(null);
         config.setApiMappings(null);
     }
 
     private FullSyncWizardConfigVO normalize(FullSyncWizardConfigVO config) {
-        config.setExecutionMode(StrUtil.blankToDefault(config.getExecutionMode(), EXECUTION_MODE_DB_SWITCH)
-                .trim().toUpperCase(Locale.ROOT));
+        config.setExecutionMode(EXECUTION_MODE_DOLPHIN_SEATUNNEL);
         config.setEngineType(1);
         config.setSourceType(config.getSourceType() == null ? 1 : config.getSourceType());
         config.setTaskType(config.getTaskType() == null ? 2 : config.getTaskType());
         config.setIncludeOrExclude(config.getIncludeOrExclude() == null ? 1 : config.getIncludeOrExclude());
         config.setTargetDistributedKeys(config.getTargetDistributedKeys() == null ? List.of()
                 : config.getTargetDistributedKeys());
+        if (realtime(config)) {
+            // 实时任务只有一个常驻实例：重复触发直接抛弃，延迟执行没有意义。
+            config.setExecutionStrategy("SERIAL_DISCARD");
+            config.setDelayTime(0);
+            config.setCdcStartupMode(config.getCdcStartupMode() == null ? "INITIAL" : config.getCdcStartupMode());
+            config.setCdcSyncDelete(config.getCdcSyncDelete() == null || config.getCdcSyncDelete());
+        } else {
+            config.setCdcStartupMode(null);
+            config.setCdcSyncDelete(null);
+        }
         return config;
     }
 
     private void validateStep(FullSyncWizardConfigVO config, int step) {
-        if (!EXECUTION_MODE_DB_SWITCH.equals(config.getExecutionMode()) && !isManagedExecutionMode(config.getExecutionMode())) {
-            throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID, config.getExecutionMode());
-        }
         if (StrUtil.isBlank(config.getTaskName())) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 1 步必须填写任务名称");
         }
@@ -550,17 +626,23 @@ public class FullSyncWizardService {
             }
         }
         if (step >= 4) {
-            if (!List.of(2, 3).contains(config.getTaskType())) {
-                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步任务类型仅支持一次性全量或周期全量");
+            if (!List.of(1, 2, 3).contains(config.getTaskType())) {
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步任务类型仅支持实时同步、一次性全量或周期全量");
             }
             if (config.getTaskType() == 3
                     && (StrUtil.isBlank(config.getCron()) || !CronExpression.isValidExpression(config.getCron()))) {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步周期任务必须填写有效 Cron");
             }
-            if (isManagedExecutionMode(config.getExecutionMode())
-                    && (!Set.of("MANUAL", "CRON").contains(config.getExecutionMethod())
-                        || "CRON".equals(config.getExecutionMethod()) != (config.getTaskType() == 3))) {
+            String method = switch (config.getTaskType()) {
+                case 1 -> FullSyncPlanCompiler.METHOD_REALTIME;
+                case 3 -> "CRON";
+                default -> "MANUAL";
+            };
+            if (!method.equals(config.getExecutionMethod())) {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "执行方式与任务类型不一致");
+            }
+            if (config.getTaskType() == 1 && StrUtil.isNotBlank(config.getCron())) {
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "实时同步不使用 Cron，请清空后保存");
             }
         }
     }
@@ -625,10 +707,12 @@ public class FullSyncWizardService {
     private FullSyncWizardRespVO toResp(FullSyncWizardDO wizard, List<String> messages) {
         FullSyncWizardRespVO result = BeanUtils.toBean(wizard, FullSyncWizardRespVO.class);
         var config = parseConfig(wizard);
-        boolean managed = isNative(wizard, config);
-        result.setManaged(managed);
-        result.setNativeDatax(managed && EXECUTION_MODE_DOLPHIN_DATAX.equals(config.getExecutionMode()));
         result.setRepeatable(config.getNativePlanRepeatable());
+        if (realtime(config)) {
+            int run = wizard.getStreamRunNo() == null ? 0 : wizard.getStreamRunNo();
+            result.setStreamSlotName(STREAM_NAME_PREFIX + wizard.getId());
+            result.setStreamJobId(run > 0 ? String.valueOf(wizard.getId() * STREAM_JOB_ID_SPAN + run) : null);
+        }
         clearExternalInputs(config);
         if (STATUS_DRAFT.equals(wizard.getStatus()) || STATUS_UNKNOWN.equals(wizard.getStatus())
                 || STATUS_SUBMITTING.equals(wizard.getStatus())) {
@@ -647,7 +731,6 @@ public class FullSyncWizardService {
             current.setDsWorkflowCode(row.getDsWorkflowCode());
             current.setDsScheduleId(row.getDsScheduleId());
             current.setDsInstanceId(row.getDsInstanceId());
-            current.setDataAccessId(row.getDataAccessId());
             mapper.updateById(current);
         });
     }
@@ -662,7 +745,6 @@ public class FullSyncWizardService {
             current.setDsWorkflowCode(row.getDsWorkflowCode());
             current.setDsScheduleId(row.getDsScheduleId());
             current.setDsInstanceId(row.getDsInstanceId());
-            current.setDataAccessId(row.getDataAccessId());
             mapper.updateById(current);
             mapper.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate(FullSyncWizardDO.class)
                     .eq(FullSyncWizardDO::getId, row.getId()).set(FullSyncWizardDO::getLastError, null));

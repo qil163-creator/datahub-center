@@ -63,6 +63,17 @@ public interface IDatabaseInterface {
         throw new SQLFeatureNotSupportedException("CDC readiness diagnostics are not verified", "0A000");
     }
 
+    /**
+     * 只读列出给定表中变更日志不携带完整旧行的表；CDC 读取这些表的更新或删除时拿不到变更前的行。
+     *
+     * <p>只检查目录中登记的表级设置，不读业务行，也不修改设置；不存在的表不出现在结果中。
+     * 没有表级设置或尚未核实的产品按未验证处理。</p>
+     */
+    default java.util.List<String> probeCdcTablesWithoutFullRowImage(Connection connection, String namespace,
+            java.util.List<String> tables, int timeoutSeconds) throws SQLException {
+        throw new SQLFeatureNotSupportedException("Table-level CDC diagnostics are not verified", "0A000");
+    }
+
     /** 在独占诊断会话验证目标命名空间的进入/使用权限；目录可见性不等于可访问。 */
     default void probeNamespace(Connection connection, String namespace, int timeoutSeconds) throws SQLException {
         throw new SQLFeatureNotSupportedException("Namespace access diagnostics are not verified", "0A000");

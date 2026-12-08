@@ -186,6 +186,44 @@ public class DatabasePostgresImpl extends AbstractDatabase implements IDatabaseI
     }
 
     /**
+     * 列出 REPLICA IDENTITY 不是 FULL 的表：逻辑复制对这些表的更新和删除只输出主键，不输出完整旧行。
+     */
+    @Override
+    public List<String> probeCdcTablesWithoutFullRowImage(Connection connection, String namespace,
+            List<String> tables, int timeoutSeconds) throws SQLException {
+        if (getDatabaseType() != ProductTypeEnum.POSTGRESQL) {
+            return super.probeCdcTablesWithoutFullRowImage(connection, namespace, tables, timeoutSeconds);
+        }
+        if (connection == null || StringUtils.isBlank(namespace) || tables == null || timeoutSeconds <= 0
+                || tables.stream().anyMatch(StringUtils::isBlank)) {
+            throw new SQLException("CDC table diagnostics need a namespace and table names", "22023");
+        }
+        if (tables.isEmpty()) {
+            return List.of();
+        }
+        try (var statement = connection.prepareStatement("SELECT c.relname FROM pg_catalog.pg_class c "
+                + "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                + "WHERE n.nspname=? AND c.relname=ANY(?) AND c.relkind IN ('r','p') AND c.relreplident<>'f' "
+                + "ORDER BY c.relname")) {
+            statement.setQueryTimeout(timeoutSeconds);
+            statement.setString(1, namespace);
+            var names = connection.createArrayOf("text", tables.toArray());
+            try {
+                statement.setArray(2, names);
+                try (var rows = statement.executeQuery()) {
+                    List<String> missing = new ArrayList<>();
+                    while (rows.next()) {
+                        missing.add(rows.getString(1));
+                    }
+                    return missing;
+                }
+            } finally {
+                names.free();
+            }
+        }
+    }
+
+    /**
      * 在独占诊断会话验证目标命名空间的进入/使用权限；目录可见性不等于可访问。
      */
     @Override

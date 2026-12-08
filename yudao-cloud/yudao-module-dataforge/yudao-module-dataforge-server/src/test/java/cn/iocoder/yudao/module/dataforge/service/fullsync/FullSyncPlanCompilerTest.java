@@ -13,6 +13,7 @@ import cn.iocoder.yudao.module.dataforge.service.database.DatabaseService;
 import cn.iocoder.yudao.module.dataforge.service.etl.EtlConnectionResolverAdapter;
 import cn.iocoder.yudao.module.dataforge.service.integration.IntegrationRuntimeProperties;
 import cn.iocoder.yudao.module.dataforge.service.security.ExecutionAccessService;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,6 +21,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -74,8 +77,10 @@ class FullSyncPlanCompilerTest {
         var first = plan.nodes().getFirst();
         assertEquals("SEATUNNEL", first.taskType());
         assertEquals(List.of(first.id()), plan.nodes().getLast().upstream());
-        assertEquals(Set.of("startupScript", "useCustom", "rawScript", "localParams", "resourceList"),
-                first.parameters().keySet());
+        // 键序固定：摘要按它序列化，不能随 JVM 的集合遍历顺序变化。
+        assertEquals(List.of("localParams", "rawScript", "resourceList", "startupScript", "useCustom"),
+                List.copyOf(first.parameters().keySet()));
+        assertFalse(plan.realtime());
         assertEquals("seatunnel.sh", first.parameters().get("startupScript"));
         assertEquals(true, first.parameters().get("useCustom"));
         assertEquals(Map.ofEntries(Map.entry("sourceDatabaseId", "10"), Map.entry("targetDatabaseId", "11"),
@@ -147,9 +152,9 @@ class FullSyncPlanCompilerTest {
     }
 
     @Test
-    void rejectsRetiredEnginesBeforeAccessingDatabase() {
+    void rejectsOtherEnginesBeforeAccessingDatabase() {
         when(runtime.environmentCode("SEATUNNEL")).thenReturn(58L);
-        for (String engine : List.of("DATAX", "DBSWITCH")) {
+        for (String engine : List.of("DATAX", "DBSWITCH", "SPARK", "FLINK")) {
             var config = config();
             config.setEngine(engine);
             assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
@@ -235,6 +240,146 @@ class FullSyncPlanCompilerTest {
         when(databases.getTableMeta(10L, "orders")).thenReturn(source);
         when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
         assertThrows(ServiceException.class, () -> compiler.compile(9L, config()));
+    }
+
+    @Test
+    void fingerprintsFrozenBeforeTheKeyOrderFixStillMatchThePlan() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        var config = config();
+        var plan = compiler.compile(9L, config);
+        var evidence = plan.evidence();
+
+        // 按另一种键序整体序列化，得到修复前某次启动可能冻结下来的摘要。
+        var order = List.of("resourceList", "rawScript", "useCustom", "localParams", "startupScript");
+        var reordered = evidence.nodes().stream().map(node -> {
+            var parameters = new LinkedHashMap<String, Object>();
+            order.forEach(key -> parameters.put(key, node.parameters().get(key)));
+            return new WorkflowDefinitionParameters.Node(node.id(), node.name(), node.taskType(), parameters,
+                    node.upstream(), node.priority());
+        }).toList();
+        var parts = new ArrayList<Object>(evidence.before());
+        parts.add(reordered);
+        parts.addAll(evidence.after());
+        String legacy = DigestUtils.sha256Hex(JsonUtils.toJsonString(parts));
+
+        assertNotEquals(plan.fingerprint(), legacy);
+        assertTrue(plan.frozenAs(legacy));
+        assertTrue(plan.frozenAs(plan.fingerprint()));
+        assertEquals(120, evidence.legacyFingerprints().size());
+        assertTrue(evidence.legacyFingerprints().contains(plan.fingerprint()));
+        assertFalse(plan.frozenAs("0".repeat(64)));
+        assertFalse(plan.frozenAs(null));
+
+        // 计划内容变了，历史摘要也不再匹配。
+        config.setBatchSize(2000);
+        assertFalse(compiler.compile(9L, config).frozenAs(legacy));
+    }
+
+    @Test
+    void realtimeTaskCompilesIntoOneStreamNodeCarryingEveryTable() {
+        useSeaTunnelWorker();
+        when(catalogs.seaTunnelCdcWorkerGroups()).thenReturn(List.of("default"));
+        allowRealtime("POSTGRESQL");
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        tablePair("items", "items");
+        var config = realtime(config());
+        config.setSourceSelectedTables(List.of("orders", "items"));
+        config.setConfigMap(Map.of("orders", target("ods_orders"), "items", target("items")));
+        config.setRetryTimes(3);
+        config.setRetryInterval(2);
+
+        var plan = compiler.compile(9L, config);
+
+        assertTrue(plan.realtime());
+        assertTrue(plan.repeatable());
+        assertNull(plan.evidence());
+        assertEquals(1, plan.nodes().size());
+        var node = plan.nodes().getFirst();
+        assertEquals("stream", node.id());
+        assertEquals("SEATUNNEL", node.taskType());
+        assertEquals(List.of(), node.upstream());
+        assertEquals("seatunnel.sh", node.parameters().get("startupScript"));
+        // 字段与 Worker 启动器的 CDC_PLAN_FIELDS 一一对应；失败重试的间隔换算为秒交给 Zeta。
+        assertEquals(Map.ofEntries(Map.entry("mode", "CDC"), Map.entry("taskId", "9"),
+                Map.entry("sourceDatabaseId", "10"), Map.entry("targetDatabaseId", "11"),
+                Map.entry("sourceProduct", "POSTGRESQL"), Map.entry("targetProduct", "POSTGRESQL"),
+                Map.entry("sourceSchema", "public"), Map.entry("targetSchema", "public"),
+                Map.entry("tables", List.of(Map.of("source", "orders", "target", "ods_orders"),
+                        Map.of("source", "items", "target", "items"))),
+                Map.entry("batchSize", 1000), Map.entry("startupMode", "INITIAL"), Map.entry("syncDelete", false),
+                Map.entry("retryTimes", 3), Map.entry("retryIntervalSeconds", 120)),
+                JsonUtils.parseMap(node.parameters().get("rawScript").toString()));
+        assertTrue(plan.frozenAs(plan.fingerprint()));
+        assertEquals(plan.fingerprint(), compiler.compile(9L, config).fingerprint());
+
+        // 启动方式和删除处理进入冻结的运行计划，发布后改动会被运行前核对拦下。
+        config.setCdcSyncDelete(true);
+        assertNotEquals(plan.fingerprint(), compiler.compile(9L, config).fingerprint());
+        config.setCdcSyncDelete(false);
+        config.setCdcStartupMode("LATEST");
+        assertNotEquals(plan.fingerprint(), compiler.compile(9L, config).fingerprint());
+    }
+
+    @Test
+    void realtimeTaskRequiresACdcWorkerGroupAndExplicitCdcOptionsBeforeAccessingDatabase() {
+        useSeaTunnelWorker();
+        when(catalogs.seaTunnelCdcWorkerGroups()).thenReturn(List.of(), List.of("default"));
+        var config = realtime(config());
+
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+        assertTrue(failure.getMessage().contains("CDC 启动器"));
+        config.setCdcStartupMode(null);
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+        config.setCdcStartupMode("SPECIFIC");
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+        config.setCdcStartupMode("LATEST");
+        config.setCdcSyncDelete(null);
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+
+        verifyNoInteractions(access, connections, databases);
+    }
+
+    @Test
+    void realtimeTaskOnlyRunsBetweenVerifiedProductsAndTablesWithMatchingPrimaryKeys() {
+        useSeaTunnelWorker();
+        when(catalogs.seaTunnelCdcWorkerGroups()).thenReturn(List.of("default"));
+        usePostgresConnections();
+        var products = List.of("POSTGRESQL");
+        var directions = Map.of("POSTGRESQL", products);
+        // 批任务支持的方向不代表实时同步也支持。
+        when(catalogs.products()).thenReturn(
+                new FullSyncProductCatalog.Products(products, products, products, directions),
+                new FullSyncProductCatalog.Products(products, products, products, directions, directions));
+        var config = realtime(config());
+
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+        verifyNoInteractions(databases);
+
+        when(databases.getTableMeta(10L, "orders")).thenReturn(table("orders"));
+        var keyless = table("ods_orders");
+        keyless.setPrimaryKeys(List.of());
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(keyless);
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+        assertTrue(failure.getMessage().contains("实时同步要求来源与目标具有相同的非空主键"));
+    }
+
+    private void allowRealtime(String product) {
+        var products = List.of(product);
+        when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(
+                products, products, products, Map.of(product, products), Map.of(product, products)));
+    }
+
+    private static FullSyncWizardConfigVO realtime(FullSyncWizardConfigVO config) {
+        config.setExecutionMethod("REALTIME");
+        config.setTaskType(1);
+        config.setExecutionStrategy("SERIAL_DISCARD");
+        config.setCdcStartupMode("INITIAL");
+        config.setCdcSyncDelete(false);
+        return config;
     }
 
     private void useSeaTunnelWorker() {

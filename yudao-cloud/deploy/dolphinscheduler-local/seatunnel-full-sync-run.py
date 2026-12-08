@@ -1,15 +1,25 @@
 #!/usr/bin/python3
-"""从 DolphinScheduler 原生 SeaTunnel 节点启动受管批任务：JDBC 读取，写入 JDBC 目标或 Doris。"""
+"""从 DolphinScheduler 原生 SeaTunnel 节点运行整库同步的受管任务。
 
+批任务（手动、周期）：每张表一个节点，在 Worker 本机启动一次 Zeta，JDBC 读取后写入 JDBC 目标或 Doris。
+实时同步（CDC）：整个任务一个节点，向常驻的 Zeta 服务提交一个多表流作业并守护它；
+DS 实例在即作业在，停止 DS 实例时由本程序停止 Zeta 作业。
+"""
+
+import base64
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
-from urllib.parse import parse_qsl, unquote, urlsplit
+import time
+from urllib import error as urlerror
+from urllib import request as urlrequest
+from urllib.parse import parse_qsl, quote as urlquote, unquote, urlencode, urlsplit
 import uuid
 
 
@@ -29,6 +39,35 @@ PLAN_FIELDS = {
     "sourceDatabaseId", "targetDatabaseId", "sourceProduct", "targetProduct", "sourceSchema",
     "sourceTable", "targetSchema", "targetTable", "columns", "batchSize", "upsertKeys",
 }
+# 实时同步：计划的 mode 固定为 CDC，其余字段与批计划不同，两种计划各自按固定字段精确匹配。
+CDC_MODE = "CDC"
+CLUSTER_FILE = Path("/opt/datahub/seatunnel/conf/cluster.json")
+CDC_PLAN_FIELDS = {
+    "mode", "taskId", "sourceDatabaseId", "targetDatabaseId", "sourceProduct", "targetProduct", "sourceSchema",
+    "targetSchema", "tables", "batchSize", "startupMode", "syncDelete", "retryTimes", "retryIntervalSeconds",
+}
+CDC_SOURCES = {"MYSQL": "MySQL-CDC", "POSTGRESQL": "Postgres-CDC"}
+CDC_TARGETS = ("MYSQL", "POSTGRESQL")
+CDC_STARTUP = {"INITIAL": "initial", "LATEST": "latest"}
+# Zeta 作业编号 = 任务编号 × 1000000 + 启动序号；平台按同一公式展示，序号不复用所以编号唯一。
+JOB_ID_SPAN = 1_000_000
+MAX_TASK_ID = (2**63 - 1) // JOB_ID_SPAN - 1
+STREAM_NAME = "dh_full_sync_{task}"
+STREAM_REQUEST = re.compile(r"STREAM_ON:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+STREAM_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
+STREAM_PARAMETERS = {"full_sync_request_id", "full_sync_run", "full_sync_base"}
+TIME_ZONE = re.compile(r"[A-Za-z0-9_+:/-]{1,64}")
+# 恢复时最多回看的历史启动次数：连续这么多次启动都没留下断点时，按没有断点处理。
+RESTORE_LOOKBACK = 20
+ENDED = {"FAILED", "CANCELED", "FINISHED", "SAVEPOINT_DONE", "UNKNOWABLE"}
+POLL_SECONDS = 5
+HEARTBEAT_SECONDS = 300
+UNREACHABLE_SECONDS = 300
+# DS 停止实例时先发 SIGINT，约 10 秒后 SIGTERM，再约 10 秒后 SIGKILL；停止 Zeta 作业必须在此之前完成。
+STOP_WAIT_SECONDS = 15
+PREVIOUS_STOP_WAIT_SECONDS = 60
+SECRET = re.compile(r"(?i)(password|passwd|pwd|secret|token|credential)(\S*?\s*[=:]\s*)\S+")
+URL_USER = re.compile(r"//[^/@\s]+@")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 DATABASE_ID = re.compile(r"[1-9][0-9]{0,18}")
 REQUEST_ID = re.compile(r"full_sync_request_id=RUN:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -270,6 +309,391 @@ def run_engine(config, work):
         return 143
 
 
+class StreamFailure(Exception):
+    """实时同步无法继续；消息直接写入 DS 任务日志，不得包含凭据或引擎原文。"""
+
+
+class ZetaUnreachable(Exception):
+    pass
+
+
+def validate_stream_plan(plan):
+    if plan.keys() != CDC_PLAN_FIELDS:
+        raise InvalidPlan("实时同步计划字段无效")
+    task = plan["taskId"]
+    if not isinstance(task, str) or not DATABASE_ID.fullmatch(task) or int(task) > MAX_TASK_ID:
+        raise InvalidPlan("实时同步计划的任务编号无效")
+    for side in ("source", "target"):
+        database_id = plan[side + "DatabaseId"]
+        if not isinstance(database_id, str) or not DATABASE_ID.fullmatch(database_id) or int(database_id) >= 2**63:
+            raise InvalidPlan("同步计划的数据源编号无效")
+        if not identifier(plan[side + "Schema"]):
+            raise InvalidPlan("同步计划的库名或模式名无效")
+    if plan["sourceProduct"] not in CDC_SOURCES or plan["targetProduct"] not in CDC_TARGETS:
+        raise InvalidPlan("实时同步暂只支持 MySQL、PostgreSQL 来源写入 MySQL、PostgreSQL 目标")
+    tables = plan["tables"]
+    if (not isinstance(tables, list) or not 1 <= len(tables) <= 100
+            or any(not isinstance(item, dict) or item.keys() != {"source", "target"} for item in tables)
+            or not identifiers([item["source"] for item in tables], 1, 100)
+            or not identifiers([item["target"] for item in tables], 1, 100)):
+        raise InvalidPlan("实时同步的表映射无效")
+    if type(plan["batchSize"]) is not int or not 1 <= plan["batchSize"] <= 10000:
+        raise InvalidPlan("批次大小须为 1 至 10000")
+    if plan["startupMode"] not in CDC_STARTUP or type(plan["syncDelete"]) is not bool:
+        raise InvalidPlan("实时同步的启动方式或删除处理方式无效")
+    if (type(plan["retryTimes"]) is not int or not 0 <= plan["retryTimes"] <= 1000
+            or type(plan["retryIntervalSeconds"]) is not int or not 0 <= plan["retryIntervalSeconds"] <= 604800):
+        raise InvalidPlan("实时同步的失败重试设置无效")
+
+
+def make_stream_job(plan, bindings):
+    """生成提交给 Zeta 的多表 CDC 作业；凭据只进入提交请求，不落盘、不写日志。"""
+    if not isinstance(bindings, dict):
+        raise InvalidPlan("Worker 数据连接配置无效")
+    source, source_endpoint = connection(bindings, plan, "source")
+    sink, target_endpoint = connection(bindings, plan, "target")
+    routes = [(item["source"], item["target"]) for item in plan["tables"]]
+    if source_endpoint == target_endpoint and any(origin == target for origin, target in routes):
+        raise InvalidPlan("来源和目标是同一个物理表")
+    task = plan["taskId"]
+    name = STREAM_NAME.format(task=task)
+    product = plan["sourceProduct"]
+    source_schema = plan["sourceSchema"]
+    # CDC 连接器用完整路径标识表：MySQL 是 库.表，PostgreSQL 是 库.模式.表。
+    if product == "POSTGRESQL":
+        database = source_endpoint[3].lstrip("/")
+        if not identifier(database):
+            raise InvalidPlan("实时同步要求 PostgreSQL 库名为普通英文标识符")
+        prefix = f"{database}.{source_schema}."
+    else:
+        database = source_schema
+        prefix = f"{database}."
+    reader = {"plugin_name": CDC_SOURCES[product], "plugin_output": "changes", "url": source["url"],
+              "username": source["username"], "password": source["password"], "database-names": [database],
+              "table-names": [prefix + origin for origin, _ in routes],
+              "startup.mode": CDC_STARTUP[plan["startupMode"]], "schema-changes.enabled": False}
+    binding = bindings[plan["sourceDatabaseId"]]
+    zone = binding.get("serverTimeZone")
+    if zone is not None:
+        if not isinstance(zone, str) or not TIME_ZONE.fullmatch(zone):
+            raise InvalidPlan("Worker 绑定的 serverTimeZone 无效")
+        reader["server-time-zone"] = zone
+    if product == "POSTGRESQL":
+        # 复制槽和发布按任务命名，一个任务只占一个槽；发布只包含本任务的表，不要求超级用户。
+        reader.update({"slot.name": name, "decoding.plugin.name": "pgoutput",
+                       "debezium": {"publication.name": name, "publication.autocreate.mode": "filtered"}})
+    else:
+        # 同一来源上的每个读取端需要不同的 server-id；取值须在 MySQL 允许的 32 位范围内。
+        reader["server-id"] = str(1_500_000_000 + int(task) % 1_000_000_000)
+    transforms = []
+    stage = "changes"
+    renamed = [(origin, target) for origin, target in routes if origin != target]
+    if renamed:
+        # 只改写名称不同的表，逐表精确匹配；未列出的表保持原名。
+        transforms.append({"plugin_name": "TableRename", "plugin_input": stage, "plugin_output": "renamed",
+                           "table_transform": [
+                               {"table_path": prefix + origin,
+                                "replacements_with_regex": [{"replace_from": f"^{origin}$", "replace_to": target}]}
+                               for origin, target in renamed]})
+        stage = "renamed"
+    if not plan["syncDelete"]:
+        transforms.append({"plugin_name": "FilterRowKind", "plugin_input": stage, "plugin_output": "kept",
+                           "exclude_kinds": ["DELETE"]})
+        stage = "kept"
+    target_schema = plan["targetSchema"]
+    if plan["targetProduct"] == "POSTGRESQL":
+        target_database = target_endpoint[3].lstrip("/")
+        table = target_schema + ".${table_name}"
+    else:
+        target_database = target_schema
+        table = "${table_name}"
+    # 目标表必须已存在；按主键写入，断点恢复后的重放不会产生重复行。
+    sink.update({"plugin_input": stage, "generate_sink_sql": True, "database": target_database, "table": table,
+                 "primary_keys": ["${primary_key}"], "enable_upsert": True, "batch_size": plan["batchSize"],
+                 "max_retries": 0, "schema_save_mode": "ERROR_WHEN_SCHEMA_NOT_EXIST",
+                 "data_save_mode": "APPEND_DATA"})
+    env = {"job.mode": "STREAMING", "job.name": name, "parallelism": 1, "checkpoint.interval": 10000,
+           "checkpoint.retain-after-job-cancelled": True, "job.retry.times": plan["retryTimes"],
+           "job.retry.interval.seconds": plan["retryIntervalSeconds"]}
+    return {"env": env, "source": [reader], "transform": transforms, "sink": [sink]}
+
+
+def stream_parameters(args):
+    """DS 把启动参数逐个放到 -i 后面，顺序不固定；只接受平台生成的三个参数。"""
+    if len(args) != 6 or any(args[index] != "-i" for index in (0, 2, 4)):
+        raise InvalidPlan("调度参数不符合实时同步约定")
+    values = {}
+    for item in (args[1], args[3], args[5]):
+        key, separator, value = item.partition("=")
+        if not separator or key in values:
+            raise InvalidPlan("调度参数不符合实时同步约定")
+        values[key] = value
+    if (values.keys() != STREAM_PARAMETERS or not STREAM_REQUEST.fullmatch(values["full_sync_request_id"])
+            or not STREAM_NUMBER.fullmatch(values["full_sync_run"])
+            or not STREAM_NUMBER.fullmatch(values["full_sync_base"])):
+        raise InvalidPlan("调度参数不符合实时同步约定")
+    run, base = int(values["full_sync_run"]), int(values["full_sync_base"])
+    if base > run:
+        raise InvalidPlan("调度参数不符合实时同步约定")
+    return run, base
+
+
+def safe_text(value):
+    """引擎错误可能回显连接地址或作业配置：只取首行，脱敏并截断。"""
+    line = next((part.strip() for part in str(value).splitlines() if part.strip()), "")
+    line = URL_USER.sub("//***@", SECRET.sub(r"\1\2***", line))
+    return line[:300]
+
+
+class NoRedirect(urlrequest.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+class Zeta:
+    """常驻 Zeta 服务的 REST 接口；只使用提交、查询和停止三个操作。"""
+
+    def __init__(self, cluster):
+        if not isinstance(cluster, dict) or not cluster.keys() <= {"restUrl", "username", "password", "caFile"}:
+            raise InvalidPlan("Worker 的 Zeta 服务配置无效")
+        url = cluster.get("restUrl")
+        if not isinstance(url, str) or any(ord(ch) < 33 for ch in url):
+            raise InvalidPlan("Worker 未配置 Zeta 服务地址")
+        address = urlsplit(url)
+        if (address.scheme not in ("http", "https") or not address.hostname or address.username is not None
+                or address.password is not None or address.query or address.fragment):
+            raise InvalidPlan("Zeta 服务地址须为不含账号和参数的 http 或 https 地址")
+        self.base = url.rstrip("/")
+        username, password = cluster.get("username"), cluster.get("password")
+        if (username is None) != (password is None) or username is not None and (
+                not isinstance(username, str) or not username or not isinstance(password, str)):
+            raise InvalidPlan("Zeta 服务账号须与口令同时配置")
+        self.authorization = None
+        if username is not None:
+            token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+            self.authorization = "Basic " + token
+        ca_file = cluster.get("caFile")
+        if ca_file is not None and (not isinstance(ca_file, str) or address.scheme != "https"):
+            raise InvalidPlan("caFile 只用于 https 的 Zeta 服务地址")
+        # 直连 Zeta：不读取 Worker 环境里的代理设置，也不跟随跳转，账号只发给 cluster.json 写明的地址。
+        handlers = [urlrequest.ProxyHandler({}), NoRedirect()]
+        if address.scheme == "https":
+            handlers.append(urlrequest.HTTPSHandler(context=ssl.create_default_context(cafile=ca_file)))
+        self.opener = urlrequest.build_opener(*handlers)
+
+    def call(self, method, path, body=None):
+        """返回 (HTTP 状态, 解析后的 JSON 或 None)；连接不上抛出 ZetaUnreachable。"""
+        headers = {"Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=True).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if self.authorization:
+            headers["Authorization"] = self.authorization
+        request = urlrequest.Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=20) as response:
+                status, raw = response.status, response.read(4 * 1024 * 1024)
+        except urlerror.HTTPError as failure:
+            status, raw = failure.code, failure.read(1024 * 1024)
+        except (urlerror.URLError, OSError) as failure:
+            raise ZetaUnreachable() from failure
+        try:
+            return status, json.loads(raw)
+        except ValueError:
+            return status, None
+
+    def status(self, job):
+        """返回 (作业状态, 脱敏后的错误首行)；Zeta 没有该作业的记录时状态为 None。"""
+        code, body = self.call("GET", f"/job-info/{job}")
+        if code in (401, 403):
+            raise StreamFailure("Zeta 服务拒绝了 Worker 的账号，请核对 cluster.json")
+        if code != 200 or not isinstance(body, dict):
+            raise ZetaUnreachable()
+        state = body.get("jobStatus")
+        if str(body.get("jobId", "")) != str(job) or not isinstance(state, str) or not state:
+            return None, ""
+        return state, safe_text(body.get("errorMsg") or "")
+
+    def submit(self, job, config, name, restore_from=None):
+        """提交作业。返回 True 表示已受理；按断点恢复而来源作业没有可用断点时返回 False。"""
+        query = {"jobId": str(job), "jobName": name}
+        if restore_from is not None:
+            query.update({"restoreMode": "CHECKPOINT", "restoreSourceJobId": str(restore_from)})
+        code, body = self.call("POST", "/submit-job?" + urlencode(query, quote_via=urlquote), config)
+        if code == 200 and isinstance(body, dict) and str(body.get("jobId", "")) == str(job):
+            return True
+        if code in (401, 403):
+            raise StreamFailure("Zeta 服务拒绝了 Worker 的账号，请核对 cluster.json")
+        message = body.get("message") if isinstance(body, dict) else None
+        if restore_from is not None and isinstance(message, str) and "No checkpoint found" in message:
+            return False
+        raise StreamFailure("Zeta 未受理作业：" + (safe_text(message) or f"HTTP {code}"))
+
+    def stop(self, job, savepoint):
+        code, _ = self.call("POST", "/stop-job", {"jobId": job, "isStopWithSavePoint": savepoint})
+        return code == 200
+
+
+class StopFlag:
+    def __init__(self):
+        self.requested = False
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(signum, self.request)
+
+    def request(self, _signum, _frame):
+        self.requested = True
+
+    def wait(self, seconds):
+        """分段等待，收到停止信号立即返回 True。"""
+        deadline = time.monotonic() + seconds
+        while not self.requested and time.monotonic() < deadline:
+            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        return self.requested
+
+
+def end_job(zeta, job, seconds, pause):
+    """停止作业并等它结束，返回是否已确认结束。
+
+    先带保存点停止；保存点是异步的，作业还在读全量或状态异常时可能迟迟停不下来，
+    等到一半时间仍未结束就直接取消，取消后保留的普通断点同样可以恢复。
+    """
+    started = time.monotonic()
+    cancelled = not zeta.stop(job, True)
+    if cancelled:
+        zeta.stop(job, False)
+    while True:
+        state, _ = zeta.status(job)
+        if state is None or state in ENDED:
+            return True
+        elapsed = time.monotonic() - started
+        if elapsed >= seconds:
+            return False
+        if not cancelled and elapsed >= seconds / 2:
+            cancelled = True
+            zeta.stop(job, False)
+        pause(1)
+
+
+def ensure_ended(zeta, job, flag):
+    """启动新作业前确认旧作业不再读写；仍在运行就停止它，一个任务任何时刻只允许一个作业。"""
+    state, _ = zeta.status(job)
+    if state is None or state in ENDED:
+        return
+
+    def pause(seconds):
+        if flag.wait(seconds):
+            raise StreamFailure("启动过程中收到停止请求")
+
+    print(f"SeaTunnel 上一次启动的作业 {job} 仍为 {state}，先停止它", flush=True)
+    if not end_job(zeta, job, PREVIOUS_STOP_WAIT_SECONDS, pause):
+        raise StreamFailure(f"上一次启动的作业 {job} 未能停止，请在 Zeta 上处理后再启动")
+
+
+def start_stream(zeta, config, name, task, run, base, flag):
+    """按启动序号提交作业：本次序号的作业已在运行就接管，否则从最近的断点恢复，没有断点才全新启动。"""
+    job = task * JOB_ID_SPAN + run
+    state, _ = zeta.status(job)
+    if state is not None:
+        if state in ENDED:
+            raise StreamFailure(f"作业 {job} 已结束（{state}），请在平台重新启动")
+        print(f"SeaTunnel 接管已在运行的实时同步作业 {job}", flush=True)
+        return job
+    # 之前每次启动对应一个作业，从近到远找出留有断点的那一个；base 之前的属于已放弃的断点链，只确认停止。
+    oldest = max(1, run - RESTORE_LOOKBACK)
+    for previous in range(run - 1, oldest - 1, -1):
+        source = task * JOB_ID_SPAN + previous
+        ensure_ended(zeta, source, flag)
+        if previous < base:
+            continue
+        if zeta.submit(job, config, name, restore_from=source):
+            print(f"SeaTunnel 实时同步作业 {job} 已提交，从作业 {source} 的断点继续", flush=True)
+            return job
+    if not zeta.submit(job, config, name):
+        raise StreamFailure("Zeta 未受理作业")
+    reason = "重新开始" if run == base else "没有找到可恢复的断点"
+    print(f"SeaTunnel 实时同步作业 {job} 已提交（{reason}，按任务的启动方式读取）", flush=True)
+    return job
+
+
+def guard_stream(zeta, job, flag):
+    """守护作业直到它结束或收到停止信号；返回本程序的退出状态。"""
+    unreachable_since = None
+    missing = 0
+    last_state = None
+    reported = time.monotonic()
+    while True:
+        if flag.wait(POLL_SECONDS):
+            return stop_stream(zeta, job)
+        try:
+            state, problem = zeta.status(job)
+        except ZetaUnreachable:
+            unreachable_since = unreachable_since or time.monotonic()
+            if time.monotonic() - unreachable_since >= UNREACHABLE_SECONDS:
+                print("SeaTunnel 持续无法访问 Zeta 服务，作业状态未知；请核对 Zeta 后在平台重新启动", file=sys.stderr)
+                return 1
+            continue
+        unreachable_since = None
+        if state is None:
+            # Zeta 重启且未持久化作业信息时会查不到；连续多次才认定，避免把瞬时空响应当成作业丢失。
+            missing += 1
+            if missing >= 3:
+                print(f"SeaTunnel 在 Zeta 上找不到作业 {job}，请在平台重新启动以从断点继续", file=sys.stderr)
+                return 1
+            continue
+        missing = 0
+        if state in ENDED:
+            detail = f"：{problem}" if problem else ""
+            print(f"SeaTunnel 实时同步作业 {job} 已结束，状态={state}{detail}", file=sys.stderr)
+            return 1
+        if state != last_state or time.monotonic() - reported >= HEARTBEAT_SECONDS:
+            print(f"SeaTunnel 实时同步作业 {job} 状态={state}", flush=True)
+            last_state, reported = state, time.monotonic()
+
+
+def stop_stream(zeta, job):
+    """收到 DS 的停止信号：停止 Zeta 作业，并在 DS 强杀本进程前尽量确认结果。"""
+    try:
+        if end_job(zeta, job, STOP_WAIT_SECONDS, time.sleep):
+            print(f"SeaTunnel 实时同步作业 {job} 已停止", file=sys.stderr)
+            return 143
+    except (ZetaUnreachable, StreamFailure):
+        print(f"SeaTunnel 未能确认作业 {job} 已停止，请在 Zeta 上核对", file=sys.stderr)
+        return 143
+    print(f"SeaTunnel 已请求停止作业 {job}，Zeta 仍在收尾；下次启动前会再次确认", file=sys.stderr)
+    return 143
+
+
+def run_stream(plan, args):
+    validate_stream_plan(plan)
+    run, base = stream_parameters(args)
+    try:
+        config = make_stream_job(plan, read_json(BINDINGS_FILE, 256 * 1024))
+        zeta = Zeta(read_json(CLUSTER_FILE, 64 * 1024))
+    except InvalidPlan:
+        raise
+    except (OSError, ValueError, RecursionError):
+        print("SeaTunnel 无法读取 Worker 上的数据连接配置或 Zeta 服务配置", file=sys.stderr)
+        return 2
+    flag = StopFlag()
+    task = int(plan["taskId"])
+    try:
+        job = start_stream(zeta, config, STREAM_NAME.format(task=task), task, run, base, flag)
+        return guard_stream(zeta, job, flag)
+    except ZetaUnreachable:
+        print("SeaTunnel 无法访问 Zeta 服务，请核对 cluster.json 中的地址和网络", file=sys.stderr)
+        return 1
+    except StreamFailure as failure:
+        print(f"SeaTunnel {failure}", file=sys.stderr)
+        return 1
+
+
+def plan_path(args):
+    if len(args) < 2 or args[0] not in ("--config", "-c"):
+        raise InvalidPlan("需要 DolphinScheduler 生成的受管同步计划")
+    return Path(args[1])
+
+
 def config_path(args):
     if len(args) not in (2, 4) or args[0] not in ("--config", "-c"):
         raise InvalidPlan("需要 DolphinScheduler 生成的受管同步计划")
@@ -282,7 +706,10 @@ def config_path(args):
 def main(args):
     try:
         os.umask(0o077)
-        plan = read_json(config_path(args), 128 * 1024)
+        plan = read_json(plan_path(args), 128 * 1024)
+        if isinstance(plan, dict) and plan.get("mode") == CDC_MODE:
+            return run_stream(plan, args[2:])
+        config_path(args)
         validate_plan(plan)
         job = make_job(plan, read_json(BINDINGS_FILE, 256 * 1024))
         with (tempfile.TemporaryDirectory(prefix="datahub-seatunnel-", dir="/dev/shm") as secret,

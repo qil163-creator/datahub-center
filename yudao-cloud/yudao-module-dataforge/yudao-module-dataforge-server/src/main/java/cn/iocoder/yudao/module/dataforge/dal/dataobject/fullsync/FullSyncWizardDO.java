@@ -31,17 +31,11 @@ public class FullSyncWizardDO extends BaseDO {
 
     private String executionMode;
 
-    private Long dataAccessId;
-
     private Long dsProjectCode;
 
     private String dsWorkerGroup;
 
     private String dsTenantCode;
-
-    private Long dsSourceDatasourceCode;
-
-    private Long dsTargetDatasourceCode;
 
     private Long dsWorkflowCode;
 

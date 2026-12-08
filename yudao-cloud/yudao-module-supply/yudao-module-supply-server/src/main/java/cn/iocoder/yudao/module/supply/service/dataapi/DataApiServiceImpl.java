@@ -393,6 +393,13 @@ public class DataApiServiceImpl implements DataApiService {
         return view;
     }
 
+    /** 叠加保存草稿，并补全 ETL 批次配置的派生字段；与试调、发布预检使用同一份待发布配置。 */
+    private DataApiDO preparedDraft(DataApiDO dataApi) {
+        DataApiDO draft = overlayDraft(dataApi);
+        return DataApiDO.CONFIG_TYPE_ETL_BATCH.equals(draft.getConfigType())
+                ? DataApiEtlBatchService.applyPrepared(draft, etlBatches.prepare(draft, false)) : draft;
+    }
+
     /**
      * 解析快照。
      *
@@ -636,11 +643,7 @@ public class DataApiServiceImpl implements DataApiService {
                 && securityFrameworkService.hasAnyPermissions("supply:data-api:query", "supply:data-api:publish")) {
             DataApiDO persisted = dataApiMapper.selectById(submittedId);
             if (persisted != null) {
-                DataApiDO draft = overlayDraft(persisted);
-                if (DataApiDO.CONFIG_TYPE_ETL_BATCH.equals(draft.getConfigType())) {
-                    draft = DataApiEtlBatchService.applyPrepared(draft, etlBatches.prepare(draft, false));
-                }
-                if (DataApiContract.configHash(draft).equals(result.getConfigHash())
+                if (DataApiContract.configHash(preparedDraft(persisted)).equals(result.getConfigHash())
                         && apiLogMapper.associateDraftTest(submittedId, result.getTestRunNo(), result.getConfigHash()) == 1) {
                     result.setTestedDraftRevision(Objects.requireNonNullElse(persisted.getDraftRevision(), 0));
                 }
@@ -654,10 +657,7 @@ public class DataApiServiceImpl implements DataApiService {
         DataApiDO current = validateDataApiExists(reqVO.getId());
         assertRowVersion(current, reqVO.getExpectedRowVersion());
         assertDraftRevision(current, reqVO.getExpectedDraftRevision());
-        var draft = overlayDraft(current);
-        if (DataApiDO.CONFIG_TYPE_ETL_BATCH.equals(draft.getConfigType())) {
-            draft = DataApiEtlBatchService.applyPrepared(draft, etlBatches.prepare(draft, false));
-        }
+        var draft = preparedDraft(current);
         validateConfigComplete(draft);
         var activeRelease = current.getActiveReleaseId() == null ? null
                 : dataApiReleaseMapper.selectById(current.getActiveReleaseId());

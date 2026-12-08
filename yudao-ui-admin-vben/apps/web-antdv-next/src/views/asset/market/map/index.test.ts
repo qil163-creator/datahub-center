@@ -126,9 +126,6 @@ vi.mock('../modules/publish-form.vue', () => ({
 vi.mock('../../tag/modules/form.vue', () => ({
   default: { render: () => null },
 }));
-vi.mock('./modules/category-form.vue', () => ({
-  default: { render: () => null },
-}));
 vi.mock('@vben/common-ui', () => {
   const box = defineComponent({
     setup:

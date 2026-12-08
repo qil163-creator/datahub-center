@@ -335,9 +335,9 @@ class RunAlertMapperPostgreSqlTest {
         migrate();
         db.update("""
                 INSERT INTO dh_dataforge_full_sync_wizard(id,execution_mode,ds_project_code,ds_workflow_code,ds_instance_id,ds_schedule_id)
-                VALUES (17,'DOLPHIN_DBSWITCH',514,883,NULL,NULL),
-                       (18,'DOLPHIN_DATAX',514,884,43,NULL),
-                       (19,'DOLPHIN_DBSWITCH',514,NULL,NULL,NULL)
+                VALUES (17,'DOLPHIN_SEATUNNEL',514,883,NULL,NULL),
+                       (18,'DOLPHIN_SEATUNNEL',514,884,43,NULL),
+                       (19,'DOLPHIN_SEATUNNEL',514,NULL,NULL,NULL)
                 """);
         assertEquals(List.of(17L), mapper.selectFullSyncProbes(1));
         mapper.markFullSyncProbed(17L);

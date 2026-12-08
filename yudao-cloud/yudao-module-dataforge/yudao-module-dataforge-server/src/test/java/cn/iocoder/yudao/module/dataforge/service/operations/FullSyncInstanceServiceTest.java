@@ -19,9 +19,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DB_SWITCH;
-import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX;
-import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DBSWITCH;
 import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_SEATUNNEL;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,7 +41,8 @@ class FullSyncInstanceServiceTest {
         when(scheduler.executor()).thenReturn(executor);
         when(scheduler.log()).thenReturn(logs);
         wizard.setId(17L);
-        wizard.setExecutionMode(EXECUTION_MODE_DOLPHIN_DATAX);
+        wizard.setExecutionMode(EXECUTION_MODE_DOLPHIN_SEATUNNEL);
+        wizard.setConfigJson("{\"executionMethod\":\"CRON\"}");
         wizard.setDsProjectCode(123L);
         wizard.setDsWorkflowCode(9007199254740993L);
         when(mapper.selectById(17L)).thenReturn(wizard);
@@ -83,7 +81,6 @@ class FullSyncInstanceServiceTest {
 
     @Test
     void readsOnlyMatchingTaskLogsAndRedactsSecrets() {
-        wizard.setExecutionMode(EXECUTION_MODE_DOLPHIN_DBSWITCH);
         when(workflows.queryWorkflowInstanceById(123L, 8)).thenReturn(JSONUtil.parseObj("""
                 {"code":0,"data":{"id":8,"projectCode":123,"workflowDefinitionCode":"9007199254740993"}}
                 """));
@@ -100,7 +97,6 @@ class FullSyncInstanceServiceTest {
 
     @Test
     void exposesDsStateAndStopCapabilityWithoutPromotingStopToTerminal() {
-        wizard.setExecutionMode(EXECUTION_MODE_DOLPHIN_DBSWITCH);
         when(workflows.queryWorkflowInstanceList(eq(123L), any())).thenReturn(JSONUtil.parseObj("""
                 {"code":0,"data":{"total":4,"totalList":[
                   {"id":8,"projectCode":123,"workflowDefinitionCode":"9007199254740993","state":"READY_STOP"},
@@ -119,10 +115,8 @@ class FullSyncInstanceServiceTest {
         assertFalse(result.get(3).canStop());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {EXECUTION_MODE_DOLPHIN_DATAX, EXECUTION_MODE_DOLPHIN_DBSWITCH, EXECUTION_MODE_DOLPHIN_SEATUNNEL})
-    void requestsStopForAnOwnedRunningInstance(String mode) {
-        wizard.setExecutionMode(mode);
+    @Test
+    void requestsStopForAnOwnedRunningInstance() {
         stubOwnedInstance("RUNNING_EXECUTION");
         when(executor.controlWorkflowInstance(123L, 8, "STOP")).thenReturn(JSONUtil.parseObj("{\"code\":0}"));
 
@@ -146,12 +140,32 @@ class FullSyncInstanceServiceTest {
     }
 
     @Test
-    void legacyDbSwitchDoesNotQueryOrControlDs() {
-        wizard.setExecutionMode(EXECUTION_MODE_DB_SWITCH);
+    void unpublishedTaskDoesNotQueryOrControlDs() {
+        wizard.setDsWorkflowCode(null);
 
         assertTrue(service.page(17L, new PageParam()).getList().isEmpty());
         assertThrows(ServiceException.class, () -> service.stop(17L, 8));
         verifyNoInteractions(workflows, executor);
+    }
+
+    @Test
+    void realtimeInstancesAreListedButStoppedOnlyThroughTheTaskSwitch() {
+        wizard.setConfigJson("{\"executionMethod\":\"REALTIME\",\"taskType\":1}");
+        when(workflows.queryWorkflowInstanceList(eq(123L), any())).thenReturn(JSONUtil.parseObj("""
+                {"code":0,"data":{"total":2,"totalList":[
+                  {"id":8,"projectCode":123,"workflowDefinitionCode":"9007199254740993","state":"RUNNING_EXECUTION"},
+                  {"id":7,"projectCode":123,"workflowDefinitionCode":"9007199254740993","state":"FAILURE"}]}}
+                """));
+
+        var result = service.page(17L, new PageParam()).getList();
+
+        assertEquals("RUNNING", result.get(0).status());
+        assertFalse(result.get(0).canStop());
+        assertEquals("FAILURE", result.get(1).status());
+        var failure = assertThrows(ServiceException.class, () -> service.stop(17L, 8));
+        assertTrue(failure.getMessage().contains("实时同步请在任务列表使用停止"));
+        verify(workflows, never()).queryWorkflowInstanceById(any(), any());
+        verifyNoInteractions(executor);
     }
 
     @ParameterizedTest

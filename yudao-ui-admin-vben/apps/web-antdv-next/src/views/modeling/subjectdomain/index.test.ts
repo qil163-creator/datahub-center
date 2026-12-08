@@ -87,13 +87,6 @@ vi.mock('#/api/modeling/subjectdomain', () => ({
   updateSubjectDomainStatus: vi.fn(),
 }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
-vi.mock('./data', () => ({
-  useGridColumns: () => [],
-  useGridFormSchema: () => [],
-}));
-vi.mock('../dwlayer/modules/text-ellipsis-cell.vue', () => ({
-  default: () => null,
-}));
 vi.mock('./modules/form.vue', () => ({ default: () => null }));
 
 let app: App | undefined;

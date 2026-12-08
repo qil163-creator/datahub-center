@@ -51,16 +51,23 @@ public class FullSyncWizardController {
         var workerGroups = catalog.seaTunnelWorkerGroups();
         boolean available = !workerGroups.isEmpty() && !products.sourceProducts().isEmpty();
         return success(List.of(new EngineCapability(FullSyncProductCatalog.ENGINE, available,
-                available ? "由 DolphinScheduler 原生 SeaTunnel 节点运行 SeaTunnel Zeta；手动任务向已有目标表追加，周期任务按主键写入"
+                available ? "由 DolphinScheduler 原生 SeaTunnel 节点运行 SeaTunnel Zeta；手动任务向已有目标表追加，周期任务和实时同步按主键写入"
                         : "请配置 SeaTunnel 运行程序、专用 DS 环境、受管 Worker 分组和数据连接",
                 workerGroups, products.sourceProducts(), products.targetProducts(),
-                products.periodicTargetProducts(), products.targetsBySource())));
+                products.periodicTargetProducts(), products.targetsBySource(),
+                catalog.seaTunnelCdcWorkerGroups(), products.realtimeTargetsBySource())));
     }
 
-    /** 整库同步只有 SeaTunnel 一个执行引擎，保留列表形态以兼容既有接口契约。 */
+    /**
+     * 整库同步只有 SeaTunnel 一个执行引擎，保留列表形态以兼容既有接口契约。
+     *
+     * <p>realtimeWorkerGroups 为空或 realtimeTargetsBySource 不含所选方向时，不能选择实时同步。</p>
+     */
     public record EngineCapability(String code, boolean available, String description, List<String> workerGroups,
                                    List<String> sourceProducts, List<String> targetProducts,
-                                   List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource) {
+                                   List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource,
+                                   List<String> realtimeWorkerGroups,
+                                   Map<String, List<String>> realtimeTargetsBySource) {
     }
 
     @DeleteMapping("/{id}")
@@ -155,6 +162,17 @@ public class FullSyncWizardController {
         return success(wizardService.run(id, req));
     }
 
+    @PostMapping("/{id}/stream")
+    @LogRecord(type = "数据开发-整库同步", subType = "启停实时同步", bizNo = "{{#id}}",
+            success = "将整库同步【{getFullSyncWizardName{#id}}】的实时同步设置为【{{#req.enabled}}】，重新同步【{{(#req.reset) ?: false}}】",
+            extra = "BUSINESS_OPERATION", successCondition = "{{#_ret.code == 0}}")
+    @Operation(summary = "启动或停止实时同步；启动时可选择放弃断点重新同步")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:run')")
+    public CommonResult<FullSyncWizardRespVO> stream(@PathVariable("id") Long id,
+            @Valid @RequestBody FullSyncWizardCommandReqVO req) {
+        return success(wizardService.stream(id, req));
+    }
+
     @PostMapping("/{id}/offline")
     @LogRecord(type = "数据开发-整库同步", subType = "下线", bizNo = "{{#id}}",
             success = "下线了整库同步【{getFullSyncWizardName{#id}}】",
@@ -167,7 +185,7 @@ public class FullSyncWizardController {
     }
 
     @PostMapping("/{id}/reconcile")
-    @Operation(summary = "核对整库同步工作流、调度或人工实例的未知回执")
+    @Operation(summary = "核对整库同步工作流、调度、人工实例或实时启停的未知回执")
     @PreAuthorize("@ss.hasPermission('dataforge:full-sync:release')")
     public CommonResult<FullSyncWizardRespVO> reconcile(@PathVariable("id") Long id,
             @Valid @RequestBody FullSyncWizardCommandReqVO req) {

@@ -37,6 +37,30 @@ class PostgresDiagnosticNativeTest {
     }
 
     @Test
+    void tablesWithoutFullReplicaIdentityAreListedByExactName() throws Exception {
+        String schema = "diag_cdc_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = open(); var statement = connection.createStatement()) {
+            statement.execute("CREATE SCHEMA " + schema);
+            try {
+                statement.execute("CREATE TABLE " + schema + ".keyed (id bigint PRIMARY KEY, name text)");
+                statement.execute("CREATE TABLE " + schema + ".full_row (id bigint PRIMARY KEY, name text)");
+                statement.execute("ALTER TABLE " + schema + ".full_row REPLICA IDENTITY FULL");
+                statement.execute("CREATE TABLE " + schema + ".not_asked (id bigint PRIMARY KEY)");
+                assertEquals(java.util.List.of("keyed"), database.probeCdcTablesWithoutFullRowImage(connection, schema,
+                        java.util.List.of("full_row", "keyed", "missing_table"), 2));
+                assertEquals(java.util.List.of(), database.probeCdcTablesWithoutFullRowImage(connection, schema,
+                        java.util.List.of("full_row"), 2));
+                assertEquals(java.util.List.of(), database.probeCdcTablesWithoutFullRowImage(connection, schema,
+                        java.util.List.of(), 2));
+                assertEquals("22023", assertThrows(SQLException.class, () -> database
+                        .probeCdcTablesWithoutFullRowImage(connection, " ", java.util.List.of("keyed"), 2)).getSQLState());
+            } finally {
+                statement.execute("DROP SCHEMA " + schema + " CASCADE");
+            }
+        }
+    }
+
+    @Test
     void namespaceDenialIsNotConfusedWithCatalogVisibility() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String schema = "diag_" + suffix;

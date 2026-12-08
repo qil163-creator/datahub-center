@@ -1,8 +1,17 @@
+import contextlib
+import http.server
 import importlib.util
+import io
 import json
 from pathlib import Path
+import signal
+import socketserver
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 
 spec = importlib.util.spec_from_file_location("runner", Path(__file__).with_name("seatunnel-full-sync-run.py"))
@@ -177,6 +186,453 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
                       ["--master", "cluster"], accepted + ["-i", "other=value"]):
             with self.assertRaises(runner.InvalidPlan):
                 runner.config_path(args + extra)
+
+
+class LocalServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # 标准实现会反查本机域名，在没有解析记录的机器上每次要等几百毫秒。
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class FakeZeta:
+    """只实现启动器用到的提交、查询、停止三个接口。
+
+    jobs 的值是状态序列，每查询一次前进一格，最后一个状态保持不变；checkpoints 是留有可恢复断点的作业。
+    """
+
+    def __init__(self, credentials=None):
+        self.jobs = {}
+        self.errors = {}
+        self.checkpoints = set()
+        self.submits = []
+        self.stops = []
+        self.savepoint_stops = True
+        self.down = False
+        self.rejection = None
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, status, body):
+                data = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def refused(self):
+                if fake.down:
+                    self.reply(503, {"status": "fail", "message": "starting"})
+                    return True
+                if credentials is not None and self.headers.get("Authorization") != credentials:
+                    self.reply(401, {"status": "fail", "message": "unauthorized"})
+                    return True
+                return False
+
+            def do_GET(self):
+                if self.refused():
+                    return
+                job = int(self.path.rsplit("/", 1)[1])
+                states = fake.jobs.get(job)
+                if not states:
+                    self.reply(200, {"jobId": ""})
+                    return
+                state = states[0] if len(states) == 1 else states.pop(0)
+                self.reply(200, {"jobId": str(job), "jobName": "any", "jobStatus": state,
+                                 "errorMsg": fake.errors.get(job)})
+
+            def do_POST(self):
+                if self.refused():
+                    return
+                address = urlsplit(self.path)
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if address.path == "/stop-job":
+                    job, savepoint = body["jobId"], body["isStopWithSavePoint"]
+                    fake.stops.append((job, savepoint))
+                    if job in fake.jobs and (not savepoint or fake.savepoint_stops):
+                        fake.jobs[job] = ["SAVEPOINT_DONE" if savepoint else "CANCELED"]
+                    self.reply(200, {"jobId": job})
+                    return
+                query = {key: values[0] for key, values in parse_qs(address.query).items()}
+                fake.submits.append((query, body))
+                if fake.rejection is not None:
+                    self.reply(400, {"status": "fail", "message": fake.rejection})
+                    return
+                source = query.get("restoreSourceJobId")
+                if source is not None and int(source) not in fake.checkpoints:
+                    self.reply(400, {"status": "fail", "message":
+                                     f"No checkpoint found for jobId={query['jobId']}, restoreMode=CHECKPOINT"})
+                    return
+                fake.jobs[int(query["jobId"])] = ["RUNNING"]
+                self.reply(200, {"jobId": int(query["jobId"]), "jobName": query["jobName"]})
+
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class Flag:
+    """代替信号处理：第 stop_at 次等待时模拟 DS 发来的停止信号，等待本身不耗时。"""
+
+    def __init__(self, stop_at=None):
+        self.waits = 0
+        self.stop_at = stop_at
+
+    def wait(self, _seconds):
+        self.waits += 1
+        return self.stop_at is not None and self.waits >= self.stop_at
+
+
+class SeaTunnelStreamRunnerTest(unittest.TestCase):
+    TASK = 42
+    REQUEST = "full_sync_request_id=STREAM_ON:c03875f2-decf-46fa-ae53-9168df635f8c"
+
+    def setUp(self):
+        self.plan = {
+            "mode": "CDC", "taskId": "42",
+            "sourceDatabaseId": "9007199254740993", "targetDatabaseId": "9007199254740994",
+            "sourceProduct": "MYSQL", "targetProduct": "POSTGRESQL",
+            "sourceSchema": "shop", "targetSchema": "ods",
+            "tables": [{"source": "orders", "target": "orders"}, {"source": "users", "target": "ods_users"}],
+            "batchSize": 500, "startupMode": "INITIAL", "syncDelete": True,
+            "retryTimes": 3, "retryIntervalSeconds": 120,
+        }
+        self.bindings = {
+            "9007199254740993": {"product": "MYSQL", "schemas": ["shop"],
+                                 "jdbcUrl": "jdbc:mysql://source-mysql:3306/shop",
+                                 "username": "cdc_reader", "password": "fixture-source"},
+            "9007199254740994": {"product": "POSTGRESQL", "schemas": ["ods"],
+                                 "jdbcUrl": "jdbc:postgresql://target-pg:5432/warehouse",
+                                 "username": "loader", "password": "fixture-target"},
+        }
+        self.zeta = FakeZeta()
+        self.addCleanup(self.zeta.close)
+        self.client = runner.Zeta({"restUrl": self.zeta.url})
+        self.output = io.StringIO()
+
+    def job(self, run):
+        return self.TASK * runner.JOB_ID_SPAN + run
+
+    def start(self, run, base, flag=None):
+        with contextlib.redirect_stdout(self.output):
+            return runner.start_stream(self.client, {"env": {}}, "dh_full_sync_42", self.TASK, run, base,
+                                       flag or Flag())
+
+    def guard(self, job, flag=None):
+        with contextlib.redirect_stdout(self.output), contextlib.redirect_stderr(self.output):
+            return runner.guard_stream(self.client, job, flag or Flag())
+
+    def test_mysql_changes_are_routed_by_table_and_written_by_primary_key(self):
+        runner.validate_stream_plan(self.plan)
+        job = runner.make_stream_job(self.plan, self.bindings)
+        self.assertEqual({"job.mode": "STREAMING", "job.name": "dh_full_sync_42", "parallelism": 1,
+                          "checkpoint.interval": 10000, "checkpoint.retain-after-job-cancelled": True,
+                          "job.retry.times": 3, "job.retry.interval.seconds": 120}, job["env"])
+        self.assertEqual([{
+            "plugin_name": "MySQL-CDC", "plugin_output": "changes", "url": "jdbc:mysql://source-mysql:3306/shop",
+            "username": "cdc_reader", "password": "fixture-source", "database-names": ["shop"],
+            "table-names": ["shop.orders", "shop.users"], "startup.mode": "initial",
+            "schema-changes.enabled": False, "server-id": "1500000042",
+        }], job["source"])
+        # 只有名称不同的表需要改名，未列出的表保持原名。
+        self.assertEqual([{
+            "plugin_name": "TableRename", "plugin_input": "changes", "plugin_output": "renamed",
+            "table_transform": [{"table_path": "shop.users", "replacements_with_regex": [
+                {"replace_from": "^users$", "replace_to": "ods_users"}]}],
+        }], job["transform"])
+        self.assertEqual([{
+            "plugin_name": "Jdbc", "url": "jdbc:postgresql://target-pg:5432/warehouse",
+            "driver": "org.postgresql.Driver", "username": "loader", "password": "fixture-target",
+            "plugin_input": "renamed", "generate_sink_sql": True, "database": "warehouse",
+            "table": "ods.${table_name}", "primary_keys": ["${primary_key}"], "enable_upsert": True,
+            "batch_size": 500, "max_retries": 0, "schema_save_mode": "ERROR_WHEN_SCHEMA_NOT_EXIST",
+            "data_save_mode": "APPEND_DATA",
+        }], job["sink"])
+        self.assertNotIn("password", json.dumps(self.plan))
+
+    def test_postgres_source_owns_one_slot_and_can_keep_deleted_rows(self):
+        self.plan.update(sourceProduct="POSTGRESQL", targetProduct="MYSQL", sourceSchema="ods", targetSchema="shop",
+                         tables=[{"source": "orders", "target": "orders"}], startupMode="LATEST", syncDelete=False)
+        self.plan["sourceDatabaseId"], self.plan["targetDatabaseId"] = (
+            self.plan["targetDatabaseId"], self.plan["sourceDatabaseId"])
+        self.bindings["9007199254740994"]["serverTimeZone"] = "Asia/Shanghai"
+        runner.validate_stream_plan(self.plan)
+        job = runner.make_stream_job(self.plan, self.bindings)
+        reader = job["source"][0]
+        self.assertEqual("Postgres-CDC", reader["plugin_name"])
+        self.assertEqual(["warehouse"], reader["database-names"])
+        self.assertEqual(["warehouse.ods.orders"], reader["table-names"])
+        self.assertEqual("latest", reader["startup.mode"])
+        self.assertEqual("dh_full_sync_42", reader["slot.name"])
+        self.assertEqual("pgoutput", reader["decoding.plugin.name"])
+        self.assertEqual({"publication.name": "dh_full_sync_42", "publication.autocreate.mode": "filtered"},
+                         reader["debezium"])
+        self.assertEqual("Asia/Shanghai", reader["server-time-zone"])
+        self.assertNotIn("server-id", reader)
+        self.assertEqual([{"plugin_name": "FilterRowKind", "plugin_input": "changes", "plugin_output": "kept",
+                           "exclude_kinds": ["DELETE"]}], job["transform"])
+        sink = job["sink"][0]
+        self.assertEqual(("kept", "shop", "${table_name}"), (sink["plugin_input"], sink["database"], sink["table"]))
+
+        self.bindings["9007199254740994"]["serverTimeZone"] = "Asia/Shanghai; DROP"
+        with self.assertRaises(runner.InvalidPlan):
+            runner.make_stream_job(self.plan, self.bindings)
+
+    def test_rejects_stream_plans_outside_the_verified_shape(self):
+        for change in ({"extra": 1}, {"taskId": 42}, {"taskId": "0"}, {"taskId": str(runner.MAX_TASK_ID + 1)},
+                       {"sourceProduct": "MARIADB"}, {"targetProduct": "DORIS"}, {"tables": []},
+                       {"tables": [{"source": "orders", "target": "orders", "where": "1=1"}]},
+                       {"tables": [{"source": "orders", "target": "a"}, {"source": "orders", "target": "b"}]},
+                       {"tables": [{"source": "a", "target": "orders"}, {"source": "b", "target": "orders"}]},
+                       {"tables": [{"source": "orders; DROP TABLE x", "target": "orders"}]},
+                       {"batchSize": 0}, {"batchSize": True}, {"startupMode": "SPECIFIC"}, {"syncDelete": "false"},
+                       {"retryTimes": -1}, {"retryIntervalSeconds": 1.5}, {"sourceSchema": "shop.other"}):
+            with self.assertRaises(runner.InvalidPlan, msg=str(change)):
+                runner.validate_stream_plan({**self.plan, **change})
+        without_mode = dict(self.plan)
+        del without_mode["mode"]
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_stream_plan(without_mode)
+        # 来源和目标落在同一个物理表时拒绝，避免自己读到自己写入的变更。
+        same = {**self.plan, "targetProduct": "MYSQL", "targetSchema": "shop",
+                "targetDatabaseId": self.plan["sourceDatabaseId"]}
+        runner.validate_stream_plan(same)
+        with self.assertRaises(runner.InvalidPlan):
+            runner.make_stream_job(same, self.bindings)
+
+    def test_start_parameters_are_accepted_in_any_order_and_nothing_else(self):
+        run, base = "full_sync_run=7", "full_sync_base=3"
+        for order in ([self.REQUEST, run, base], [base, self.REQUEST, run], [run, base, self.REQUEST]):
+            self.assertEqual((7, 3), runner.stream_parameters([part for item in order for part in ("-i", item)]))
+        for rejected in ([], ["-i", self.REQUEST, "-i", run],
+                         ["-i", self.REQUEST, "-i", run, "-i", base, "-i", "job.mode=BATCH"],
+                         ["-i", self.REQUEST, "-i", run, "-i", run],
+                         ["-i", self.REQUEST, "-i", run, "--set", base],
+                         ["-i", self.REQUEST, "-i", "full_sync_run=0", "-i", base],
+                         ["-i", self.REQUEST, "-i", "full_sync_run=1000000", "-i", base],
+                         ["-i", self.REQUEST, "-i", "full_sync_run=2", "-i", base],
+                         ["-i", self.REQUEST.replace("STREAM_ON", "RUN"), "-i", run, "-i", base]):
+            with self.assertRaises(runner.InvalidPlan, msg=str(rejected)):
+                runner.stream_parameters(rejected)
+
+    def test_first_start_submits_a_new_job_under_the_derived_job_id(self):
+        self.assertEqual(42000001, self.start(1, 1))
+        query, body = self.zeta.submits[0]
+        self.assertEqual({"jobId": "42000001", "jobName": "dh_full_sync_42"}, query)
+        self.assertEqual({"env": {}}, body)
+        self.assertEqual(1, len(self.zeta.submits))
+
+    def test_restart_continues_from_the_nearest_job_that_left_a_checkpoint(self):
+        # 第 3 次启动没跑起来（没有断点），第 2 次留有断点。
+        self.zeta.checkpoints.add(self.job(2))
+        self.zeta.jobs[self.job(2)] = ["CANCELED"]
+        self.assertEqual(self.job(4), self.start(4, 1))
+        self.assertEqual([str(self.job(3)), str(self.job(2))],
+                         [query.get("restoreSourceJobId") for query, _ in self.zeta.submits])
+        self.assertTrue(all(query["restoreMode"] == "CHECKPOINT" and query["jobId"] == str(self.job(4))
+                            for query, _ in self.zeta.submits))
+        self.assertIn(f"从作业 {self.job(2)} 的断点继续", self.output.getvalue())
+
+    def test_start_without_any_checkpoint_falls_back_to_a_new_read(self):
+        self.assertEqual(self.job(3), self.start(3, 1))
+        self.assertEqual([str(self.job(2)), str(self.job(1)), None],
+                         [query.get("restoreSourceJobId") for query, _ in self.zeta.submits])
+        self.assertIn("没有找到可恢复的断点", self.output.getvalue())
+
+    def test_resync_ignores_older_checkpoints_but_still_stops_the_previous_job(self):
+        self.zeta.checkpoints.update({self.job(1), self.job(2)})
+        self.zeta.jobs[self.job(2)] = ["RUNNING"]
+        self.assertEqual(self.job(3), self.start(3, 3))
+        self.assertEqual([(self.job(2), True)], self.zeta.stops)
+        self.assertEqual([None], [query.get("restoreSourceJobId") for query, _ in self.zeta.submits])
+        self.assertIn("重新开始", self.output.getvalue())
+
+    def test_only_recent_starts_are_searched_for_a_checkpoint(self):
+        self.zeta.checkpoints.add(self.job(1))
+        self.start(runner.RESTORE_LOOKBACK + 2, 1)
+        sources = [query.get("restoreSourceJobId") for query, _ in self.zeta.submits]
+        self.assertEqual(runner.RESTORE_LOOKBACK + 1, len(sources))
+        self.assertEqual(str(self.job(2)), sources[-2])
+        self.assertIsNone(sources[-1])
+
+    def test_rerun_of_the_same_start_attaches_to_the_running_job(self):
+        self.zeta.jobs[self.job(5)] = ["RUNNING"]
+        self.assertEqual(self.job(5), self.start(5, 1))
+        self.assertEqual([], self.zeta.submits)
+        self.assertIn("接管", self.output.getvalue())
+
+    def test_rerun_of_a_start_whose_job_already_ended_fails(self):
+        self.zeta.jobs[self.job(5)] = ["FAILED"]
+        with self.assertRaisesRegex(runner.StreamFailure, "已结束（FAILED）"):
+            self.start(5, 1)
+        self.assertEqual([], self.zeta.submits)
+
+    def test_a_previous_job_that_cannot_be_stopped_blocks_the_start(self):
+        self.zeta.jobs[self.job(1)] = ["RUNNING"]
+        self.zeta.savepoint_stops = False
+        original = self.zeta.stops
+        with mock.patch.object(runner, "PREVIOUS_STOP_WAIT_SECONDS", 0.2):
+            # 保存点停不下来时改为取消，取消成功即可继续。
+            self.assertEqual(self.job(2), self.start(2, 1))
+        self.assertEqual([(self.job(1), True), (self.job(1), False)], original)
+
+        self.zeta.jobs[self.job(2)] = ["RUNNING"]
+        with mock.patch.object(self.client, "stop", return_value=True), \
+                mock.patch.object(runner, "PREVIOUS_STOP_WAIT_SECONDS", 0.05):
+            with self.assertRaisesRegex(runner.StreamFailure, "未能停止"):
+                self.start(3, 1)
+        with self.assertRaisesRegex(runner.StreamFailure, "收到停止请求"):
+            with mock.patch.object(self.client, "stop", return_value=True):
+                self.start(3, 1, Flag(stop_at=1))
+
+    def test_submit_rejection_is_reported_without_credentials(self):
+        self.zeta.rejection = ("connect jdbc:mysql://cdc_reader:fixture-source@source-mysql/shop "
+                               "password=fixture-source\n  at org.apache.seatunnel")
+        with self.assertRaises(runner.StreamFailure) as failure:
+            self.start(1, 1)
+        self.assertNotIn("fixture-source", str(failure.exception))
+        self.assertNotIn("org.apache", str(failure.exception))
+        self.assertIn("Zeta 未受理作业", str(failure.exception))
+        # 全新提交时即使回了“没有断点”也不当作可回退的情况。
+        self.zeta.rejection = "No checkpoint found"
+        with self.assertRaises(runner.StreamFailure):
+            self.start(1, 1)
+
+    def test_guard_fails_the_instance_when_the_job_ends_by_itself(self):
+        job = self.job(1)
+        self.zeta.jobs[job] = ["RUNNING", "RUNNING", "FAILED"]
+        self.zeta.errors[job] = "Access denied for user password=fixture-source\n  at com.mysql"
+        self.assertEqual(1, self.guard(job))
+        text = self.output.getvalue()
+        self.assertIn(f"作业 {job} 状态=RUNNING", text)
+        self.assertIn("状态=FAILED：Access denied for user password=***", text)
+        self.assertNotIn("fixture-source", text)
+        self.assertEqual(1, text.count("状态=RUNNING"))
+        for ended in ("CANCELED", "FINISHED", "SAVEPOINT_DONE"):
+            self.zeta.jobs[job] = [ended]
+            self.assertEqual(1, self.guard(job), ended)
+
+    def test_guard_fails_when_zeta_forgets_the_job_or_stays_unreachable(self):
+        job = self.job(1)
+        self.zeta.jobs[job] = ["RUNNING"]
+        flag = Flag()
+        missing = iter([("RUNNING", ""), (None, ""), ("RUNNING", ""), (None, ""), (None, ""), (None, "")])
+        with mock.patch.object(self.client, "status", side_effect=lambda _job: next(missing)):
+            self.assertEqual(1, self.guard(job, flag))
+        self.assertEqual(6, flag.waits)
+        self.assertIn("找不到作业", self.output.getvalue())
+
+        self.zeta.down = True
+        with mock.patch.object(runner, "UNREACHABLE_SECONDS", 0.05):
+            self.assertEqual(1, self.guard(job))
+        self.assertIn("持续无法访问 Zeta 服务", self.output.getvalue())
+        self.assertEqual([], self.zeta.stops)
+
+    def test_stop_signal_stops_the_job_with_a_savepoint(self):
+        job = self.job(1)
+        self.zeta.jobs[job] = ["RUNNING"]
+        self.assertEqual(143, self.guard(job, Flag(stop_at=3)))
+        self.assertEqual([(job, True)], self.zeta.stops)
+        self.assertEqual(["SAVEPOINT_DONE"], self.zeta.jobs[job])
+        self.assertIn("已停止", self.output.getvalue())
+
+    def test_stop_signal_cancels_when_the_savepoint_does_not_finish_in_time(self):
+        job = self.job(1)
+        self.zeta.jobs[job] = ["RUNNING"]
+        self.zeta.savepoint_stops = False
+        pauses = []
+        self.assertTrue(runner.end_job(self.client, job, 0.2, lambda seconds: (pauses.append(seconds),
+                                                                              time.sleep(0.03))))
+        self.assertEqual([(job, True), (job, False)], self.zeta.stops)
+        self.assertTrue(pauses)
+
+        # Zeta 始终不结束时，按未确认返回，由下次启动前再确认。
+        self.zeta.jobs[job] = ["RUNNING"]
+        with mock.patch.object(self.client, "stop", return_value=True):
+            self.assertFalse(runner.end_job(self.client, job, 0.1, lambda _seconds: time.sleep(0.03)))
+        with mock.patch.object(self.client, "stop", return_value=True), \
+                mock.patch.object(runner, "STOP_WAIT_SECONDS", 0), contextlib.redirect_stderr(self.output):
+            self.assertEqual(143, runner.stop_stream(self.client, job))
+        self.assertIn("仍在收尾", self.output.getvalue())
+        self.zeta.down = True
+        with contextlib.redirect_stderr(self.output):
+            self.assertEqual(143, runner.stop_stream(self.client, job))
+        self.assertIn("未能确认作业", self.output.getvalue())
+
+    def test_cluster_file_requires_a_plain_rest_address_and_paired_credentials(self):
+        for cluster in (None, {}, {"restUrl": "ftp://zeta:8080"}, {"restUrl": "http://user:secret@zeta:8080"},
+                        {"restUrl": "http://zeta:8080?token=1"}, {"restUrl": "http://zeta:8080", "username": "ops"},
+                        {"restUrl": "http://zeta:8080", "password": "fixture"},
+                        {"restUrl": "http://zeta:8080", "username": "", "password": "fixture"},
+                        {"restUrl": "http://zeta:8080", "caFile": "/opt/ca.pem"},
+                        {"restUrl": "http://zeta:8080", "token": "fixture"}, {"restUrl": "http://zeta :8080"}):
+            with self.assertRaises(runner.InvalidPlan, msg=str(cluster)):
+                runner.Zeta(cluster)
+        self.assertEqual("http://zeta:8080/seatunnel", runner.Zeta({"restUrl": "http://zeta:8080/seatunnel/"}).base)
+
+    def test_basic_credentials_are_sent_and_a_refused_account_is_reported(self):
+        secured = FakeZeta(credentials="Basic b3BzOmZpeHR1cmU=")
+        self.addCleanup(secured.close)
+        secured.jobs[self.job(1)] = ["RUNNING"]
+        accepted = runner.Zeta({"restUrl": secured.url, "username": "ops", "password": "fixture"})
+        self.assertEqual(("RUNNING", ""), accepted.status(self.job(1)))
+        refused = runner.Zeta({"restUrl": secured.url})
+        with self.assertRaisesRegex(runner.StreamFailure, "拒绝了 Worker 的账号"):
+            refused.status(self.job(1))
+        with self.assertRaisesRegex(runner.StreamFailure, "拒绝了 Worker 的账号"):
+            refused.submit(self.job(2), {}, "dh_full_sync_42")
+
+    def test_main_runs_a_cdc_plan_end_to_end_and_keeps_secrets_out_of_the_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan, bindings, cluster = (Path(directory) / name for name in ("plan.json", "bind.json", "cluster.json"))
+            plan.write_text(json.dumps(self.plan), encoding="utf-8")
+            bindings.write_text(json.dumps(self.bindings), encoding="utf-8")
+            cluster.write_text(json.dumps({"restUrl": self.zeta.url}), encoding="utf-8")
+            args = ["--config", str(plan), "-i", "full_sync_base=1", "-i", self.REQUEST, "-i", "full_sync_run=1"]
+            handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+            self.addCleanup(lambda: [signal.signal(number, handler) for number, handler in handlers.items()])
+
+            def fail_soon():
+                # 等作业提交后把它置为失败，模拟来源账号没有复制权限。
+                deadline = time.monotonic() + 5
+                while not self.zeta.submits and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.zeta.jobs[self.job(1)] = ["FAILED"]
+
+            with mock.patch.object(runner, "BINDINGS_FILE", bindings), \
+                    mock.patch.object(runner, "CLUSTER_FILE", cluster), \
+                    mock.patch.object(runner, "POLL_SECONDS", 0.05), \
+                    contextlib.redirect_stdout(self.output), contextlib.redirect_stderr(self.output):
+                threading.Thread(target=fail_soon, daemon=True).start()
+                self.assertEqual(1, runner.main(args))
+                # 批任务的参数形式、缺少 Zeta 配置都不能启动实时同步。
+                self.assertEqual(2, runner.main(args[:2]))
+                self.assertEqual(2, runner.main(args[:2] + ["-i", self.REQUEST.replace("STREAM_ON", "RUN")]))
+                with mock.patch.object(runner, "CLUSTER_FILE", Path(directory) / "absent.json"):
+                    self.assertEqual(2, runner.main(args))
+        query, body = self.zeta.submits[0]
+        self.assertEqual("42000001", query["jobId"])
+        self.assertEqual("fixture-source", body["source"][0]["password"])
+        text = self.output.getvalue()
+        self.assertIn("已提交（重新开始", text)
+        self.assertIn("状态=FAILED", text)
+        self.assertIn("无法读取 Worker 上的数据连接配置或 Zeta 服务配置", text)
+        self.assertNotIn("fixture", text)
+        self.assertEqual(1, len(self.zeta.submits))
+
+    def test_engine_errors_are_reduced_to_one_masked_line(self):
+        self.assertEqual("jdbc:mysql://***@h:3306/db password=*** pwd : ***",
+                         runner.safe_text("\n jdbc:mysql://u:p@h:3306/db password=secret pwd : x \nsecond line"))
+        self.assertEqual(300, len(runner.safe_text("x" * 1000)))
+        self.assertEqual("", runner.safe_text(" \n"))
 
 
 if __name__ == "__main__":

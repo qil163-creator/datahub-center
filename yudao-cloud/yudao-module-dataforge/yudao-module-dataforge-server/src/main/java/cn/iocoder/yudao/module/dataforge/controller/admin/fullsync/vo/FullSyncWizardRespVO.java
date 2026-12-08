@@ -25,9 +25,6 @@ public class FullSyncWizardRespVO {
     @Schema(description = "状态：DRAFT、SUBMITTING、SUBMITTED、FAILED、UNKNOWN（外部结果待核对）", example = "DRAFT")
     private String status;
 
-    @Schema(description = "平台 DataAccess 任务编号；DBSWITCH 模式返回")
-    private Long dataAccessId;
-
     @Schema(description = "受管 DolphinScheduler 工作流定义编号")
     private Long dsWorkflowCode;
 
@@ -37,19 +34,13 @@ public class FullSyncWizardRespVO {
     @Schema(description = "DolphinScheduler 工作流实例编号；触发运行后返回")
     private Integer dsInstanceId;
 
-    @Schema(description = "是否为已停用的受管 DataX 原任务")
-    private boolean nativeDatax;
-
-    @Schema(description = "是否使用由平台发布的 DolphinScheduler 工作流")
-    private boolean managed;
-
-    @Schema(description = "已发布计划是否支持按主键重复全量写入")
+    @Schema(description = "已发布计划是否按主键写入、可以重复执行；周期任务和实时同步为 true")
     private Boolean repeatable;
 
     @Schema(description = "实时同步启动序号；每次启动加一，0 表示从未启动")
     private Integer streamRunNo;
 
-    @Schema(description = "实时同步当前断点链起点的启动序号；首次启动和重新全量时更新")
+    @Schema(description = "实时同步当前断点链起点的启动序号；首次启动和重新同步时更新")
     private Integer streamBaseRunNo;
 
     @Schema(description = "实时同步最近一次启动对应的 SeaTunnel Zeta 作业编号，用于运维核对；超出前端安全整数范围，按字符串返回")

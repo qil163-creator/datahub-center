@@ -85,9 +85,6 @@ vi.mock('antdv-next', () => ({
 }));
 vi.mock('#/api/asset/market', () => ({ getMarketApply: vi.fn() }));
 vi.mock('#/api/asset/dataasset', () => ({ ASSET_TYPE_OPTIONS: [] }));
-vi.mock('./preview-drawer.vue', () => ({
-  default: defineComponent({ render: () => null }),
-}));
 vi.mock('#/views/modeling/modelcommon/detail-field-form.vue', () => ({
   default: defineComponent({
     props: {

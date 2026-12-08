@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.dataforge.service.operations;
 
 import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageParam;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerClient;
@@ -24,7 +25,6 @@ import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionU
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_DS_CONTROL_FAILED;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_NOT_EXISTS;
-import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.isManagedExecutionMode;
 
 /** 通过整库任务冻结的项目和工作流身份读取和控制实际实例。 */
 @Service
@@ -46,6 +46,7 @@ public class FullSyncInstanceService {
         if (!hasWorkflow(wizard)) {
             return PageResult.empty();
         }
+        boolean realtime = realtime(wizard);
         try {
             JSONObject result = checkedData(scheduler.workflowInstance().queryWorkflowInstanceList(
                     wizard.getDsProjectCode(), new QueryWorkflowInstanceListRequest()
@@ -61,7 +62,7 @@ public class FullSyncInstanceService {
                 JSONObject row = rows.getJSONObject(index);
                 Integer instanceId = row.getInt("id");
                 verifyWorkflow(wizard, row, instanceId);
-                instances.add(toInstance(row));
+                instances.add(toInstance(row, realtime));
             }
             return new PageResult<>(instances, total);
         } catch (DolphinSchedulerException failure) {
@@ -71,14 +72,16 @@ public class FullSyncInstanceService {
 
     /** 读取已核对工作流归属的单次运行及其真实版本。 */
     public Instance get(Long id, Integer instanceId) {
-        return toInstance(requireOwnedInstance(requireWizard(id), instanceId));
+        var wizard = requireWizard(id);
+        return toInstance(requireOwnedInstance(wizard, instanceId), realtime(wizard));
     }
 
-    private static Instance toInstance(JSONObject row) {
+    /** 实时同步的实例由向导的启动、停止入口管理，实例列表不提供停止，避免开关与实际状态不一致。 */
+    private static Instance toInstance(JSONObject row, boolean realtime) {
         String state = row.getStr("state");
         Integer version = row.getInt("workflowDefinitionVersion");
         return new Instance(row.getInt("id"), row.getStr("name"), status(state),
-                time(row.get("startTime")), time(row.get("endTime")), canStop(state),
+                time(row.get("startTime")), time(row.get("endTime")), !realtime && canStop(state),
                 version != null && version > 0 ? version : null, time(row.get("commandStartTime")));
     }
 
@@ -140,6 +143,9 @@ public class FullSyncInstanceService {
 
     public void stop(Long id, Integer instanceId) {
         FullSyncWizardDO wizard = requireWizard(id);
+        if (realtime(wizard)) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "实时同步请在任务列表使用停止");
+        }
         String state = requireOwnedInstance(wizard, instanceId).getStr("state");
         if ("READY_STOP".equals(state) || "STOP".equals(state) || "KILL".equals(state)) {
             return;
@@ -181,9 +187,16 @@ public class FullSyncInstanceService {
     }
 
     private static boolean hasWorkflow(FullSyncWizardDO wizard) {
-        return isManagedExecutionMode(wizard.getExecutionMode())
-                && wizard.getDsProjectCode() != null && wizard.getDsProjectCode() > 0
+        return wizard.getDsProjectCode() != null && wizard.getDsProjectCode() > 0
                 && wizard.getDsWorkflowCode() != null && wizard.getDsWorkflowCode() > 0;
+    }
+
+    private static boolean realtime(FullSyncWizardDO wizard) {
+        try {
+            return "REALTIME".equals(JSONUtil.parseObj(wizard.getConfigJson()).getStr("executionMethod"));
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
     }
 
     private static JSONObject checkedData(JSONObject response) {

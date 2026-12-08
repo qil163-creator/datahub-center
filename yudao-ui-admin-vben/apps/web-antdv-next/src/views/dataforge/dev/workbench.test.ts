@@ -217,9 +217,6 @@ vi.mock('./modules/WorkbenchLineagePanel.vue', () => ({
   default: () => h('section', { 'data-lineage': '' }),
 }));
 vi.mock('./modules/program-config-fields.vue', () => ({ default: () => null }));
-vi.mock('./modules/execution-config-fields.vue', () => ({
-  default: () => null,
-}));
 vi.mock('./modules/task-detail-view.vue', () => ({ default: () => null }));
 vi.mock('./modules/task-type-icon.vue', () => ({ default: () => null }));
 vi.mock('#/adapter/vxe-table', () => ({

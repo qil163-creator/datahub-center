@@ -161,7 +161,6 @@ public interface RunAlertMapper extends BaseMapperX<RunAlertDO> {
 
     @Select("""
             SELECT id FROM dh_dataforge_full_sync_wizard WHERE deleted=0
-              AND execution_mode IN ('DOLPHIN_DATAX','DOLPHIN_DBSWITCH','DOLPHIN_SEATUNNEL')
               AND ds_project_code IS NOT NULL AND ds_workflow_code IS NOT NULL
             ORDER BY alert_probed_at NULLS FIRST,id LIMIT #{limit}
             """)

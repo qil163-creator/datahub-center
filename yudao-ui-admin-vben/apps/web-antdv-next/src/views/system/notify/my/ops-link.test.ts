@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { notificationOpsPath } from './ops-link';
 
 function message(path: string, templateCode = 'dataforge_run_event') {
-  return { templateCode, templateParams: { opsPath: path } } as SystemNotifyMessageApi.NotifyMessage;
+  const row: Partial<SystemNotifyMessageApi.NotifyMessage> = { templateCode, templateParams: { opsPath: path } };
+  return row as SystemNotifyMessageApi.NotifyMessage;
 }
 
 describe('运行告警链接', () => {

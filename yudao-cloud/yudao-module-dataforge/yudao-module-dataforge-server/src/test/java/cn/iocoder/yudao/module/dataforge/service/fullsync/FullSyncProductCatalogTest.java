@@ -55,6 +55,18 @@ class FullSyncProductCatalogTest {
             assertFalse(products.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.GBASE8C, false));
             assertFalse(products.supports(null, ProductTypeEnum.POSTGRESQL, false));
 
+            // 实时同步只公开官方 CDC 来源连接器覆盖、且自动按主键写入已适配的方向。
+            assertEquals(Set.of("MYSQL", "POSTGRESQL"), products.realtimeTargetsBySource().keySet());
+            assertEquals(List.of("MYSQL", "POSTGRESQL"),
+                    products.realtimeTargetsBySource().get("MYSQL").stream().sorted().toList());
+            assertTrue(products.supportsRealtime(ProductTypeEnum.MYSQL, ProductTypeEnum.POSTGRESQL));
+            assertTrue(products.supportsRealtime(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.MYSQL));
+            assertTrue(products.supportsRealtime(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.POSTGRESQL));
+            assertFalse(products.supportsRealtime(ProductTypeEnum.MARIADB, ProductTypeEnum.MYSQL));
+            assertFalse(products.supportsRealtime(ProductTypeEnum.MYSQL, ProductTypeEnum.MARIADB));
+            assertFalse(products.supportsRealtime(ProductTypeEnum.MYSQL, ProductTypeEnum.DORIS));
+            assertFalse(products.supportsRealtime(null, ProductTypeEnum.MYSQL));
+
             properties.setDsProjectCode(123L);
             properties.setTenantCode("datahub");
             properties.setSeaTunnelWorkerGroups(Set.of("default"));
@@ -62,6 +74,11 @@ class FullSyncProductCatalogTest {
             assertEquals(List.of(), catalog.seaTunnelWorkerGroups());
             properties.setEngineEnvironmentCodes(Map.of("SEATUNNEL", 99L));
             assertEquals(List.of("default"), catalog.seaTunnelWorkerGroups());
+
+            // 实时同步的 Worker 分组须单独登记，且必须同时是 SeaTunnel 受管分组。
+            assertEquals(List.of(), catalog.seaTunnelCdcWorkerGroups());
+            properties.setSeaTunnelCdcWorkerGroups(Set.of("default", "unmanaged"));
+            assertEquals(List.of("default"), catalog.seaTunnelCdcWorkerGroups());
         }
     }
 

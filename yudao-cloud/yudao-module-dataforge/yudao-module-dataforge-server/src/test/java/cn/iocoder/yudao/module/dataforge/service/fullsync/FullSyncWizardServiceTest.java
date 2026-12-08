@@ -23,7 +23,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionCallback;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -47,6 +49,8 @@ class FullSyncWizardServiceTest {
     @Mock
     private FullSyncDsRuntime runtime;
     @Mock
+    private FullSyncCdcPrecheck cdcPrecheck;
+    @Mock
     private TransactionTemplate transactionTemplate;
 
     private FullSyncWizardService service;
@@ -64,6 +68,7 @@ class FullSyncWizardServiceTest {
         ReflectionTestUtils.setField(service, "databaseService", databaseService);
         ReflectionTestUtils.setField(service, "planCompiler", planCompiler);
         ReflectionTestUtils.setField(service, "runtime", runtime);
+        ReflectionTestUtils.setField(service, "cdcPrecheck", cdcPrecheck);
         ReflectionTestUtils.setField(service, "transactionTemplate", transactionTemplate);
     }
 
@@ -114,16 +119,16 @@ class FullSyncWizardServiceTest {
 
         assertEquals("DOLPHIN_SEATUNNEL", result.getConfig().getExecutionMode());
         assertEquals("SEATUNNEL", result.getConfig().getEngine());
-        assertTrue(result.isManaged());
-        assertFalse(result.isNativeDatax());
+        assertNull(result.getStreamJobId());
+        assertNull(result.getStreamSlotName());
         verifyNoInteractions(runtime);
     }
 
     @Test
-    void retiredEnginesAndModesCannotBeCreated() {
+    void onlySeaTunnelIsAcceptedAsEngineAndExecutionMode() {
         var request = new FullSyncWizardSaveReqVO();
         request.setStep(1);
-        for (String engine : List.of("DATAX", "DBSWITCH")) {
+        for (String engine : List.of("DATAX", "DBSWITCH", "SPARK", "FLINK")) {
             var config = config();
             config.setEngine(engine);
             request.setConfig(config);
@@ -136,90 +141,6 @@ class FullSyncWizardServiceTest {
             assertThrows(RuntimeException.class, () -> service.create(request));
         }
         verifyNoInteractions(mapper, runtime);
-    }
-
-    @Test
-    void savingAnUnpublishedLegacyDraftMovesItToSeaTunnel() {
-        var row = draft();
-        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
-        when(mapper.lock(9L)).thenReturn(row);
-        when(mapper.selectById(9L)).thenReturn(row);
-        var request = new FullSyncWizardSaveReqVO();
-        request.setStep(1);
-        request.setExpectedRevision(2L);
-        request.setConfig(config());
-
-        service.saveStep(9L, request);
-
-        var update = org.mockito.ArgumentCaptor.forClass(FullSyncWizardDO.class);
-        verify(mapper).updateById(update.capture());
-        assertEquals("DOLPHIN_SEATUNNEL", update.getValue().getExecutionMode());
-        assertEquals("SEATUNNEL", JsonUtils.parseObject(update.getValue().getConfigJson(),
-                FullSyncWizardConfigVO.class).getEngine());
-        verifyNoInteractions(planCompiler, runtime);
-    }
-
-    @Test
-    void legacyDraftThatAlreadyReachedDsCannotBeEditedIntoAnotherEngine() {
-        var row = draft();
-        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DBSWITCH);
-        row.setStatus(FullSyncWizardService.STATUS_FAILED);
-        row.setDsWorkflowCode(333L);
-        when(mapper.lock(9L)).thenReturn(row);
-        var request = new FullSyncWizardSaveReqVO();
-        request.setStep(1);
-        request.setExpectedRevision(2L);
-        request.setConfig(config());
-
-        assertThrows(RuntimeException.class, () -> service.saveStep(9L, request));
-
-        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
-        verifyNoInteractions(planCompiler, runtime);
-    }
-
-    @Test
-    void retiredEngineTaskCanOnlyBeWoundDown() {
-        var row = draft();
-        var config = config();
-        config.setEngine("DATAX");
-        config.setTaskType(3);
-        config.setExecutionMethod("CRON");
-        config.setCron("0 0 3 * * ?");
-        config.setNativePlanFingerprint("verified");
-        config.setNativePlanRepeatable(true);
-        config.setTaskStatus(1);
-        config.setScheduleEnabled(true);
-        row.setConfigJson(JsonUtils.toJsonString(config));
-        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
-        row.setStatus(FullSyncWizardService.STATUS_SUBMITTED);
-        row.setDsProjectCode(100L);
-        row.setDsWorkflowCode(333L);
-        row.setDsScheduleId(77);
-        var stored = store(row);
-        var command = new FullSyncWizardCommandReqVO();
-        command.setExpectedRevision(2L);
-        command.setEnabled(true);
-        var publish = new FullSyncWizardSubmitReqVO();
-        publish.setExpectedRevision(2L);
-
-        assertThrows(RuntimeException.class, () -> service.run(9L, command));
-        assertThrows(RuntimeException.class, () -> service.schedule(9L, command));
-        assertThrows(RuntimeException.class, () -> service.submit(9L, publish));
-        assertEquals(2L, stored.get().getRevision());
-
-        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(77, true),
-                new FullSyncDsRuntime.Schedule(77, false));
-        command.setEnabled(false);
-        var paused = service.schedule(9L, command);
-        assertFalse(paused.getConfig().getScheduleEnabled());
-        verify(runtime).setSchedule(any(), eq(77), eq(false));
-
-        command.setExpectedRevision(paused.getRevision());
-        var offline = service.offline(9L, command);
-        assertEquals(0, offline.getConfig().getTaskStatus());
-        verify(runtime).release(any(), eq(false));
-        verify(planCompiler, never()).compile(any(), any());
-        verify(runtime, never()).trigger(any(), any(), any());
     }
 
     @Test
@@ -236,21 +157,6 @@ class FullSyncWizardServiceTest {
         assertFalse(result.getValid());
         assertTrue(result.getMessages().contains("不支持覆盖已有目标表"));
         verifyNoInteractions(runtime);
-    }
-
-    @Test
-    void validationReportsRetiredEngineWithoutCompiling() {
-        var wizard = new FullSyncWizardDO();
-        wizard.setConfigJson(JsonUtils.toJsonString(config()));
-        wizard.setCurrentStep(4);
-        wizard.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DBSWITCH);
-        when(mapper.selectById(17L)).thenReturn(wizard);
-
-        var result = service.validate(17L);
-
-        assertFalse(result.getValid());
-        assertTrue(result.getMessages().getFirst().contains("已停用"));
-        verifyNoInteractions(planCompiler, runtime, databaseService);
     }
 
     @Test
@@ -356,13 +262,8 @@ class FullSyncWizardServiceTest {
     @Test
     void clientCannotSaveExternalExecutionIdentityOrRawParameters() {
         var config = config();
-        config.setDsProjectCode(100L);
-        config.setDsSourceDatasourceCode(11L);
-        config.setDsTargetDatasourceCode(12L);
-        config.setDsWorkerGroup("outside");
-        config.setDsTenantCode("outside");
-        config.setDataxJobJson("{\"job\":{}}");
         config.setNativePlanFingerprint("forged");
+        config.setNativePlanRepeatable(true);
         config.setTaskStatus(1);
         config.setScheduleEnabled(true);
         var request = new FullSyncWizardSaveReqVO();
@@ -375,11 +276,9 @@ class FullSyncWizardServiceTest {
 
         var response = service.create(request);
 
-        assertTrue(response.isManaged());
-        assertFalse(response.isNativeDatax());
-        assertNull(response.getConfig().getDsProjectCode());
-        assertNull(response.getConfig().getDataxJobJson());
         assertNull(response.getConfig().getNativePlanFingerprint());
+        assertNull(response.getConfig().getNativePlanRepeatable());
+        assertNull(response.getRepeatable());
         assertEquals(0, response.getConfig().getTaskStatus());
         assertFalse(response.getConfig().getScheduleEnabled());
         verifyNoInteractions(planCompiler, runtime);
@@ -409,6 +308,267 @@ class FullSyncWizardServiceTest {
         assertFalse(result.getRepeatable());
         assertNull(result.getConfig().getNativePlanFingerprint());
         verify(runtime, never()).trigger(any(), any(), any());
+        verifyNoInteractions(cdcPrecheck);
+    }
+
+    @Test
+    void stepFourTiesRealtimeToItsTaskTypeAndFixesTheSingleInstanceSettings() {
+        var row = draft();
+        when(mapper.lock(9L)).thenReturn(row);
+        when(mapper.selectById(9L)).thenReturn(row);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(4);
+        request.setExpectedRevision(2L);
+
+        var withCron = realtimeConfig();
+        withCron.setCron("0 0 3 * * ?");
+        var wrongType = realtimeConfig();
+        wrongType.setTaskType(2);
+        var wrongMethod = config();
+        wrongMethod.setTaskType(1);
+        for (var rejected : List.of(withCron, wrongType, wrongMethod)) {
+            request.setConfig(rejected);
+            assertThrows(RuntimeException.class, () -> service.saveStep(9L, request));
+        }
+        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
+
+        var realtime = realtimeConfig();
+        realtime.setExecutionStrategy("PARALLEL");
+        realtime.setDelayTime(5);
+        request.setConfig(realtime);
+        service.saveStep(9L, request);
+        var batch = config();
+        batch.setCdcStartupMode("LATEST");
+        batch.setCdcSyncDelete(false);
+        request.setConfig(batch);
+        service.saveStep(9L, request);
+
+        var update = org.mockito.ArgumentCaptor.forClass(FullSyncWizardDO.class);
+        verify(mapper, times(2)).updateById(update.capture());
+        var saved = JsonUtils.parseObject(update.getAllValues().get(0).getConfigJson(), FullSyncWizardConfigVO.class);
+        assertEquals("SERIAL_DISCARD", saved.getExecutionStrategy());
+        assertEquals(0, saved.getDelayTime());
+        assertEquals("INITIAL", saved.getCdcStartupMode());
+        assertTrue(saved.getCdcSyncDelete());
+        var savedBatch = JsonUtils.parseObject(update.getAllValues().get(1).getConfigJson(),
+                FullSyncWizardConfigVO.class);
+        assertNull(savedBatch.getCdcStartupMode());
+        assertNull(savedBatch.getCdcSyncDelete());
+        verifyNoInteractions(planCompiler, runtime, cdcPrecheck);
+    }
+
+    @Test
+    void validationOfRealtimeTaskReportsSourcePrerequisitesAndKeepsNoticesSeparate() {
+        var wizard = draft();
+        wizard.setConfigJson(JsonUtils.toJsonString(realtimeConfig()));
+        when(mapper.selectById(9L)).thenReturn(wizard);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(realtimePlan());
+        when(cdcPrecheck.check(any())).thenReturn(
+                new FullSyncCdcPrecheck.Result(List.of("来源库未满足 CDC 日志要求"), List.of("来源账号没有复制权限")),
+                new FullSyncCdcPrecheck.Result(List.of(), List.of("来源账号没有复制权限")));
+
+        var blocked = service.validate(9L);
+        assertFalse(blocked.getValid());
+        assertEquals(List.of("来源库未满足 CDC 日志要求"), blocked.getMessages());
+        assertEquals(List.of("来源账号没有复制权限"), blocked.getNotices());
+
+        var passed = service.validate(9L);
+        assertTrue(passed.getValid());
+        assertEquals(List.of("来源账号没有复制权限"), passed.getNotices());
+        verifyNoInteractions(runtime);
+    }
+
+    @Test
+    void publishingRealtimeTaskStopsOnMissingSourcePrerequisitesBeforeTouchingDs() {
+        var row = draft();
+        row.setConfigJson(JsonUtils.toJsonString(realtimeConfig()));
+        when(mapper.selectById(9L)).thenReturn(row);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(realtimePlan());
+        when(cdcPrecheck.check(any())).thenReturn(new FullSyncCdcPrecheck.Result(
+                List.of("以下来源表需先执行 ALTER TABLE <表名> REPLICA IDENTITY FULL：users"), List.of()));
+        var request = new FullSyncWizardSubmitReqVO();
+        request.setExpectedRevision(2L);
+
+        var failure = assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,
+                () -> service.submit(9L, request));
+
+        assertTrue(failure.getMessage().contains("REPLICA IDENTITY FULL"));
+        verifyNoInteractions(runtime, transactionTemplate);
+        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
+    }
+
+    @Test
+    void startingRealtimeSyncUsesANewRunNumberEachTimeAndResyncStartsANewCheckpointChain() {
+        var stored = store(published(realtimeConfig()));
+        when(planCompiler.compile(eq(9L), any())).thenReturn(realtimePlan());
+        when(cdcPrecheck.check(any())).thenReturn(new FullSyncCdcPrecheck.Result(List.of(), List.of()));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.activeInstances(any())).thenReturn(List.of());
+        when(runtime.trigger(any(), any(), eq(-1L), any())).thenReturn(456, 457, 458);
+        var command = command(2L, true);
+
+        var started = service.stream(9L, command);
+
+        assertEquals("SUBMITTED", started.getStatus());
+        assertTrue(started.getConfig().getScheduleEnabled());
+        assertEquals(1, started.getStreamRunNo());
+        assertEquals(1, started.getStreamBaseRunNo());
+        assertEquals("9000001", started.getStreamJobId());
+        assertEquals("dh_full_sync_9", started.getStreamSlotName());
+        assertEquals(456, started.getDsInstanceId());
+        assertTrue(stored.get().getSubmitRequestId().startsWith("STREAM_ON:"));
+        verify(runtime).trigger(any(), any(), eq(-1L), eq(Map.of("full_sync_run", 1, "full_sync_base", 1)));
+
+        // 作业自行失败后直接再次启动：换新的作业编号，断点链起点不变，由启动器从上一次的断点继续。
+        command.setExpectedRevision(started.getRevision());
+        var resumed = service.stream(9L, command);
+        assertEquals("9000002", resumed.getStreamJobId());
+        assertEquals(1, resumed.getStreamBaseRunNo());
+        verify(runtime).trigger(any(), any(), eq(-1L), eq(Map.of("full_sync_run", 2, "full_sync_base", 1)));
+
+        command.setExpectedRevision(resumed.getRevision());
+        command.setReset(true);
+        var resynced = service.stream(9L, command);
+        assertEquals("9000003", resynced.getStreamJobId());
+        assertEquals(3, resynced.getStreamBaseRunNo());
+        assertEquals(458, resynced.getDsInstanceId());
+        verify(runtime).trigger(any(), any(), eq(-1L), eq(Map.of("full_sync_run", 3, "full_sync_base", 3)));
+        verify(runtime, never()).stop(any(), anyInt());
+    }
+
+    @Test
+    void startIsRefusedWhileAnInstanceIsStillActiveOrTheRunNumbersAreUsedUp() {
+        var row = published(realtimeConfig());
+        when(mapper.selectById(9L)).thenReturn(row);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(realtimePlan());
+        when(cdcPrecheck.check(any())).thenReturn(new FullSyncCdcPrecheck.Result(List.of(), List.of()));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.activeInstances(any())).thenReturn(
+                List.of(new FullSyncDsRuntime.ActiveInstance(456, "READY_STOP")));
+
+        var failure = assertThrows(RuntimeException.class, () -> service.stream(9L, command(2L, true)));
+
+        assertTrue(failure.getMessage().contains("已在运行或正在停止"));
+        verifyNoInteractions(transactionTemplate);
+
+        row.setStreamRunNo(999_999);
+        row.setStreamBaseRunNo(1);
+        when(runtime.activeInstances(any())).thenReturn(List.of());
+        when(mapper.lock(9L)).thenReturn(row);
+        when(transactionTemplate.execute(any())).thenAnswer(invocation ->
+                invocation.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
+        assertThrows(RuntimeException.class, () -> service.stream(9L, command(2L, true)));
+        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
+        verify(runtime, never()).trigger(any(), any(), any(), any());
+    }
+
+    @Test
+    void stoppingRealtimeSyncStopsRunningInstancesAndTurnsTheSwitchOff() {
+        var config = realtimeConfig();
+        config.setScheduleEnabled(true);
+        var stored = store(published(config));
+        when(runtime.activeInstances(any())).thenReturn(List.of(
+                new FullSyncDsRuntime.ActiveInstance(456, "RUNNING_EXECUTION"),
+                new FullSyncDsRuntime.ActiveInstance(457, "READY_STOP")));
+
+        var stopped = service.stream(9L, command(2L, false));
+
+        assertEquals("SUBMITTED", stopped.getStatus());
+        assertFalse(stopped.getConfig().getScheduleEnabled());
+        assertTrue(stored.get().getSubmitRequestId().startsWith("STREAM_OFF:"));
+        verify(runtime).stop(any(), eq(456));
+        verify(runtime, never()).stop(any(), eq(457));
+        verifyNoInteractions(planCompiler, cdcPrecheck);
+    }
+
+    @Test
+    void realtimeTaskHasNoSingleRunOrCronScheduleAndBatchTaskHasNoStreamSwitch() {
+        when(mapper.selectById(9L)).thenReturn(published(realtimeConfig()), published(realtimeConfig()),
+                published(config()));
+
+        assertTrue(assertThrows(RuntimeException.class, () -> service.run(9L, command(2L, null)))
+                .getMessage().contains("实时同步没有单次执行"));
+        assertThrows(RuntimeException.class, () -> service.schedule(9L, command(2L, true)));
+        assertThrows(RuntimeException.class, () -> service.stream(9L, command(2L, true)));
+
+        verifyNoInteractions(planCompiler, runtime, transactionTemplate, cdcPrecheck);
+    }
+
+    @Test
+    void offlineOfRealtimeTaskWaitsUntilTheStreamHasStopped() {
+        var config = realtimeConfig();
+        config.setScheduleEnabled(true);
+        when(mapper.selectById(9L)).thenReturn(published(config));
+        assertTrue(assertThrows(RuntimeException.class, () -> service.offline(9L, command(2L, null)))
+                .getMessage().contains("请先停止实时同步"));
+
+        var stored = store(published(realtimeConfig()));
+        when(runtime.activeInstances(any())).thenReturn(
+                List.of(new FullSyncDsRuntime.ActiveInstance(456, "READY_STOP")), List.of());
+        assertTrue(assertThrows(RuntimeException.class, () -> service.offline(9L, command(2L, null)))
+                .getMessage().contains("仍在运行或正在停止"));
+        verify(runtime, never()).release(any(), anyBoolean());
+        assertEquals(2L, stored.get().getRevision());
+
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.online(any())).thenReturn(false);
+        var offline = service.offline(9L, command(2L, null));
+
+        assertEquals(0, offline.getConfig().getTaskStatus());
+        verify(runtime).release(any(), eq(false));
+    }
+
+    @Test
+    void unknownStreamStartIsSettledFromTheRealInstanceAndNeverResubmitted() {
+        var row = published(realtimeConfig());
+        row.setStatus("UNKNOWN");
+        row.setSubmitRequestId("STREAM_ON:old-token");
+        row.setStreamRunNo(1);
+        row.setStreamBaseRunNo(1);
+        row.setUpdateTime(LocalDateTime.now());
+        var stored = store(row);
+        when(runtime.findTriggeredInstance(any())).thenReturn(null, 456);
+
+        // 刚触发时实例可能还查不到，不能就此认定启动没有生效。
+        assertThrows(RuntimeException.class, () -> service.reconcile(9L, command(2L, null)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.activeInstances(any())).thenReturn(
+                List.of(new FullSyncDsRuntime.ActiveInstance(456, "RUNNING_EXECUTION")));
+        var recovered = service.reconcile(9L, command(2L, null));
+
+        assertEquals("SUBMITTED", recovered.getStatus());
+        assertTrue(recovered.getConfig().getScheduleEnabled());
+        assertEquals(456, recovered.getDsInstanceId());
+        assertEquals("9000001", recovered.getStreamJobId());
+        verify(runtime, never()).findSchedule(any());
+        verify(runtime, never()).trigger(any(), any(), any(), any());
+    }
+
+    @Test
+    void streamStartThatNeverReachedDsIsRecordedAsStoppedAfterTheGracePeriod() {
+        var config = realtimeConfig();
+        config.setScheduleEnabled(true);
+        var row = published(config);
+        row.setStatus("UNKNOWN");
+        row.setSubmitRequestId("STREAM_ON:old-token");
+        row.setStreamRunNo(4);
+        row.setStreamBaseRunNo(2);
+        row.setUpdateTime(LocalDateTime.now().minusMinutes(5));
+        var stored = store(row);
+        when(runtime.findTriggeredInstance(any())).thenReturn(null);
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.activeInstances(any())).thenReturn(List.of());
+
+        var settled = service.reconcile(9L, command(2L, null));
+
+        assertEquals("SUBMITTED", settled.getStatus());
+        assertFalse(settled.getConfig().getScheduleEnabled());
+        // 启动序号不回退：下次启动用新的序号，断点链起点不变。
+        assertEquals(4, stored.get().getStreamRunNo());
+        assertEquals(2, stored.get().getStreamBaseRunNo());
+        verify(runtime, never()).trigger(any(), any(), any(), any());
     }
 
     @Test
@@ -454,6 +614,39 @@ class FullSyncWizardServiceTest {
             return null;
         }).when(transactionTemplate).executeWithoutResult(any());
         return stored;
+    }
+
+    private static FullSyncWizardConfigVO realtimeConfig() {
+        var config = config();
+        config.setTaskType(1);
+        config.setExecutionMethod("REALTIME");
+        return config;
+    }
+
+    /** 已发布并上线的任务，冻结的运行计划与 realtimePlan、批计划夹具一致。 */
+    private static FullSyncWizardDO published(FullSyncWizardConfigVO config) {
+        config.setNativePlanFingerprint("verified");
+        config.setNativePlanRepeatable(true);
+        config.setTaskStatus(1);
+        var row = draft();
+        row.setStatus(FullSyncWizardService.STATUS_SUBMITTED);
+        row.setConfigJson(JsonUtils.toJsonString(config));
+        row.setDsProjectCode(100L);
+        row.setDsWorkerGroup("default");
+        row.setDsTenantCode("datahub");
+        row.setDsWorkflowCode(333L);
+        return row;
+    }
+
+    private static FullSyncPlanCompiler.Plan realtimePlan() {
+        return new FullSyncPlanCompiler.Plan(100L, "default", "datahub", -1L, List.of(), "verified", true, true, null);
+    }
+
+    private static FullSyncWizardCommandReqVO command(Long expectedRevision, Boolean enabled) {
+        var command = new FullSyncWizardCommandReqVO();
+        command.setExpectedRevision(expectedRevision);
+        command.setEnabled(enabled);
+        return command;
     }
 
     private static FullSyncWizardConfigVO config() {

@@ -58,7 +58,7 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @Schema(description = "实时同步是否把来源的删除同步到目标；false 时保留目标行。仅实时同步有值")
     private Boolean cdcSyncDelete;
 
-    @Schema(description = "历史错误后继续运行配置，受管同步在发生错误时立即停止")
+    @Schema(description = "出错后是否继续；整库同步在发生错误时立即停止，只接受 false")
     @NotNull
     private Boolean errorContinue = false;
 
@@ -66,8 +66,8 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @NotNull
     private String dirtyDataStrategy = "STOP";
 
-    /** 新建和编辑只接受 SEATUNNEL；其余取值仅用于读取已停用引擎的原任务。 */
-    @Pattern(regexp = "SPARK|FLINK|DATAX|DBSWITCH|SEATUNNEL")
+    /** 整库同步只有 SeaTunnel 一个执行引擎。 */
+    @Pattern(regexp = "SEATUNNEL")
     @NotNull
     private String engine = "SEATUNNEL";
 
@@ -157,8 +157,9 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
         private String description;
     }
 
-    @Schema(description = "DOLPHIN_SEATUNNEL 为唯一可用的受管模式；DOLPHIN_DATAX、DOLPHIN_DBSWITCH 已停用，仅原任务保留",
+    @Schema(description = "执行模式，固定为 DOLPHIN_SEATUNNEL：由 DolphinScheduler 调度 SeaTunnel Zeta",
             example = "DOLPHIN_SEATUNNEL")
+    @Pattern(regexp = "DOLPHIN_SEATUNNEL")
     private String executionMode;
 
     /** 服务端冻结的运行计划，不能通过保存步骤写入。 */
@@ -169,38 +170,4 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     /** 服务端确认所有目标可以按同一非空唯一键重复写入时开启。 */
     @Schema(hidden = true)
     private Boolean nativePlanRepeatable;
-
-    /** 受管 DolphinScheduler 项目编码。 */
-    @Schema(description = "DolphinScheduler 项目编码", example = "100")
-    private Long dsProjectCode;
-
-    /** 受管 DolphinScheduler Worker 分组。 */
-    @Schema(description = "DolphinScheduler Worker 分组", example = "default")
-    private String dsWorkerGroup;
-
-    /** DolphinScheduler 执行租户；按外部调度器协议处理。 */
-    @Schema(description = "DolphinScheduler 执行租户编码", example = "tenant_default")
-    private String dsTenantCode;
-
-    /** 外部 DolphinScheduler 数据源编号（来源端），只记录引用编号，不保存连接凭据。 */
-    @Schema(description = "DolphinScheduler 来源数据源编号", example = "11")
-    private Long dsSourceDatasourceCode;
-
-    /** 外部 DolphinScheduler 数据源编号（目标端），只记录引用编号，不保存连接凭据。 */
-    @Schema(description = "DolphinScheduler 目标数据源编号", example = "12")
-    private Long dsTargetDatasourceCode;
-
-    /** DS 3.4 DATAX taskParams.rawScript 的完整 DataX 作业 JSON。 */
-    @Schema(description = "DS 3.4 DATAX taskParams.rawScript 的 DataX 作业 JSON")
-    @lombok.ToString.Exclude
-    private String dataxJobJson;
-
-    /** DS 节点执行优先级。 */
-    @Schema(description = "DolphinScheduler 节点优先级", example = "MEDIUM")
-    private String dsTaskPriority = "MEDIUM";
-
-    /** DS 工作流执行策略。 */
-    @Schema(description = "DolphinScheduler 工作流执行策略", example = "SERIAL_WAIT")
-    private String dsExecutionType = "SERIAL_WAIT";
 }
-
