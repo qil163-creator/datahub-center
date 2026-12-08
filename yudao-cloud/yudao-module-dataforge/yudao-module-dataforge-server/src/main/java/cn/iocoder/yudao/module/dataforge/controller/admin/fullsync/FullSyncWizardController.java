@@ -51,11 +51,11 @@ public class FullSyncWizardController {
         var workerGroups = catalog.seaTunnelWorkerGroups();
         boolean available = !workerGroups.isEmpty() && !products.sourceProducts().isEmpty();
         return success(List.of(new EngineCapability(FullSyncProductCatalog.ENGINE, available,
-                available ? "由 DolphinScheduler 原生 SeaTunnel 节点运行 SeaTunnel Zeta；手动任务向已有目标表追加，周期任务和实时同步按主键写入"
+                available ? "由 DolphinScheduler 原生 SeaTunnel 节点运行 SeaTunnel Zeta；手动任务向目标表追加，周期任务和实时同步按主键写入"
                         : "请配置 SeaTunnel 运行程序、专用 DS 环境、受管 Worker 分组和数据连接",
                 workerGroups, products.sourceProducts(), products.targetProducts(),
                 products.periodicTargetProducts(), products.targetsBySource(),
-                catalog.seaTunnelCdcWorkerGroups(), products.realtimeTargetsBySource())));
+                catalog.seaTunnelCdcWorkerGroups(), products.realtimeTargetsBySource(), products.autoCreateTargetProducts())));
     }
 
     /**
@@ -67,7 +67,7 @@ public class FullSyncWizardController {
                                    List<String> sourceProducts, List<String> targetProducts,
                                    List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource,
                                    List<String> realtimeWorkerGroups,
-                                   Map<String, List<String>> realtimeTargetsBySource) {
+                                   Map<String, List<String>> realtimeTargetsBySource, List<String> autoCreateTargetProducts) {
     }
 
     @DeleteMapping("/{id}")

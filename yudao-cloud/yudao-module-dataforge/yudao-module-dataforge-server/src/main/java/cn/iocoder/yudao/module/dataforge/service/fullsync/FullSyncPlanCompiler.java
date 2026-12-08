@@ -3,6 +3,9 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.product.doris.DorisNativeSchema;
+import cn.iocoder.yudao.framework.dbswitch.product.starrocks.StarrocksJdbcSupport;
+import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import cn.iocoder.yudao.framework.dolphinscheduler.model.WorkflowDefinitionParameters;
 import cn.iocoder.yudao.framework.etl.core.connection.EtlConnectionInfo;
 import cn.iocoder.yudao.framework.etl.core.connection.EtlTableReference;
@@ -74,9 +77,18 @@ class FullSyncPlanCompiler {
     @Resource
     private FullSyncProductCatalog catalogs;
 
+    @Resource
+    private DbSwitchRuntime dbSwitch;
+
     record Plan(Long projectCode, String workerGroup, String executionUser, Long environmentCode,
                 List<WorkflowDefinitionParameters.Node> nodes, String fingerprint, boolean repeatable,
-                boolean realtime, FingerprintEvidence evidence) {
+                boolean realtime, FingerprintEvidence evidence, List<String> createTargets) {
+
+        Plan(Long projectCode, String workerGroup, String executionUser, Long environmentCode,
+             List<WorkflowDefinitionParameters.Node> nodes, String fingerprint, boolean repeatable, boolean realtime,
+             FingerprintEvidence evidence) {
+            this(projectCode, workerGroup, executionUser, environmentCode, nodes, fingerprint, repeatable, realtime, evidence, List.of());
+        }
 
         Plan(Long projectCode, String workerGroup, String executionUser, Long environmentCode,
              List<WorkflowDefinitionParameters.Node> nodes, String fingerprint, boolean repeatable) {
@@ -209,19 +221,41 @@ class FullSyncPlanCompiler {
         var routes = new ArrayList<TableRoute>();
         String sourceSchema = null;
         String targetSchema = null;
+        if (config.isAutoCreateTargetTables() && (repeatable || !FullSyncProductCatalog.CREATE_TARGETS.contains(targetProduct))) {
+            throw invalid("自动建表仅支持手动同步到 ClickHouse、Doris 或 StarRocks");
+        }
+        var createTargets = new ArrayList<String>();
+        Set<String> targetNames = config.isAutoCreateTargetTables()
+                ? databases.getTableList(targetId).stream().map(t -> t.getTableName()).collect(Collectors.toSet()) : Set.of();
         for (String sourceName : selected) {
             var mapping = config.getConfigMap() == null ? null : config.getConfigMap().get(sourceName);
             String targetName = mapping == null ? null : mapping.getTargetTableName();
-            if (targetName == null || targetName.isBlank() || !targets.add(targetName)
+            if (targetName == null || targetName.isBlank() || !targets.add(config.isAutoCreateTargetTables()
+                    ? targetName.toLowerCase(Locale.ROOT) : targetName)
                     || nonEmpty(mapping.getRegexColumnMapper()) || nonEmpty(mapping.getRegexTableMapper())
                     || mapping.getDorisOptions() != null
                     || nonEmpty(mapping.getSourcePrimaryKeys())
                     || mapping.getIncreaseColumnName() != null || mapping.getTimestampColumn() != null) {
-                throw invalid("请为每张来源表指定不同的现有目标表，整库同步只接受同名字段映射");
+                throw invalid(config.isAutoCreateTargetTables()
+                        ? "请为每张来源表指定不同的目标表名，整库同步只接受同名字段映射"
+                        : "请为每张来源表指定不同的现有目标表，整库同步只接受同名字段映射");
             }
             var sourceMeta = exactTable(source, sourceName);
-            var targetMeta = exactTable(target, targetName);
-            verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct, realtime);
+            Map<?, ?> settings = config.getTableProperties().get(sourceName) instanceof Map<?, ?> row ? row : Map.of();
+            boolean missing = config.isAutoCreateTargetTables() && !targetNames.contains(targetName);
+            if (missing && targetNames.stream().anyMatch(targetName::equalsIgnoreCase)) {
+                throw invalid("目标表名称大小写与现有表不一致：" + targetName);
+            }
+            boolean create = config.isAutoCreateTargetTables() && (config.getNativePlanFingerprint() == null
+                    ? missing : config.getNativeCreateTargets() != null && config.getNativeCreateTargets().contains(targetName));
+            if (config.isAutoCreateTargetTables() && !create && FullSyncCreateTable.hasRules(settings)) {
+                throw invalid("分区、分桶和副本设置只适用于将要创建的目标表：" + targetName);
+            }
+            FullSyncCreateTable createTable = create ? FullSyncCreateTable.plan(sourceMeta, sourceProduct, targetProduct, settings, config.getAppendColumns()) : null;
+            var targetMeta = missing && create ? null : exactTable(target, targetName);
+            if (targetMeta != null) {
+                verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct, realtime, createTable);
+            }
             var input = EtlTableReference.resolve(source, sourceName, null);
             var output = EtlTableReference.resolve(target, targetName, null);
             boolean sameConnection = source.getJdbcUrl() != null && source.getJdbcUrl().equals(target.getJdbcUrl());
@@ -229,16 +263,33 @@ class FullSyncPlanCompiler {
                 throw invalid("源表和目标表不能是同一个物理表");
             }
             List<String> upsertKeys = List.of();
-            if (targetProduct == ProductTypeEnum.DORIS) {
+            if (targetMeta != null && targetProduct == ProductTypeEnum.STARROCKS) {
+                requireStarrocksAppend(target, targetName);
+            } else if (targetMeta != null && create && targetProduct == ProductTypeEnum.DORIS) {
+                var comments = targetMeta.getColumns().stream().collect(Collectors.toMap(
+                        DatabaseTableColumnRespVO::getFieldName, column -> Objects.toString(column.getRemarks(), "")));
+                try {
+                    if (!"DUPLICATE".equals(DorisNativeSchema.catalogKeyModel(targetMeta.getCreateSql(), comments))) {
+                        throw new IllegalArgumentException();
+                    }
+                } catch (IllegalArgumentException invalidModel) {
+                    throw invalid("自动创建的 Doris 目标必须是 DUPLICATE KEY 表：" + targetName);
+                }
+            } else if (targetMeta != null && targetProduct == ProductTypeEnum.DORIS) {
                 upsertKeys = dorisWriteKeys(sourceMeta, targetMeta, repeatable);
             } else if (repeatable) {
                 verifyMatchingKeys(sourceMeta, targetMeta, realtime ? "实时同步" : "周期全量");
                 upsertKeys = targetMeta.getPrimaryKeys();
             }
-            var columns = targetMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
             var sourceColumns = sourceMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
+            var columns = create ? sourceColumns : targetMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
             requireWorkerIdentifiers(input, output, columns, sourceColumns);
-            tableEvidence.add(List.of(sourceMeta, targetMeta));
+            if (create) {
+                createTargets.add(targetName);
+                tableEvidence.add(List.of(sourceMeta, createTable));
+            } else {
+                tableEvidence.add(List.of(sourceMeta, targetMeta));
+            }
             if (realtime) {
                 // 一个连接只对应一个物理库或模式，全部表共用同一对来源、目标模式。
                 sourceSchema = input.schema();
@@ -248,7 +299,7 @@ class FullSyncPlanCompiler {
             }
             var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
                     input.schema(), input.table(), output.schema(), output.table(), columns, sourceColumns, batchSize,
-                    upsertKeys);
+                    upsertKeys, createTable);
             String id = "table_" + (nodes.size() + 1);
             List<String> upstream = nodes.isEmpty() ? List.of() : List.of(nodes.getLast().id());
             nodes.add(new WorkflowDefinitionParameters.Node(id, sourceName + " → " + targetName,
@@ -275,7 +326,7 @@ class FullSyncPlanCompiler {
         var frozenNodes = List.copyOf(nodes);
         // 实时同步在键序修复之后才出现，不存在历史摘要。
         return new Plan(project, workerGroup, executionUser, environment, frozenNodes, fingerprint, repeatable, realtime,
-                realtime ? null : new FingerprintEvidence(before, frozenNodes, after));
+                realtime ? null : new FingerprintEvidence(before, frozenNodes, after), List.copyOf(createTargets));
     }
 
     private static Map<String, Object> seaTunnelParameters(String plan) {
@@ -297,7 +348,8 @@ class FullSyncPlanCompiler {
     private record TableSyncJob(String sourceDatabaseId, String targetDatabaseId, String sourceProduct,
                                 String targetProduct, String sourceSchema, String sourceTable, String targetSchema,
                                 String targetTable, List<String> columns, List<String> sourceColumns, int batchSize,
-                                List<String> upsertKeys) {
+                                List<String> upsertKeys,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) FullSyncCreateTable createTable) {
     }
 
     /**
@@ -327,10 +379,10 @@ class FullSyncPlanCompiler {
                 || !blank(config.getSourceBeforeSqlScripts()) || !blank(config.getSourceAfterSqlScripts())
                 || !blank(config.getTargetBeforeSqlScripts()) || !blank(config.getTargetAfterSqlScripts())
                 || !blank(config.getPartitionRule()) || !blank(config.getBucketRule())
-                || nonEmpty(config.getAppendColumns()) || nonEmpty(config.getTargetDistributedKeys())
+                || (!config.isAutoCreateTargetTables() && nonEmpty(config.getAppendColumns())) || nonEmpty(config.getTargetDistributedKeys())
                 || nonEmpty(config.getTableNameMapper()) || nonEmpty(config.getColumnNameMapper())
                 || Boolean.TRUE.equals(config.getErrorContinue()) || !"STOP".equals(config.getDirtyDataStrategy())) {
-            throw invalid("整库同步只向现有表写入，失败即停止，不支持建表、清空、脚本或忽略坏行");
+            throw invalid("整库同步不支持覆盖表结构、清空、脚本、旧式分区分桶规则或忽略坏行；建表和追加字段请使用自动建表配置");
         }
         if (!Set.of("SERIAL_WAIT", "SERIAL_DISCARD", "SERIAL_PRIORITY").contains(config.getExecutionStrategy())) {
             throw invalid("整库同步只支持串行执行策略，避免多个全量任务并发写入");
@@ -355,9 +407,18 @@ class FullSyncPlanCompiler {
      * 实时同步由连接器按来源字段名写入目标，要求完全同名。
      */
     private static void verifyFields(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
-                                     ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct, boolean exactNames) {
-        if (source.getColumns().size() != target.getColumns().size()) {
+                                     ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct, boolean exactNames,
+                                     FullSyncCreateTable createTable) {
+        int sourceSize = source.getColumns().size();
+        int extensionSize = createTable == null ? 0 : createTable.appendColumns().size();
+        if (sourceSize + extensionSize != target.getColumns().size()) {
             throw invalid("目标表 " + target.getTableName() + " 与来源表的同名字段集合不一致");
+        }
+        for (int index = 0; index < extensionSize; index++) {
+            var extension = target.getColumns().get(sourceSize + index);
+            if (!createTable.appendColumns().get(index).name().equals(extension.getFieldName())) {
+                throw invalid("目标表追加字段顺序与发布时的配置不一致：" + target.getTableName());
+            }
         }
         for (int index = 0; index < source.getColumns().size(); index++) {
             var input = source.getColumns().get(index);
@@ -440,6 +501,18 @@ class FullSyncPlanCompiler {
             throw invalid("周期全量要求目标是 Doris UNIQUE KEY 表，且键列与来源主键一致：" + target.getTableName());
         }
         return table.keys();
+    }
+
+    /** 只向明细模型追加，不能把一条来源记录写成主键覆盖或聚合。 */
+    private void requireStarrocksAppend(EtlConnectionInfo target, String tableName) {
+        try (var connection = dbSwitch.openConnection(ProductTypeEnum.STARROCKS, null,
+                target.getJdbcUrl(), target.getUsername(), target.getPassword())) {
+            if (!"DUP_KEYS".equals(StarrocksJdbcSupport.tableModel(connection, target.getSchema(), tableName, 10))) {
+                throw invalid("手动追加要求目标是 StarRocks DUPLICATE KEY 表：" + tableName);
+            }
+        } catch (java.sql.SQLException ex) {
+            throw invalid("无法核对 StarRocks 目标表的表模型：" + tableName);
+        }
     }
 
     private static boolean unsafeIdentifier(String name) {

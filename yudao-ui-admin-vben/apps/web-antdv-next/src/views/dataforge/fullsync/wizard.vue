@@ -55,6 +55,7 @@ import {
 import { getCronPreview } from '#/components/cron-tab/cron-preview';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
+import { validateAppendColumns } from './modules/append-columns';
 import MappingStep from './modules/mapping-step.vue';
 import PropertiesStep from './modules/properties-step.vue';
 import ReferenceIcon from './modules/reference-icon.vue';
@@ -154,7 +155,8 @@ const sourceChecked = ref<string[]>([]);
 const targetChecked = ref<string[]>([]);
 const scrollArea = ref<HTMLElement>();
 const mappingStep = ref<InstanceType<typeof MappingStep>>();
-const steps = ['配置基础信息', '选择来源表', '配置多表映射', '配置属性'];
+const mappingUnavailable = computed(() => step.value === 2 && !mappingStep.value?.targetsReady);
+const steps = ['配置基础信息', '选择来源表', '配置多表映射', '配置任务属性'];
 const engineLabel = `${FULL_SYNC_ENGINE_LABEL}（DolphinScheduler 调度）`;
 const canRelease = computed(() => hasAccessByCodes(['dataforge:full-sync:release']));
 const engineCapability = computed(() => capabilities.value.find((item) => item.code === FULL_SYNC_ENGINE));
@@ -212,6 +214,7 @@ function connectionOptions(items: ReturnType<typeof databaseChoices>, type?: str
 const sourceOptions = computed(() => connectionOptions(sourceDatabases.value, sourceType.value));
 const targetOptions = computed(() => connectionOptions(targetDatabases.value, targetType.value));
 const periodicUnavailable = computed(() => {
+  if (config.value.autoCreateTargetTables) return '自动建表仅支持手动执行。';
   const supported = engineCapability.value?.periodicTargetProducts;
   const selected = selectedTarget.value;
   return supported && selected && !supported.includes(selected.productId ?? '')
@@ -219,7 +222,8 @@ const periodicUnavailable = computed(() => {
     : '';
 });
 const realtimeUnavailable = computed(() =>
-  realtimeUnavailableReason(engineCapability.value, selectedSource.value, selectedTarget.value));
+  config.value.autoCreateTargetTables ? '自动建表仅支持手动执行'
+    : realtimeUnavailableReason(engineCapability.value, selectedSource.value, selectedTarget.value));
 const userOptions = computed(() => {
   const options = users.value.map((user) => ({
     value: String(user.id),
@@ -276,6 +280,7 @@ function tableLabel(table: DatabaseTable) {
 }
 function replaceConfig(value: FullSyncConfig) {
   config.value = value;
+  if (step.value === 2) error.value = '';
 }
 function selectDedicatedWorkerGroup() {
   const allowedGroups = workerGroups.value;
@@ -309,6 +314,8 @@ function clearSource() {
   resetSourceTables();
 }
 function clearTableMappings() {
+  config.value.autoCreateTargetTables = false;
+  config.value.appendColumns = [];
   config.value.configMap = {};
   config.value.tableProperties = {};
 }
@@ -451,16 +458,25 @@ function validation(checkWorkerGroup: boolean) {
     return '源数据库和目标数据库不能相同';
   if (step.value >= 1 && config.value.sourceSelectedTables.length === 0)
     return '请至少选择一张来源表';
-  if (step.value === 2 && mappingStep.value && !mappingStep.value.validate())
-    return '请为每张来源表选择一个有效的目标表';
+  if (step.value >= 2 && config.value.autoCreateTargetTables &&
+      !engineCapability.value?.autoCreateTargetProducts?.includes(selectedTarget.value?.productId ?? ''))
+    return '当前目标库不支持自动建表，请使用已有目标表。';
+  if (step.value === 2 && mappingStep.value?.invalidSource)
+    return `请为 ${mappingStep.value.invalidSource} 选择一个有效的目标表`;
   if (step.value >= 2) {
+    if (config.value.autoCreateTargetTables) {
+      const columnError = validateAppendColumns(config.value.appendColumns, selectedTarget.value?.productId);
+      if (columnError) return columnError;
+    }
     for (const table of config.value.sourceSelectedTables) {
       if (!config.value.configMap?.[table]?.targetTableName?.trim())
         return `请配置 ${table} 的目标物理表名称`;
     }
-    if (new Set(config.value.sourceSelectedTables.map(
-      (table) => config.value.configMap?.[table]?.targetTableName,
-    )).size !== config.value.sourceSelectedTables.length) {
+    const targets = config.value.sourceSelectedTables.map((table) => {
+      const name = config.value.configMap?.[table]?.targetTableName;
+      return config.value.autoCreateTargetTables ? name?.toLowerCase() : name;
+    });
+    if (new Set(targets).size !== targets.length) {
       return '每张来源表必须对应不同的目标表';
     }
   }
@@ -484,7 +500,7 @@ function validation(checkWorkerGroup: boolean) {
   return '';
 }
 async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'next') {
-  if (!writable.value || tableLoading.value || optionError.value) return;
+  if (!writable.value || tableLoading.value || optionError.value || mappingUnavailable.value) return;
   if (action === 'publish' && !canRelease.value) return;
   error.value = validation(action === 'publish' || action === 'validate');
   validationNotice.value = '';
@@ -493,7 +509,7 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
   const current = saver.begin();
   saving.value = true;
   const payload = JSON.parse(
-    JSON.stringify({ ...config.value, taskName: config.value.taskName.trim() }),
+    JSON.stringify({ ...config.value, engine: FULL_SYNC_ENGINE, taskName: config.value.taskName.trim() }),
   ) as FullSyncConfig;
   let stage: 'publish' | 'save' | 'validate' = 'save';
   try {
@@ -644,7 +660,7 @@ watch(
 <template>
   <ConfigProvider :theme="referenceTheme">
     <Page auto-content-height content-class="fws-page">
-      <div class="fws-wizard">
+      <div class="fws-wizard" :class="{ 'fws-mapping-wizard': step === 2 }">
         <div class="fws-step-panel">
           <nav class="fws-steps" aria-label="整库同步配置步骤">
             <div
@@ -695,13 +711,9 @@ watch(
           </Alert>
           <Spin :spinning="loading" class="fws-body-spin">
             <fieldset ref="scrollArea" class="fws-scroll" :disabled="!writable">
-              <template v-if="step === 0">
+              <section v-if="step === 0" class="fws-basic-step">
                 <h2 class="fws-section-title">基础信息</h2>
                 <div class="fws-basic-grid">
-                  <div class="fws-field">
-                    <label for="fws-engine">执行引擎</label>
-                    <Input id="fws-engine" :value="engineLabel" disabled />
-                  </div>
                   <div class="fws-field">
                     <label for="fws-task-name" class="fws-required">任务名称</label><Input
                       id="fws-task-name"
@@ -726,12 +738,16 @@ watch(
                     />
                   </div>
                   <div class="fws-field">
-                    <label for="fws-phone" class="fws-required">责任人电话</label><Input
+                    <label for="fws-phone">责任人电话</label><Input
                       id="fws-phone"
                       :value="config.responsiblePhone"
                       disabled
-                      placeholder="请输入责任人电话"
+                      placeholder="随责任人自动带出"
                     />
+                  </div>
+                  <div class="fws-field">
+                    <label for="fws-engine">执行引擎</label>
+                    <Input id="fws-engine" :value="engineLabel" disabled />
                   </div>
                   <div class="fws-field fws-full-field">
                     <label for="fws-description">描述</label><TextArea
@@ -747,10 +763,6 @@ watch(
                 <h2 class="fws-section-title fws-database-heading">
                   数据库信息
                 </h2>
-                <p class="fws-section-description">
-                  由 DolphinScheduler 调度 {{ FULL_SYNC_ENGINE_LABEL }}，将来源表同步到目标连接的已有物理表。
-                  可选连接取决于 SeaTunnel 对源库和目标库的支持，两端使用管理员为 SeaTunnel 配置的数据连接。
-                </p>
                 <p v-if="!sourceTypes.some((item) => !item.disabled)" class="fws-section-description">
                   当前没有可作为源库的已启用连接。
                 </p>
@@ -817,12 +829,11 @@ watch(
                     />
                   </div>
                 </div>
-              </template>
-              <template v-else-if="step === 1">
+              </section>
+              <section v-else-if="step === 1" class="fws-source-tables">
                 <h2 class="fws-section-title">选择来源表</h2>
                 <p class="fws-section-description">
-                  选择来源表:
-                  用户可以点击中间向右的箭头按钮，将左侧已勾选的源端待同步表移动到待同步表队列中(任务执行时将对这些表执行同步传输)
+                  在左侧勾选来源表，点击向右箭头加入已选来源表。任务执行时将同步右侧列表中的表。
                 </p>
 
                 <Alert v-if="tableError" :title="tableError" type="error" show-icon>
@@ -853,37 +864,33 @@ watch(
                           "
                         >
                           来源表
-</Checkbox><span>{{ sourceChecked.length }}/{{
-                            availableTables.length
-                          }}</span>
+                        </Checkbox>
+                        <span>{{ sourceChecked.length }}/{{ availableTables.length }}</span>
                       </header>
                       <div class="fws-transfer-search">
                         <Input
                           v-model:value="leftSearch"
+                          aria-label="搜索来源表"
                           placeholder="请输入物理表名称"
                           allow-clear
-                        /><span
-                          class="fws-search-symbol"
-                          aria-hidden="true"
-                        ></span>
+                        >
+                          <template #prefix>
+                            <span class="fws-search-symbol" aria-hidden="true"></span>
+                          </template>
+                        </Input>
                       </div>
                       <div class="fws-transfer-list">
-                        <label
+                        <Checkbox
                           v-for="table in filteredAvailable"
                           :key="table.name"
                           :title="tableLabel(table)"
-                          ><Checkbox
-                            :checked="sourceChecked.includes(table.name)"
-                            @update:checked="
-                              sourceChecked = toggle(
-                                sourceChecked,
-                                table.name,
-                                $event,
-                              )
-                            "
-                            >{{ tableLabel(table) }}</Checkbox></label>
+                          :checked="sourceChecked.includes(table.name)"
+                          @update:checked="sourceChecked = toggle(sourceChecked, table.name, $event)"
+                        >
+                          {{ tableLabel(table) }}
+                        </Checkbox>
                         <p v-if="!filteredAvailable.length" class="fws-empty">
-                          暂无来源表
+                          {{ leftSearch ? '无匹配结果' : '无数据' }}
                         </p>
                       </div>
                     </section>
@@ -894,14 +901,15 @@ watch(
                         aria-label="移除已选来源表"
                         @click="transfer(false)"
                       >
-                        ‹
-</Button><Button
+                        <span class="fws-chevron fws-chevron-back" aria-hidden="true"></span>
+                      </Button>
+                      <Button
                         type="primary"
                         :disabled="sourceChecked.length === 0"
                         aria-label="添加来源表"
                         @click="transfer(true)"
                       >
-                        ›
+                        <span class="fws-chevron" aria-hidden="true"></span>
                       </Button>
                     </div>
                     <section class="fws-transfer-panel">
@@ -926,47 +934,46 @@ watch(
                           "
                         >
                           已选来源表
-</Checkbox><span>{{ targetChecked.length }}/{{
-                            selectedTables.length
-                          }}</span>
+                        </Checkbox>
+                        <span>{{ targetChecked.length }}/{{ selectedTables.length }}</span>
                       </header>
                       <div class="fws-transfer-search">
                         <Input
                           v-model:value="rightSearch"
+                          aria-label="搜索已选来源表"
                           placeholder="请输入物理表名称"
                           allow-clear
-                        /><span
-                          class="fws-search-symbol"
-                          aria-hidden="true"
-                        ></span>
+                        >
+                          <template #prefix>
+                            <span class="fws-search-symbol" aria-hidden="true"></span>
+                          </template>
+                        </Input>
                       </div>
                       <div class="fws-transfer-list">
-                        <label
+                        <Checkbox
                           v-for="table in filteredSelected"
                           :key="table.name"
                           :title="tableLabel(table)"
-                          ><Checkbox
-                            :checked="targetChecked.includes(table.name)"
-                            @update:checked="
-                              targetChecked = toggle(
-                                targetChecked,
-                                table.name,
-                                $event,
-                              )
-                            "
-                            >{{ tableLabel(table) }}</Checkbox></label>
+                          :checked="targetChecked.includes(table.name)"
+                          @update:checked="targetChecked = toggle(targetChecked, table.name, $event)"
+                        >
+                          {{ tableLabel(table) }}
+                        </Checkbox>
                         <p v-if="!filteredSelected.length" class="fws-empty">
-                          暂无已选来源表
+                          {{ rightSearch ? '无匹配结果' : '无数据' }}
                         </p>
                       </div>
                     </section>
                   </div>
                 </Spin>
-              </template>
+              </section>
               <MappingStep
                 ref="mappingStep"
                 v-else-if="step === 2"
                 :config="config"
+                :readonly="!writable"
+                :product="selectedTarget?.productId ?? ''"
+                :can-create="!!engineCapability?.autoCreateTargetProducts?.includes(selectedTarget?.productId ?? '')"
                 :tables="tables"
                 @update:config="replaceConfig"
               />
@@ -999,7 +1006,7 @@ watch(
               v-if="step < 3"
               class="fws-light-button"
               :loading="saving"
-              :disabled="!writable || tableLoading || !!optionError || (step === 1 && !!tableError)"
+              :disabled="!writable || tableLoading || !!optionError || (step === 1 && !!tableError) || mappingUnavailable"
               @click="saveStep()"
             >
               下一步

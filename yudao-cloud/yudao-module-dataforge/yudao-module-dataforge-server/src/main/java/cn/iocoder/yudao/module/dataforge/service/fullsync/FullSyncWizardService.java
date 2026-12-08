@@ -204,6 +204,7 @@ public class FullSyncWizardService {
             var row = begin(id, expected, "PUBLISH", STATUS_DRAFT, STATUS_SUBMITTED);
             config.setNativePlanFingerprint(plan.fingerprint());
             config.setNativePlanRepeatable(plan.repeatable());
+            config.setNativeCreateTargets(plan.createTargets().isEmpty() ? null : plan.createTargets());
             config.setTaskStatus(0);
             config.setScheduleEnabled(false);
             row.setConfigJson(JsonUtils.toJsonString(config));
@@ -572,6 +573,7 @@ public class FullSyncWizardService {
     }
 
     private static void clearExternalInputs(FullSyncWizardConfigVO config) {
+        config.setNativeCreateTargets(null);
         config.setNativePlanFingerprint(null);
         config.setNativePlanRepeatable(null);
         config.setSeatunnelConfig(null);

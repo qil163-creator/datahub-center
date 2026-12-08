@@ -436,11 +436,14 @@ public final class DorisNativeSchema {
         return parse(ddl, tableComment, Map.copyOf(columnComments));
     }
 
-    /**
-     * 返回当前解析。
-     */
-    private static Table parse(String ddl, String tableComment, Map<String, String> columnComments) {
-        var p = new Parser(ddl);
+    /** 已有表只核对写入模型时，按结构解析列和键声明，不依赖分区子句能否用于重建。 */
+    public static String catalogKeyModel(String ddl, Map<String, String> columnComments) {
+        return readHeader(new Parser(ddl), Map.copyOf(columnComments)).model();
+    }
+
+    private record Header(List<Column> columns, List<Index> indexes, String model, List<String> keys) {}
+
+    private static Header readHeader(Parser p, Map<String, String> columnComments) {
         p.word("CREATE");
         p.word("TABLE");
         p.identifier();
@@ -508,6 +511,19 @@ public final class DorisNativeSchema {
         String model = p.bare().toUpperCase(Locale.ROOT);
         p.word("KEY");
         var keys = p.identifiers();
+        return new Header(cols, indexes, model, keys);
+    }
+
+    /**
+     * 返回当前解析。
+     */
+    private static Table parse(String ddl, String tableComment, Map<String, String> columnComments) {
+        var p = new Parser(ddl);
+        var header = readHeader(p, columnComments);
+        var cols = header.columns();
+        var indexes = header.indexes();
+        var model = header.model();
+        var keys = header.keys();
         String comment = p.takeWord("COMMENT") ? (tableComment == null ? p.string() : p.catalogString(
                 tableComment)) : "";
         if (tableComment != null && !comment.equals(tableComment)) {

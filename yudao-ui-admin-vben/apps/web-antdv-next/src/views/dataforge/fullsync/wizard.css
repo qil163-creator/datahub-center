@@ -20,76 +20,88 @@
   align-items: center;
   justify-content: center;
   height: 100px;
-  padding: 24px 8%;
+  padding: 8px 10% 0 11.2%;
   background: #fff;
 }
 
 .fws-steps {
+  --fws-step-tip: 20px;
+
   display: flex;
   width: 100%;
-  max-width: 1187px;
 }
 
 .fws-step {
   position: relative;
   display: flex;
   flex: 1;
-  gap: 5px;
+  gap: 11px;
   align-items: center;
   justify-content: center;
   height: 40px;
   padding-left: 15px;
-  margin-left: -2px;
-  color: #a4a8b2;
-  background: #f6f7f9;
+  margin-left: -10px;
+  font-size: 16px;
+  color: #404040;
+  background: #f1f1f5;
   clip-path: polygon(
     0 0,
-    calc(100% - 20px) 0,
+    calc(100% - var(--fws-step-tip)) 0,
     100% 50%,
-    calc(100% - 20px) 100%,
+    calc(100% - var(--fws-step-tip)) 100%,
     0 100%,
-    20px 50%
+    var(--fws-step-tip) 50%
   );
 }
 
 .fws-step:first-child {
+  padding-left: 0;
+  margin-left: 0;
   clip-path: polygon(
     0 0,
-    calc(100% - 20px) 0,
+    calc(100% - var(--fws-step-tip)) 0,
     100% 50%,
-    calc(100% - 20px) 100%,
+    calc(100% - var(--fws-step-tip)) 100%,
     0 100%
   );
 }
 
 .fws-step:last-child {
-  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 20px 50%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, var(--fws-step-tip) 50%);
 }
 
 .fws-step span {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 19px;
-  height: 19px;
-  border: 1px solid currentcolor;
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+  font-weight: 600;
+  background: #f1f1f5;
+  border: 1px solid #b6b6b6;
   border-radius: 50%;
 }
 
 .fws-step.done {
-  color: #2663ff;
-  background: #f3f5ff;
+  color: #4266f4;
+  background: #ebeffd;
 }
 
 .fws-step.done span {
-  color: white;
-  background: #2663ff;
-  border-color: #2663ff;
+  border-color: currentcolor;
 }
 
 .fws-step.active {
+  color: #4266f4;
+  background: linear-gradient(90deg, #6889f4, #ebeffd);
+}
+
+.fws-step.active span {
   color: #fff;
-  background: #2663ff;
+  background: #4266f4;
+  border-color: #fff;
 }
 
 .fws-main-panel {
@@ -126,14 +138,52 @@
   border: 0;
 }
 
+.fws-wizard.fws-mapping-wizard {
+  min-height: 0;
+}
+
+.fws-mapping-wizard .fws-scroll {
+  overflow: hidden;
+}
+
+@media (height <= 800px) {
+  .fws-wizard.fws-mapping-wizard {
+    gap: 10px;
+  }
+
+  .fws-mapping-wizard .fws-step-panel {
+    height: 60px;
+    padding-block: 8px;
+  }
+
+  .fws-mapping-wizard .fws-footer {
+    padding-top: 12px;
+  }
+}
+
+@media (height <= 650px), (width <= 600px) and (height <= 720px) {
+  .fws-mapping-wizard .fws-step-panel {
+    height: 48px;
+    padding-block: 4px;
+  }
+
+  .fws-mapping-wizard .fws-main-panel {
+    padding-block: 5px;
+  }
+
+  .fws-mapping-wizard .fws-scroll {
+    padding-top: 0;
+  }
+}
+
 .fws-section-title {
   position: relative;
   padding-left: 14px;
-  margin: 0 0 12px;
+  margin: 0 0 7px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 22px;
-  color: #333;
+  color: #262626;
 }
 
 .fws-section-title::before {
@@ -143,7 +193,7 @@
   width: 6px;
   height: 16px;
   content: '';
-  background: #2663ff;
+  background: #4266f4;
   border-radius: 4px;
 }
 
@@ -152,20 +202,26 @@
   line-height: 1.6;
 }
 
+.fws-basic-step,
+.fws-properties {
+  container-type: inline-size;
+}
+
 .fws-basic-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 7%;
+  gap: 14px 9.5%;
 }
 
 .fws-field {
   display: grid;
-  grid-template-columns: 142px minmax(0, 1fr);
+  grid-template-columns: clamp(104px, 9.5cqi, 170px) minmax(0, 1fr);
   align-items: start;
   min-width: 0;
 }
 
-.fws-field > label {
+.fws-field > label,
+.fws-field-label {
   padding: 6px 12px 0 0;
   line-height: 20px;
   text-align: right;
@@ -201,28 +257,39 @@
   color: #a8abb2;
 }
 
-.fws-page .ant-radio-wrapper {
-  margin-inline-end: 24px;
+.fws-properties .ant-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  align-items: center;
+  min-width: 0;
+  min-height: 32px;
 }
 
-.fws-field .ant-radio-group {
-  padding-top: 5px;
+.fws-properties .ant-radio-wrapper {
+  margin-inline-end: 0;
 }
 
 .fws-full-field {
   grid-column: 1 / -1;
 }
 
-.fws-full-field .ant-input {
+.fws-full-field textarea.ant-input {
+  height: 98px;
   min-height: 98px;
+  padding-bottom: 24px;
   resize: vertical;
 }
 
 .fws-full-field .ant-input-data-count {
+  inset-inline-end: 12px;
+  bottom: 4px;
+  font-size: 12px;
   color: #909399;
 }
 
-.fws-database-heading {
+.fws-database-heading,
+.fws-properties > .fws-section-title:not(:first-child) {
   margin-top: 25px;
 }
 
@@ -251,33 +318,55 @@
   line-height: 16px;
 }
 
+.fws-source-tables,
+.fws-transfer-panel .ant-checkbox-wrapper {
+  color: #273546;
+}
+
+.fws-source-tables > .ant-alert {
+  margin-bottom: 20px;
+}
+
 .fws-transfer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 124px minmax(0, 1fr);
-  gap: 0;
   width: 88%;
-  margin-top: 24px;
 }
 
 .fws-transfer-panel {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  height: 440px;
   overflow: hidden;
-  border: 1px solid #e6e9f2;
+  border: 1px solid #eceef5;
   border-radius: 4px;
 }
 
 .fws-transfer-panel header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   height: 40px;
   padding: 0 15px;
-  background: #f5f7fa;
-  border-bottom: 1px solid #e6e9f2;
+  background: #f6f7fa;
+  border-bottom: 1px solid #eceef5;
 }
 
 .fws-transfer-panel header > span {
-  color: #909399;
+  font-size: 12px;
+  color: #919399;
+}
+
+.fws-transfer-panel .ant-checkbox-wrapper {
+  font-family: inherit;
+}
+
+.fws-transfer-panel .ant-checkbox {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
 }
 
 .fws-transfer-panel header .ant-checkbox-wrapper {
@@ -285,22 +374,28 @@
 }
 
 .fws-transfer-search {
-  position: relative;
   padding: 15px 15px 10px;
 }
 
 .fws-transfer-search .ant-input-affix-wrapper {
-  padding-left: 32px;
+  height: 34px;
+  padding: 0 11px;
   border-radius: 2px;
 }
 
+.fws-transfer-search .ant-input {
+  min-height: 0;
+}
+
+.fws-transfer-search .ant-input-prefix {
+  margin-inline-end: 11px;
+}
+
 .fws-search-symbol {
-  position: absolute;
-  top: 26px;
-  left: 28px;
+  position: relative;
+  display: inline-block;
   width: 11px;
   height: 11px;
-  pointer-events: none;
   border: 1px solid #a3a8b3;
   border-radius: 50%;
 }
@@ -317,28 +412,21 @@
 }
 
 .fws-transfer-list {
-  height: 345px;
+  flex: 1;
+  min-height: 0;
   padding: 5px 15px 10px;
   overflow: auto;
-}
-
-.fws-transfer-list > label {
-  display: block;
-  width: 100%;
-  height: 30px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 30px;
-  white-space: nowrap;
 }
 
 .fws-transfer-list .ant-checkbox-wrapper {
   display: flex;
   align-items: center;
   width: 100%;
+  height: 30px;
 }
 
-.fws-transfer-list .ant-checkbox-wrapper > span:last-child {
+.fws-transfer-list .ant-checkbox-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -350,46 +438,46 @@
   gap: 20px;
   align-items: center;
   justify-content: center;
+  padding-bottom: 20px;
 }
 
 .fws-transfer-controls .ant-btn {
   width: 64px;
   height: 32px;
-  font-size: 27px;
-  line-height: 20px;
+}
+
+.fws-transfer-controls .ant-btn-primary:not(:disabled, :hover, :active) {
+  background: #4266f4;
+}
+
+.fws-transfer-controls .ant-btn:disabled {
+  color: #fff;
+  background: #9bb2f9;
+  border-color: #9bb2f9;
+}
+
+.fws-chevron {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid currentcolor;
+  border-right: 1px solid currentcolor;
+  transform: rotate(45deg);
+}
+
+.fws-chevron-back {
+  transform: rotate(-135deg);
 }
 
 .fws-empty {
-  padding: 36px 5px;
-  color: #a8abb2;
+  padding: 10px 5px 0;
+  margin: 0;
+  color: #919399;
   text-align: center;
 }
 
-.fws-schedule-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
-  min-height: 36px;
-  margin-bottom: 32px;
-}
-
-/* 实时同步的执行方式、启动方式、删除处理三行连排，行距收紧。 */
-.fws-schedule-row-compact {
-  margin-bottom: 4px;
-}
-
-.fws-realtime-note {
-  margin-top: 8px;
-  margin-bottom: 32px;
-}
-
-.fws-cron-label {
-  margin-left: 110px;
-}
-
 .fws-cron-input {
-  width: 230px;
+  width: min(230px, 100%);
 }
 
 .fws-cron-input .ant-input-group-addon {
@@ -403,26 +491,10 @@
   border-radius: 0 2px 2px 0;
 }
 
-.fws-properties > .fws-section-title:not(:first-child) {
-  margin-top: 14px;
-}
-
-.fws-resource-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 20px;
-}
-
-.fws-field-hint {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 17px;
-  color: #909399;
-}
-
 .fws-unit-input {
   display: flex;
   align-items: stretch;
+  min-width: 0;
 }
 
 .fws-unit-input > .ant-input-number {
@@ -436,7 +508,7 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 60px;
+  width: 40px;
   color: #909399;
   background: #f5f7fa;
   border: 1px solid #dcdfe6;
@@ -458,14 +530,6 @@
     grid-template-columns: minmax(0, 1fr) 90px minmax(0, 1fr);
     width: 100%;
   }
-
-  .fws-field {
-    grid-template-columns: 115px minmax(0, 1fr);
-  }
-
-  .fws-cron-label {
-    margin-left: 25px;
-  }
 }
 
 @media (max-width: 768px) {
@@ -478,9 +542,14 @@
     padding: 15px 0;
   }
 
+  .fws-steps {
+    --fws-step-tip: 10px;
+  }
+
   .fws-step {
     gap: 4px;
     padding: 0 12px;
+    margin-left: -5px;
     font-size: 12px;
     line-height: 17px;
   }
@@ -492,18 +561,13 @@
     font-size: 10px;
   }
 
-  .fws-basic-grid,
-  .fws-resource-grid {
+  .fws-basic-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 15px;
   }
 
   .fws-main-panel {
     padding: 12px 14px 20px;
-  }
-
-  .fws-field {
-    grid-template-columns: 104px minmax(0, 1fr);
   }
 
   .fws-transfer {
@@ -514,23 +578,19 @@
   .fws-transfer-controls {
     flex-direction: row;
     gap: 20px;
+    padding-bottom: 0;
   }
 
-  .fws-transfer-list {
-    height: 250px;
+  .fws-chevron {
+    transform: rotate(135deg);
   }
 
-  .fws-schedule-row {
-    gap: 10px 12px;
+  .fws-chevron-back {
+    transform: rotate(-45deg);
   }
 
-  .fws-cron-label {
-    margin-left: 0;
-  }
-
-  .fws-cron-input {
-    flex: 1;
-    min-width: 180px;
+  .fws-transfer-panel {
+    height: 350px;
   }
 
   .fws-footer {

@@ -1,18 +1,18 @@
 # DolphinScheduler 的 SeaTunnel Worker
 
-整库同步只使用 SeaTunnel Zeta 一种执行引擎，由 DolphinScheduler 3.4.2 的原生 `SEATUNNEL` 节点调度，在实例中记录任务开始、成功、失败和停止。目标表需要预先建好，并与来源表按位置核对字段名、类型和容量。
+整库同步使用 SeaTunnel Zeta，由 DolphinScheduler 3.4.2 的原生 `SEATUNNEL` 节点调度，在实例中记录任务开始、成功、失败和停止。默认写入已建目标表。手动同步到 ClickHouse、Doris、StarRocks 时可以开启[自动建目标表](#自动建目标表)。
 
-- **手动和周期任务**是批任务。DS Worker 以本机模式运行 SeaTunnel Zeta 3.0.0，逐表经 JDBC 读取来源库，写入现有目标表：目标为 Doris 时走 Stream Load，其余目标走 JDBC。手动任务追加，周期任务按主键写入。来源和目标覆盖 25 种按表存储的数据库产品，见[支持的数据库产品](#支持的数据库产品)。
+- **手动和周期任务**是批任务。DS Worker 以本机模式运行 SeaTunnel Zeta 3.0.0，逐表经 JDBC 读取来源库。Doris 目标使用 Stream Load，其余目标使用 JDBC。手动任务追加，周期任务按主键写入。各产品的读写能力见[支持的数据库产品](#支持的数据库产品)。
 - **实时同步（CDC）**把 MySQL 或 PostgreSQL 的数据变更持续写入 MySQL 或 PostgreSQL。作业运行在常驻的 Zeta 服务上，DS 实例负责提交、守护和停止。安装和运维见[实时同步（CDC）](#实时同步cdc)。
 
 ## 安装整库同步 Worker
 
-1. 在 Linux Worker 准备 Python 3.10 以上版本、`/opt/java17` 下的 JDK 17，以及带可写 `/dev/shm` 的运行环境。仓库本地 DS 镜像已包含 Python 和 JDK 17。
+1. 在 Linux Worker 准备 Python 3.10 以上版本、`/opt/java17` 下的 Java 17 运行环境，以及可写的 `/dev/shm`。仓库本地 DS 镜像已包含 Python 和 Java 17。
 2. 下载并验证 Apache SeaTunnel 3.0.0 发行包，解压到 Worker 的 `/opt/seatunnel`。用发行包的插件安装器安装 `connector-jdbc`，把实际用到的数据库的 JDBC 驱动放到发行包的 `lib/` 下，驱动类见[支持的数据库产品](#支持的数据库产品)。商业数据库和国产数据库的驱动从厂商获取，内网环境从制品库离线拷贝。需要写入 Doris 时再安装 `connector-doris`，并保留 MySQL Connector/J（连接器用它经 FE 查询端口核对目标表）。 [SeaTunnel Zeta 安装文档](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/download-seatunnel/) · [JDBC 驱动要求](https://seatunnel.apache.org/docs/3.0.0/connectors/sink/Jdbc/) · [Doris 写入连接器](https://seatunnel.apache.org/docs/3.0.0/connectors/sink/Doris/)
-3. 把仓库的 `seatunnel-full-sync-run.py` 以 `0755` 安装到 `/opt/datahub/seatunnel/bin/seatunnel.sh`。在整库同步使用的 DS 环境设置 `SEATUNNEL_HOME=/opt/datahub/seatunnel`。DS 的原生任务识别 `seatunnel.sh` 文件名，受管入口调用位于 `/opt/seatunnel` 的官方发行包。将运行入口、发行包和驱动设置为 DS 执行用户只读。
+3. 把仓库的 `seatunnel-full-sync-run.py` 以 `0755` 安装到 `/opt/datahub/seatunnel/bin/seatunnel.sh`。独立部署时，在制品构建机用 JDK 17 执行 `javac --release 8 -encoding UTF-8 -d . TargetTableJdbc.java`，将生成的 `TargetTableJdbc.class` 以 `0644` 安装到启动器同目录。Worker 使用 Java 17 和 `/opt/seatunnel/lib/` 里的目标库驱动运行该辅助程序。在整库同步使用的 DS 环境设置 `SEATUNNEL_HOME=/opt/datahub/seatunnel`。DS 的原生任务识别 `seatunnel.sh` 文件名，受管入口调用位于 `/opt/seatunnel` 的官方发行包。将运行入口、辅助程序、发行包和驱动设置为 DS 执行用户只读。
 4. 把数据连接绑定文件以只读方式放到 `/opt/datahub/seatunnel/conf/connections.json`。仅限指定执行用户或其专用用户组读取文件，使用来源只读账号和目标必要写权限。
 
-使用现有本地 Compose 时，在启动参数中追加 `-f compose.seatunnel.yaml`。设置 `DS_SEATUNNEL_HOME` 为已准备的发行包目录，`DS_SEATUNNEL_CONNECTIONS_FILE` 为绑定文件绝对路径。部署集群时为所选 Worker 分组内的每个 Worker 安装同一版本和绑定。
+使用现有本地 Compose 时，设置 `DS_SEATUNNEL_HOME` 为已准备的发行包目录，`DS_SEATUNNEL_CONNECTIONS_FILE` 为绑定文件绝对路径。使用 `-f compose.yaml -f compose.seatunnel.yaml` 和 `up -d --build` 重新构建 Worker 镜像，镜像会编译并安装辅助类，Compose 只读挂载启动器。部署集群时为所选 Worker 分组内的每个 Worker 安装同一版本和绑定。
 
 ## 数据连接绑定
 
@@ -59,9 +59,9 @@ Doris 目标的绑定多一个 `dorisFeNodes`，填同一集群 FE 的 HTTP `hos
 
 ## 支持的数据库产品
 
-DB Switch 登记的 27 种产品中，按表存储的 25 种都可以选作来源，其中 21 种可以选作目标。MongoDB 和 Elasticsearch 是文档存储，没有固定的表和字段，不在整库同步的范围内。
+DB Switch 登记的 27 种产品中，按表存储的 25 种都可以选作来源，其中 22 种可以选作手动追加的目标。MongoDB 和 Elasticsearch 是文档存储，没有固定的表和字段，不在整库同步的范围内。
 
-「核对情况」一列区分两种状态。**已实测**表示在真实数据库上跑过读取、追加和按主键写入并逐列比对过结果。**待验收**表示启动器已按平台登记的驱动和地址形态生成作业，类型规则依据产品文档整理，但没有在真实数据库上跑过；上线前请先用一张小表跑手动任务并比对数据。
+「核对情况」中的**已实测**表示在列出的数据库版本上跑过读取、追加和按主键写入并逐列比对过结果。**待验收**表示仍需在部署环境用一张小表跑通同步并核对数据。单独完成的 Worker 建表验证在表中注明。
 
 | 产品（代码） | 读取 | 手动追加 | 周期按主键写入 | JDBC 地址形态 | 驱动类 | 核对情况 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -71,9 +71,9 @@ DB Switch 登记的 27 种产品中，按表存储的 25 种都可以选作来�
 | TiDB（`TIDB`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mysql://主机:端口/库` | `com.mysql.cj.jdbc.Driver` | 待验收 |
 | OceanBase（`OCEANBASE`，仅 MySQL 租户） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:oceanbase://主机:端口/库` | `com.oceanbase.jdbc.Driver` | 待验收 |
 | GBase 8a（`GBASE8A`） | 支持 | 支持 | 不支持 | `jdbc:gbase://主机:端口/库` | `com.gbase.jdbc.Driver` | 待验收 |
-| Doris（`DORIS`） | 支持 | Stream Load | UNIQUE KEY 表按键覆盖 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 待验收 |
-| StarRocks（`STARROCKS`） | 支持 | 不支持 | 不支持 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 待验收 |
-| ClickHouse（`CLICKHOUSE`） | 支持 | 支持 | 不支持 | `jdbc:clickhouse://主机:端口/库` | `com.clickhouse.jdbc.ClickHouseDriver` | 待验收 |
+| Doris（`DORIS`） | 支持 | Stream Load | UNIQUE KEY 表按键覆盖 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 已在 4.0.8 验证 SeaTunnel 手动建表、Stream Load 写入及固定字段回读 |
+| StarRocks（`STARROCKS`） | 支持 | DUPLICATE KEY 表 JDBC 追加 | 不支持 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | Worker 建表和固定值已实测（3.5），同步待验收 |
+| ClickHouse（`CLICKHOUSE`） | 支持 | 支持 | 不支持 | `jdbc:clickhouse://主机:端口/库` | `com.clickhouse.jdbc.ClickHouseDriver` | Worker 建表和固定值已实测（25.8），同步待验收 |
 | Hive（`HIVE`） | 支持 | 不支持 | 不支持 | `jdbc:hive2://主机:端口/库` | `org.apache.hive.jdbc.HiveDriver` | 待验收 |
 | TDengine（`TDENGINE`） | 支持 | 不支持 | 不支持 | `jdbc:TAOS-WS://主机:端口/库` | `com.taosdata.jdbc.ws.WebSocketDriver` | 待验收 |
 | Greenplum（`GREENPLUM`） | 支持 | 支持 | 不支持 | `jdbc:postgresql://主机:端口/库` | `org.postgresql.Driver` | 待验收 |
@@ -94,7 +94,7 @@ DB Switch 登记的 27 种产品中，按表存储的 25 种都可以选作来�
 各产品的补充说明：
 
 - **OceanBase** 只适配 MySQL 租户，Oracle 租户的任务会因为标识符引用方式不同而执行失败。
-- **StarRocks** 只能作为来源：平台还不能核对它的表模型，无法确认写入是追加还是按键覆盖。**Hive、TDengine、InfluxDB 3** 没有适合逐行 `INSERT` 的写入方式，也只作为来源。
+- **StarRocks** 手动写入前须能读取 `information_schema.tables_config` 并确认目标是 DUPLICATE KEY 明细表。**Hive、TDengine、InfluxDB 3** 只作为来源。
 - **Greenplum、GBase 8a、ClickHouse、神通、SQL Server 2000/2005、Sybase** 作为目标时只能追加，只用于手动任务；向导会在选择周期执行时提示。
 - **Oracle、达梦、SQL Server、DB2、openGauss** 的按主键写入由 SeaTunnel 的方言生成语句。这一作业形态已用 MySQL 和 PostgreSQL 方言实测，五种产品各自生成的语句尚未在真实库上执行过。
 - **SQLite** 的库文件须放在每台 Worker 的同一路径上。SQLite 不强制列类型，来源表要自行保证列值与声明的类型一致。
@@ -111,7 +111,7 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 
 | 执行方式 | 目标 | 写入方式 | 约束 |
 | --- | --- | --- | --- |
-| 手动 | Doris 以外的可写目标 | `INSERT` 追加 | 只能发起一次，失败不自动重试，避免部分成功后重复写入 |
+| 手动 | Doris 以外的可写目标 | `INSERT` 追加 | 只能发起一次，失败不自动重试，避免部分成功后重复写入。StarRocks 只接受 DUPLICATE KEY 表 |
 | 手动 | Doris | Stream Load 追加 | 目标须是 DUPLICATE KEY 表；其余同上 |
 | 周期（Cron） | MySQL、MariaDB、TiDB、OceanBase | `INSERT … ON DUPLICATE KEY UPDATE` | 来源表和目标表须有相同的非空主键；可以配置失败重试 |
 | 周期（Cron） | PostgreSQL、人大金仓、瀚高、优炫、SQLite | `INSERT … ON CONFLICT (主键) DO UPDATE` | 同上 |
@@ -122,9 +122,24 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 
 写入 Doris 时启动器为每张表开启两阶段提交的 Stream Load，数据在 SeaTunnel 提交后才对查询可见；标签前缀每次运行唯一。导入使用 JSON 格式、严格模式和零容错，任何一行无法转换都会让该表导入失败。失败或停止后，请在 Doris 核对该表是否已有本次运行提交的数据，再决定是否重跑。大表受 Doris 事务超时和 BE 导入限制约束，首次使用请先用小表验收。MySQL 和 MariaDB 的 `ON DUPLICATE KEY UPDATE` 对任意唯一索引冲突都会触发更新；目标表若在主键之外还有唯一索引，请先确认这符合预期。
 
+### 自动建目标表
+
+手动任务将 `autoCreateTargetTables` 设为 `true` 后，平台在预检和发布时读取数据库元数据。映射到已建目标表的来源仍按原有规则核对和追加。映射到缺失目标表的来源会生成结构化建表计划，Worker 在实际运行时建表并复核，再写入来源数据。目标数据库须已存在，Worker 的目标账号需要读元数据、建表和写入权限。周期和 CDC 任务仍须预建目标表。
+
+| 新表设置 | 支持范围与行为 |
+| --- | --- |
+| 月分区 `partitionColumn` | 在三种目标库中均可从来源选择一个非空日期或时间戳列，省略时不分区。ClickHouse 使用 MergeTree，Doris 和 StarRocks 使用 DUPLICATE KEY 模型，并取第一个来源字段作排序键。 |
+| 分桶 `bucketColumn`、`bucketCount` | Doris、StarRocks 可选择整数、日期或有界 VARCHAR 列做哈希分桶，同时指定 1 至 1024 个桶。省略两项时采用随机分布。 |
+| 副本 `replicaCount` | Doris、StarRocks 支持 1 至 100，省略时使用目标库默认值。实际可用的副本数取决于目标集群。 |
+| 固定字段 `appendColumns` | 任务级设置，只追加到新表末尾。每个字段填写 `name`、`type`、`value`，写入时由数据库填充非空常量默认值。最多追加 100 个字段，含来源字段共不超过 1600 列。字段名遵循下文标识符规则，与所有来源字段和其他追加字段忽略大小写后均须互异。 |
+
+分区、分桶和副本设置保存在各来源表的 `tableProperties` 中，仅适用于新建目标表。数据库中已有的表不会因这些设置或固定字段而改表。来源类型无法安全映射到目标库，或 Worker 发现同名表的结构与建表计划不符时，任务会在写入该表前失败。
+
+固定值通过字符串传递。`STRING` 允许空串，最多 255 个 UTF-8 字节，不接受反斜杠或 ASCII 控制字符。Doris 的同一个值内不能同时出现英文单引号和双引号。`INTEGER` 使用 32 位有符号整数的标准十进制表示。`BOOLEAN` 仅接受小写的 `true` 或 `false`。
+
 ### 字段和类型核对
 
-预检、发布和每次运行前，平台都按位置逐个核对来源表和目标表的字段，任何一项不满足都会拒绝并指出字段名。
+对于预先建好的目标表，平台在预检、发布和每次运行前按位置逐个核对来源表和目标表的字段，任何一项不满足都会拒绝并指出字段名。
 
 - **字段名**：两张表的字段数相同，同一位置上的字段名相同。批任务允许只有大小写不同（Oracle、DB2、达梦把未加引号的名称存成大写，PostgreSQL 存成小写），启动器分别按两边的原名读写。实时同步要求完全同名。
 - **标识符**：库名、模式名、表名和字段名须是 63 个字符以内的字母、数字、下划线，且不以数字开头。
@@ -349,7 +364,7 @@ curl -sS -u '<账号>' 'https://zeta.internal:8443/job-info/<作业编号>'
 
 ## 升级已有部署
 
-1. 按上文在目标 Worker 分组安装 SeaTunnel、启动器和连接绑定，并登记 `sea-tunnel-worker-groups`、`sea-tunnel-database-ids` 和 `engine-environment-codes.SEATUNNEL`。平台发布的任务计划与启动器版本一一对应，升级平台时须同时替换每台 Worker 上的 `seatunnel-full-sync-run.py`，否则任务会被启动器拒绝。本版本的批任务计划增加了来源字段名：此前发布的批任务再次运行会提示运行配置已变更，请停用调度并下线，再用同样的来源表和目标表新建任务发布。实时任务的计划没有变化。
+1. 按上文在目标 Worker 分组安装 SeaTunnel 和连接绑定，并登记 `sea-tunnel-worker-groups`、`sea-tunnel-database-ids` 和 `engine-environment-codes.SEATUNNEL`。DataForge、每台 Worker 的 `seatunnel-full-sync-run.py` 和已编译的 `TargetTableJdbc.class` 应使用同一发布版本。所有 Worker 更新完成后再发布自动建表任务。早于来源字段名功能发布的批任务若提示运行配置已变更，请停用调度并下线，再用原映射新建任务发布。
 2. 升级平台，并按编号顺序在平台库执行迁移 `0321_dataforge_full-sync-seatunnel-only.sql`、`0322_dataforge_full-sync-seatunnel-cleanup.sql`、`0323_dataforge_full-sync-realtime-cdc.sql`。
 3. `0322` 会物理删除执行引擎不是 SeaTunnel 的整库同步任务，平台不再提供这些引擎，也不保留这类任务的查看入口。若它们在 DS 中还有上线的工作流或周期调度，先在 DS 停用并下线；迁移不访问 DS。需要保留的同步请用同样的来源表和目标表新建 SeaTunnel 任务。
 4. 整库同步不再使用 DataX、DB Switch 的 Worker 程序、插件和连接绑定，可以按需回收。「数据集成」使用的 DataX 不受影响。

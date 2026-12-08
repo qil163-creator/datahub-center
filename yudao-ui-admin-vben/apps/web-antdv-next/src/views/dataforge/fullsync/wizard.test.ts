@@ -17,23 +17,28 @@ const api = vi.hoisted(() => ({
   post: vi.fn(),
   put: vi.fn(),
   replace: vi.fn(),
+  targetTables: vi.fn(),
+  targetProduct: 'POSTGRESQL',
 }));
 vi.mock('vue-router', () => ({
   useRoute: () => ({ name: 'DataforgeFullSyncWizard', params: api.params, query: {} }),
   useRouter: () => ({ replace: api.replace, push: vi.fn() }),
 }));
 vi.mock('@vben/access', () => ({ useAccess: () => ({ hasAccessByCodes: () => true }) }));
+vi.mock('@vben/icons', () => ({ IconifyIcon: () => null }));
 vi.mock('@vben/stores', () => ({ useAccessStore: () => ({ accessCodes: [] }) }));
 vi.mock('@vben/common-ui', () => ({ Page: defineComponent({ setup: (_, { slots }) => () => h('main', slots.default?.()) }) }));
 vi.mock('#/api/request', () => ({ requestClient: { get: api.get, post: api.post, put: api.put } }));
 vi.mock('#/api/dataforge/database', () => ({
   getDatabaseSimpleList: () => Promise.resolve(['源库', '目标库'].map((name, index) => ({
-    id: String(index + 1), name, productId: 'POSTGRESQL', databaseTypeName: 'PostgreSQL', categoryCode: 'RELATIONAL',
+    id: String(index + 1), name, productId: index ? api.targetProduct : 'POSTGRESQL',
+    databaseTypeName: index && api.targetProduct !== 'POSTGRESQL' ? api.targetProduct : 'PostgreSQL', categoryCode: 'RELATIONAL',
   }))),
-  getDatabaseTableList: () => Promise.resolve([{ tableName: 'sync_source' }]),
+  getDatabaseTableList: (id: string) => id === '2'
+    ? api.targetTables()
+    : Promise.resolve([{ tableName: 'sync_source' }]),
 }));
 vi.mock('#/api/dataforge/databasetype', () => ({ getDatabaseTypeSimpleList: () => Promise.resolve([]) }));
-vi.mock('./modules/mapping-step.vue', () => ({ default: {} }));
 vi.mock('#/components/cron-tab', () => ({ CronTab: {} }));
 
 const base = '/dataforge/full-sync/wizard';
@@ -85,6 +90,15 @@ function button(label: string) {
   return [...host.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)!;
 }
 
+async function targetNotice(title: string) {
+  return vi.waitFor(() => {
+    const dialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')]
+      .find((element) => element.querySelector('.ant-modal-title')?.textContent === title);
+    expect(dialog).toBeDefined();
+    return dialog!;
+  });
+}
+
 function radio(label: string) {
   const wrapper = [...host.querySelectorAll('label')].find((item) =>
     item.querySelector('input[type="radio"]') && item.textContent?.trim() === label);
@@ -106,6 +120,7 @@ async function fillFirstStep() {
 beforeEach(() => {
   vi.resetAllMocks();
   api.params = {};
+  api.targetProduct = 'POSTGRESQL';
   caps = [capability];
   validation = { valid: true, messages: [] };
   let saved: Record<string, unknown> = {};
@@ -134,10 +149,94 @@ beforeEach(() => {
     // 改为实时同步前选的是批任务分组，不能用于实时同步。
     if (path === `${base}/21`) return draft('21', { ...realtimeConfig, workerGroup: 'seatunnel-batch' });
     if (path === `${base}/22`) return draft('22', { workerGroup: 'seatunnel-batch', delayTime: 5 });
+    if (path === `${base}/23`) return draft('23', { configMap: {} }, { currentStep: 3 });
     throw new Error(`未处理的接口 ${path}`);
   });
 });
 afterEach(() => { app.unmount(); host.remove(); });
+
+it('目标表加载中、加载失败或为空时阻止下一步，重试后校验真实映射', async () => {
+  api.params.id = '23';
+  let failLoad!: (error: Error) => void;
+  api.targetTables
+    .mockImplementationOnce(() => new Promise((_, reject) => { failLoad = reject; }))
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ tableName: 'sync_source' }]);
+  await mount();
+  const next = button('下一步');
+  expect(next.disabled).toBe(true);
+  failLoad(new Error('目标库不可达'));
+  const failure = await targetNotice('目标表加载失败');
+  expect(failure.textContent).toContain('请检查目标数据库连接后重试');
+  expect(host.querySelector('.fsm-step .ant-alert')).toBeNull();
+  expect(next.disabled).toBe(true);
+  next.click();
+  expect(host.textContent).not.toContain('请为');
+  failure.querySelector<HTMLButtonElement>('.ant-modal-footer button')!.click();
+  button('重新加载目标表').click();
+  const empty = await targetNotice('暂无可选目标表');
+  expect(empty.textContent).toContain('目标库中没有可选的物理表');
+  expect(next.disabled).toBe(true);
+  expect(api.put).not.toHaveBeenCalled();
+  empty.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click();
+  await vi.waitFor(() => expect(next.disabled).toBe(false));
+  next.click();
+  await vi.waitFor(() => expect(host.textContent).toContain('请为 sync_source 选择一个有效的目标表'));
+  expect(api.put).not.toHaveBeenCalled();
+  host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click();
+  await vi.waitFor(() => expect(button('自动匹配目标表').disabled).toBe(false));
+  button('自动匹配目标表').click();
+  await vi.waitFor(() => expect(host.textContent).not.toContain('请为 sync_source'));
+  next.click();
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`${base}/23/step`, expect.objectContaining({
+    step: 3, config: expect.objectContaining({ configMap: { sync_source: { targetTableName: 'sync_source' } } }),
+  })));
+});
+
+it.each(['DORIS', 'STARROCKS', 'CLICKHOUSE'])('手动同步到 %s 时可从空库建表，按产品展示建表设置', async (product) => {
+  api.params.id = '23';
+  api.targetProduct = product;
+  caps = [{ ...capability, targetProducts: [product], autoCreateTargetProducts: [product] }];
+  api.targetTables.mockResolvedValue([]);
+  await mount();
+  const empty = await targetNotice('暂无可选目标表');
+  expect(empty.textContent).toContain('可启用自动建表');
+  expect(button('下一步').disabled).toBe(true);
+  empty.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click();
+  await vi.waitFor(() => expect(button('下一步').disabled).toBe(false));
+  expect(host.textContent).toContain('自动建目标表时');
+  expect(button('目标表分区设置').disabled).toBe(true);
+  host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click();
+  await vi.waitFor(() => expect(button('目标表分区设置').disabled).toBe(false));
+  if (product === 'CLICKHOUSE') {
+    expect(button('目标表分桶设置')).toBeUndefined();
+    expect(button('设置副本数量')).toBeUndefined();
+  } else {
+    expect(button('目标表分桶设置').disabled).toBe(false);
+    expect(button('设置副本数量').disabled).toBe(false);
+  }
+  button('下一步').click();
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`${base}/23/step`, expect.objectContaining({
+    config: expect.objectContaining({ autoCreateTargetTables: true,
+      configMap: { sync_source: { targetTableName: 'sync_source' } }, engine: 'SEATUNNEL' }),
+  })));
+  await vi.waitFor(() => expect(radio('SeaTunnel').checked).toBe(true));
+  expect(radio('周期执行（Cron）').disabled).toBe(true);
+});
+
+it('自动建表时不能把目标端的同名视图当作缺失的表', async () => {
+  api.params.id = '23';
+  api.targetProduct = 'DORIS';
+  caps = [{ ...capability, targetProducts: ['DORIS'], autoCreateTargetProducts: ['DORIS'] }];
+  api.targetTables.mockResolvedValue([{ tableName: 'SYNC_SOURCE', viewTable: true }]);
+  await mount();
+  const empty = await targetNotice('暂无可选目标表');
+  empty.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click();
+  await vi.waitFor(() => expect(button('下一步').disabled).toBe(false));
+  button('下一步').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('请为 sync_source 选择一个有效的目标表'));
+  expect(api.put).not.toHaveBeenCalled();
+});
 
 it('新增整库同步固定使用 SeaTunnel Zeta，第一步保存调度模式与受管 Worker 分组', async () => {
   await mount();

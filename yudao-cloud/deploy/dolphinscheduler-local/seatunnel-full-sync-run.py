@@ -63,10 +63,9 @@ PRODUCTS = {
                          upsert="duplicate",
                          options={"compatible_mode": "mysql", "properties": {"serverTimezone": ENGINE_TIME_ZONE}}),
     "GBASE8A": product("gbase", "com.gbase.jdbc.Driver", 5258, BACKTICK, scope="database"),
-    # Doris、StarRocks 经 MySQL 协议读取。Doris 作为目标时改走 Stream Load（见 doris_sink）；
-    # StarRocks 的表模型平台尚不能核对，不作为目标。
+    # Doris 目标走 Stream Load（见 doris_sink），StarRocks 的明细表支持 JDBC 追加。
     "DORIS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database", write=False),
-    "STARROCKS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database", write=False),
+    "STARROCKS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database"),
     "CLICKHOUSE": product("clickhouse", "com.clickhouse.jdbc.ClickHouseDriver", 8123, BACKTICK, scope="database"),
     "HIVE": product("hive2", "org.apache.hive.jdbc.HiveDriver", 10000, BACKTICK, scope="database", write=False),
     "TDENGINE": product("taos-ws", "com.taosdata.jdbc.ws.WebSocketDriver", 6041, BACKTICK, scope="database",
@@ -216,7 +215,7 @@ def identifiers(value, minimum, maximum):
 
 
 def validate_plan(plan):
-    if not isinstance(plan, dict) or plan.keys() != PLAN_FIELDS:
+    if not isinstance(plan, dict) or plan.keys() not in (PLAN_FIELDS, PLAN_FIELDS | {"createTable"}):
         raise InvalidPlan("同步计划字段无效")
     for side in ("source", "target"):
         database_id = plan[side + "DatabaseId"]
@@ -240,6 +239,281 @@ def validate_plan(plan):
         raise InvalidPlan("目标库只支持追加写入，不能用于周期任务")
     if type(plan["batchSize"]) is not int or not 1 <= plan["batchSize"] <= 10000:
         raise InvalidPlan("批次大小须为 1 至 10000")
+    if plan.get("createTable") is not None:
+        validate_create_table(plan)
+
+
+CREATE_TARGETS = {"DORIS", "STARROCKS", "CLICKHOUSE"}
+OLAP_KEY_TYPES = {"TINYINT", "SMALLINT", "INT", "BIGINT", "DATE", "DATETIME", "VARCHAR"}
+
+
+def create_column_type(product_name, value):
+    """检查平台映射后的有界类型，返回基础类型名供分区和分桶校验。"""
+    if not isinstance(value, str) or len(value) > 40:
+        raise InvalidPlan("建表列类型无效")
+    if product_name == "CLICKHOUSE":
+        if value in {"Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
+                     "Float32", "Float64", "Bool", "String", "Date", "Date32", "DateTime"}:
+            return value
+        if re.fullmatch(r"DateTime64\([0-9]\)", value):
+            return "DateTime64"
+        decimal = re.fullmatch(r"Decimal\(([1-9][0-9]?), ?(0|[1-9][0-9]?)\)", value)
+    else:
+        if value in {"BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT", "FLOAT", "DOUBLE", "DATE", "DATETIME"}:
+            return value
+        if product_name == DORIS and value == "STRING":
+            return value
+        if product_name == DORIS and re.fullmatch(r"DATETIME\([0-6]\)", value):
+            return "DATETIME"
+        varchar = re.fullmatch(r"VARCHAR\(([1-9][0-9]{0,4})\)", value)
+        if varchar and int(varchar[1]) <= 65533:
+            return "VARCHAR"
+        decimal = re.fullmatch(r"DECIMAL\(([1-9][0-9]?), ?(0|[1-9][0-9]?)\)", value)
+    if decimal and int(decimal[2]) <= int(decimal[1]) <= 38:
+        return "DECIMAL"
+    raise InvalidPlan("目标产品不支持计划中的建表列类型")
+
+
+def validate_create_table(plan):
+    template = plan["createTable"]
+    target = plan["targetProduct"]
+    if target not in CREATE_TARGETS or plan["upsertKeys"]:
+        raise InvalidPlan("该写入计划不能自动建表")
+    if (not isinstance(template, dict) or "columns" not in template or
+            template.keys() - {"columns", "partitionColumn", "bucketColumn", "bucketCount", "appendColumns", "replicaCount"}):
+        raise InvalidPlan("自动建表计划字段无效")
+    columns = template["columns"]
+    if not isinstance(columns, list) or len(columns) != len(plan["columns"]):
+        raise InvalidPlan("建表列与写入列不一致")
+    types = {}
+    for expected, col in zip(plan["columns"], columns):
+        if (not isinstance(col, dict) or col.keys() != {"name", "type", "nullable"} or
+                col["name"] != expected or type(col["nullable"]) is not bool):
+            raise InvalidPlan("建表列与写入列不一致")
+        types[expected] = (create_column_type(target, col["type"]), col["nullable"])
+    if len({name.lower() for name in types}) != len(types):
+        raise InvalidPlan("建表列名不能仅大小写不同")
+    if target != "CLICKHOUSE" and types[plan["columns"][0]][0] not in OLAP_KEY_TYPES:
+        raise InvalidPlan("目标明细表的首列不能作为排序键")
+    partition = template.get("partitionColumn")
+    if partition is not None and (not identifier(partition) or partition not in types or types[partition][1] or
+                                  types[partition][0].upper() not in {"DATE", "DATE32", "DATETIME", "DATETIME64"}):
+        raise InvalidPlan("月分区需要一个非空的日期或时间戳列")
+    bucket, count = template.get("bucketColumn"), template.get("bucketCount")
+    if bucket is not None or count is not None:
+        if (target == "CLICKHOUSE" or not identifier(bucket) or bucket not in types or
+                types[bucket][0] not in OLAP_KEY_TYPES - {"DATETIME"} or type(count) is not int or not 1 <= count <= 1024):
+            raise InvalidPlan("目标分桶字段或桶数无效")
+    replicas = template.get("replicaCount")
+    if replicas is not None and (target == "CLICKHOUSE" or type(replicas) is not int or not 1 <= replicas <= 100):
+        raise InvalidPlan("目标表的副本数无效")
+    extras = template.get("appendColumns")
+    if extras is None:
+        extras = []
+    if not isinstance(extras, list) or len(extras) > 100 or len(columns) + len(extras) > 1600:
+        raise InvalidPlan("目标表追加字段无效")
+    names = {name.lower() for name in types}
+    for col in extras:
+        if (not isinstance(col, dict) or col.keys() != {"name", "type", "value"} or
+                not identifier(col["name"]) or col["name"].lower() in names):
+            raise InvalidPlan("追加字段名无效或与现有列重名")
+        names.add(col["name"].lower())
+        fixed_column(target, col)
+
+
+def fixed_column(target, column):
+    kind, value = column["type"], column["value"]
+    if not isinstance(value, str):
+        raise InvalidPlan("固定字段默认值必须是字符串")
+    clickhouse = target == "CLICKHOUSE"
+    if kind == "STRING":
+        if len(value.encode("utf-8")) <= 255 and all(ord(c) >= 32 and ord(c) != 127 and c != "\\" for c in value):
+            # Doris 4.0 的列 DEFAULT 会保留分隔符的转义字符。选用内容里没有的引号，以保留原值。
+            if target == DORIS and "'" in value:
+                if '"' in value:
+                    raise InvalidPlan("Doris 固定字符串不能同时包含单引号和双引号")
+                return "VARCHAR(255)", '"' + value + '"'
+            return ("String" if clickhouse else "VARCHAR(255)"), "'" + value.replace("'", "''") + "'"
+    if kind == "INTEGER" and re.fullmatch(r"0|-?[1-9][0-9]{0,9}", value) and -2**31 <= int(value) < 2**31:
+        return ("Int32" if clickhouse else "INT"), value
+    if kind == "BOOLEAN" and value in ("true", "false"):
+        return ("Bool" if clickhouse else "BOOLEAN"), ("1" if value == "true" else "0")
+    raise InvalidPlan("固定字段类型或默认值无效")
+
+
+def create_statement(plan):
+    """仅使用通过校验的计划生成建表语句，保留数据库的副本配置。"""
+    target, template = plan["targetProduct"], plan["createTable"]
+    clauses = []
+    for column in template["columns"]:
+        datatype = column["type"]
+        if target == "CLICKHOUSE":
+            datatype = f"Nullable({datatype})" if column["nullable"] else datatype
+        else:
+            datatype += " NULL" if column["nullable"] else " NOT NULL"
+        clauses.append(f"{quote(target, column['name'])} {datatype}")
+    for column in template.get("appendColumns") or []:
+        datatype, literal = fixed_column(target, column)
+        if target != "CLICKHOUSE":
+            datatype += " NOT NULL"
+            # OLAP 的默认值采用字符串字面量，FE 按列类型解析。
+            if column["type"] != "STRING":
+                literal = "'" + literal + "'"
+        clauses.append(f"{quote(target, column['name'])} {datatype} DEFAULT {literal}")
+    sql = f"CREATE TABLE IF NOT EXISTS {table_sql(plan, 'target')} ({', '.join(clauses)}) "
+    partition = template.get("partitionColumn")
+    if target == "CLICKHOUSE":
+        sql += "ENGINE = MergeTree() "
+        if partition:
+            sql += f"PARTITION BY toYYYYMM({quote(target, partition)}) "
+        return sql + "ORDER BY tuple()"
+    sql += f"ENGINE=OLAP DUPLICATE KEY({quote(target, plan['columns'][0])}) "
+    if partition:
+        col = quote(target, partition)
+        sql += (f"AUTO PARTITION BY RANGE (date_trunc({col}, 'month')) () " if target == DORIS else
+                f"PARTITION BY date_trunc('month', {col}) ")
+    bucket = template.get("bucketColumn")
+    if bucket:
+        sql += f"DISTRIBUTED BY HASH({quote(target, bucket)}) BUCKETS {template['bucketCount']}"
+    else:
+        sql += "DISTRIBUTED BY RANDOM BUCKETS AUTO" if target == DORIS else "DISTRIBUTED BY RANDOM"
+    replicas = template.get("replicaCount")
+    return sql + (f' PROPERTIES ("replication_num" = "{replicas}")' if replicas is not None else "")
+
+
+def catalog_type(value, expected):
+    name = re.sub(r"\s+", "", value).upper()
+    if expected == "BOOLEAN" and name in {"TINYINT(1)", "BOOL"}:
+        return "BOOLEAN"
+    # MySQL 协议的显示位宽不是列容量。不同 FE 版本会展示 SQL 名称或原生别名。
+    name = re.sub(r"^(TINYINT|SMALLINT|INT|BIGINT)\([0-9]+\)$", r"\1", name)
+    name = re.sub(r"^DECIMAL(?:32|64|128|V2|V3)\(", "DECIMAL(", name)
+    name = name.replace("DATEV2", "DATE").replace("DATETIMEV2", "DATETIME")
+    return "DATETIME" if name == "DATETIME(0)" else name
+
+
+def verify_layout(plan, layout):
+    template, product_name = plan["createTable"], plan["targetProduct"]
+    partition = template.get("partitionColumn")
+    mismatch = InvalidPlan("目标表的模型、排序键、分区、分桶或副本与建表计划不一致")
+    if product_name == "CLICKHOUSE":
+        if len(layout) != 3:
+            raise mismatch
+        engine, actual_partition, sort_key = layout
+        if (engine != "MergeTree" or sort_key not in ("", "tuple()") or
+                actual_partition not in ((f"toYYYYMM({partition})", f"toYYYYMM(`{partition}`)") if partition else ("",))):
+            raise mismatch
+        return
+
+    # SHOW CREATE 的布局段从独立的 ENGINE 行开始。字段默认值和列注释不参与布局比较。
+    if len(layout) != 1 or not layout[0]:
+        raise mismatch
+    sections = re.split(r"^\)\s*ENGINE\s*=\s*OLAP\s*$", layout[0], flags=re.I | re.M)
+    if len(sections) != 2:
+        raise mismatch
+    sections = re.split(r"^PROPERTIES\s*\(", sections[1], flags=re.I | re.M)
+    if len(sections) != 2:
+        raise mismatch
+    clauses, properties = sections
+    first_column = plan["columns"][0]
+    if not re.match(rf"\s*DUPLICATE KEY\s*\(\s*`{first_column}`\s*\)\s*\n", clauses, re.I):
+        raise mismatch
+    partitions = re.findall(r"^(?:AUTO\s+)?PARTITION BY[^\n]*", clauses, re.I | re.M)
+    if partition:
+        column = rf"`{partition}`"
+        # FE 版本会用单引号或双引号输出月份常量。
+        month = """(?:'month'|"month")"""
+        expr = (rf"AUTO PARTITION BY RANGE\s*\(\s*date_trunc\(\s*{column}\s*,\s*{month}\s*\)\s*\)"
+                if product_name == DORIS else rf"PARTITION BY date_trunc\(\s*{month}\s*,\s*{column}\s*\)")
+        if len(partitions) != 1 or not re.fullmatch(expr, partitions[0].strip(), re.I):
+            raise mismatch
+    elif partitions:
+        raise mismatch
+    bucket = template.get("bucketColumn")
+    distribution = (rf"HASH\s*\(\s*`{bucket}`\s*\)\s+BUCKETS\s+{template['bucketCount']}"
+                    if bucket else r"RANDOM(?:\s+BUCKETS\s+(?:AUTO|[0-9]+))?")
+    matches = re.findall(r"^DISTRIBUTED BY ([^\n]*)", clauses, re.I | re.M)
+    if len(matches) != 1 or not re.fullmatch(distribution, matches[0].strip(), re.I):
+        raise mismatch
+    replicas = template.get("replicaCount")
+    if replicas is not None:
+        if product_name == DORIS:
+            prop, value = "replication_allocation", f"tag.location.default: {replicas}"
+        else:
+            prop, value = "replication_num", str(replicas)
+        actual = re.findall(rf'^\s*"{prop}"\s*=\s*"([^"]*)"\s*,?\s*$', properties, re.M)
+        if actual != [value]:
+            raise mismatch
+
+
+def verify_created_table(plan, layout, actual):
+    target, template = plan["targetProduct"], plan["createTable"]
+    clickhouse = target == "CLICKHOUSE"
+    verify_layout(plan, layout)
+    source_columns = template["columns"]
+    extras = template.get("appendColumns") or []
+    if len(actual) != len(source_columns) + len(extras):
+        raise InvalidPlan("目标实际列数与自动建表计划不一致")
+    for i, (name, datatype, nullable, kind, default) in enumerate(actual):
+        extra = i >= len(source_columns)
+        column = extras[i - len(source_columns)] if extra else source_columns[i]
+        expected_type = fixed_column(target, column)[0] if extra else column["type"]
+        expected_nullable = False if extra else column["nullable"]
+        if clickhouse:
+            if expected_nullable:
+                expected_type = f"Nullable({expected_type})"
+            valid_type = datatype.replace(" ", "") == expected_type.replace(" ", "")
+            valid_null = kind in ("", "DEFAULT")
+        else:
+            normalized = catalog_type(expected_type, expected_type)
+            valid_type = catalog_type(datatype, expected_type) == normalized
+            valid_null = nullable == ("YES" if expected_nullable else "NO") and "GENERATED" not in (kind or "").upper()
+        if name != column["name"] or not valid_type or not valid_null:
+            raise InvalidPlan("目标字段名称、类型或可空性与自动建表计划不一致")
+        if extra:
+            if clickhouse and kind != "DEFAULT":
+                raise InvalidPlan("目标追加字段缺少计划中的默认值")
+            if clickhouse and column["type"] == "STRING":
+                # 目录里返回的是表达式。只接受完整字符串常量；连续两个撇号仍是两个字符。
+                if not default or not re.fullmatch(r"'(?:\\'|''|[^'\\])*'", default):
+                    raise InvalidPlan("目标追加字段的默认值与自动建表计划不一致")
+                default = re.sub(r"\\'|''", "'", default[1:-1])
+            if column["type"] == "BOOLEAN":
+                valid_default = (default or "").lower() in ({"1", "true"} if column["value"] == "true" else {"0", "false"})
+            else:
+                valid_default = default == column["value"]
+            if not valid_default:
+                raise InvalidPlan("目标追加字段的默认值与自动建表计划不一致")
+
+
+def prepare_target(plan, binding):
+    """使用 Worker 自己的绑定建表并复核。连接凭据和 DDL 只经匿名管道传给受管辅助程序。"""
+    values = (plan["targetProduct"], binding["jdbcUrl"], binding["username"], binding["password"],
+              plan["targetSchema"], plan["targetTable"], create_statement(plan))
+    wire = b"\n".join(base64.b64encode(value.encode("utf-8")) for value in values) + b"\n"
+    classpath = os.pathsep.join((str(Path(__file__).resolve().parent), str(SEATUNNEL_HOME / "lib/*")))
+    command = [str(JAVA_HOME / "bin/java"), "-Xmx96m", "-cp", classpath, "TargetTableJdbc"]
+    try:
+        result = subprocess.run(command, input=wire, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120,
+                                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": ENGINE_TIME_ZONE})
+    except (OSError, subprocess.TimeoutExpired):
+        raise InvalidPlan("目标表创建或核验未完成，请检查 Worker 的 JDBC 环境和目标数据库") from None
+    if result.returncode:
+        raise InvalidPlan("目标表创建或核验失败，请检查目标库连接、建表权限和 Worker 驱动")
+    layout, actual = None, []
+    for line in result.stdout.splitlines():
+        parts = line.split(b"\t")
+        values = [None if value == b"-" else base64.b64decode(value, validate=True).decode("utf-8")
+                  for value in parts[1:]]
+        if parts[0] == b"LAYOUT" and layout is None:
+            layout = values
+        elif parts[0] == b"COL" and len(values) == 5:
+            actual.append(values)
+        else:
+            raise InvalidPlan("无法核对目标表结构")
+    if not layout or any(value is None for value in layout):
+        raise InvalidPlan("目标表模型不可用")
+    verify_created_table(plan, layout, actual)
 
 
 def query_keys(query):
@@ -416,6 +690,8 @@ def make_job(plan, bindings):
         raise InvalidPlan("来源和目标是同一个物理表")
     source["query"] = source_query(plan)
     target = plan["targetProduct"]
+    if target == DORIS and (plan.get("createTable") or {}).get("appendColumns"):
+        sink["doris.config"]["columns"] = ",".join(quote(DORIS, column) for column in plan["columns"])
     if target != DORIS:
         sink.update({"batch_size": plan["batchSize"], "max_retries": 0, "data_save_mode": "APPEND_DATA"})
         if plan["upsertKeys"] and PRODUCTS[target]["upsert"] == "dialect":
@@ -874,12 +1150,15 @@ def config_path(args):
 def main(args):
     try:
         os.umask(0o077)
-        plan = read_json(plan_path(args), 128 * 1024)
+        plan = read_json(plan_path(args), 512 * 1024)
         if isinstance(plan, dict) and plan.get("mode") == CDC_MODE:
             return run_stream(plan, args[2:])
         config_path(args)
         validate_plan(plan)
-        job = make_job(plan, read_json(BINDINGS_FILE, 256 * 1024))
+        bindings = read_json(BINDINGS_FILE, 256 * 1024)
+        job = make_job(plan, bindings)
+        if plan.get("createTable") is not None:
+            prepare_target(plan, bindings[plan["targetDatabaseId"]])
         with (tempfile.TemporaryDirectory(prefix="datahub-seatunnel-", dir="/dev/shm") as secret,
               tempfile.TemporaryDirectory(prefix="datahub-seatunnel-") as work):
             config = Path(secret) / "job.json"

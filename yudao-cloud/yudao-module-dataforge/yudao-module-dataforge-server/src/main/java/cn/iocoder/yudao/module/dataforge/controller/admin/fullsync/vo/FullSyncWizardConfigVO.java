@@ -134,7 +134,10 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @NotNull
     private List<@NotNull AppendColumn> appendColumns = List.of();
 
-    @Schema(description = "按来源表保存的界面属性，不进入执行配置")
+    @Schema(description = "手动同步时为缺失的目标表生成建表计划")
+    private boolean autoCreateTargetTables;
+
+    @Schema(description = "按来源表保存的映射属性；新表可配置分区列、分桶列和桶数")
     @Size(max = 10000)
     @NotNull
     private Map<String, Object> tableProperties = Map.of();
@@ -166,6 +169,10 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @Schema(hidden = true)
     @lombok.ToString.Exclude
     private String nativePlanFingerprint;
+
+    /** 发布时确认缺失的目标表；请求不能指定。 */
+    @Schema(hidden = true)
+    private List<String> nativeCreateTargets;
 
     /** 服务端确认所有目标可以按同一非空唯一键重复写入时开启。 */
     @Schema(hidden = true)

@@ -47,8 +47,8 @@ class FullSyncProductCatalogTest {
             // 公开受管启动器登记的按表存储产品；文档存储（MongoDB）和启动器未登记的产品即使启用也不能选。
             assertEquals(List.of("CLICKHOUSE", "DORIS", "HIVE", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS",
                     "TDENGINE"), products.sourceProducts().stream().sorted().toList());
-            // Hive、TDengine、StarRocks 只能读取。
-            assertEquals(List.of("CLICKHOUSE", "DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL"),
+            // Hive、TDengine 只能读取，StarRocks 可向明细表追加。
+            assertEquals(List.of("CLICKHOUSE", "DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS"),
                     products.targetProducts().stream().sorted().toList());
             // ClickHouse 只能追加，不用于周期任务。
             assertEquals(List.of("DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL"),
@@ -57,7 +57,9 @@ class FullSyncProductCatalogTest {
             assertFalse(products.supports(ProductTypeEnum.ORACLE, ProductTypeEnum.CLICKHOUSE, true));
             assertTrue(products.supports(ProductTypeEnum.HIVE, ProductTypeEnum.ORACLE, true));
             assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.HIVE, false));
-            assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.STARROCKS, false));
+            assertTrue(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.STARROCKS, false));
+            assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.STARROCKS, true));
+            assertEquals(List.of("CLICKHOUSE", "DORIS", "STARROCKS"), products.autoCreateTargetProducts().stream().sorted().toList());
             assertFalse(products.supports(ProductTypeEnum.MONGODB, ProductTypeEnum.MYSQL, false));
             assertEquals(Set.copyOf(products.sourceProducts()), products.targetsBySource().keySet());
             assertTrue(products.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.POSTGRESQL, false));

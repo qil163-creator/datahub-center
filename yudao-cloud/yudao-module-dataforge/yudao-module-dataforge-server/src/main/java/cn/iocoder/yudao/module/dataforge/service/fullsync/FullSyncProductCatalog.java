@@ -60,9 +60,10 @@ public class FullSyncProductCatalog {
             OPENGAUSS, OSCAR, DB2, DM, ORACLE, SQLSERVER, SQLSERVER2000, SYBASE, SQLITE3, INFLUXDB3);
     /**
      * 只能读取的产品：Hive、TDengine、InfluxDB 3 没有适合逐行 INSERT 的写入方式；
-     * StarRocks 的表模型平台尚不能核对，无法确认写入是追加还是按键覆盖。
+     * StarRocks 手动写入须核对目标为明细模型。
      */
-    private static final Set<ProductTypeEnum> SEATUNNEL_READ_ONLY = EnumSet.of(HIVE, TDENGINE, INFLUXDB3, STARROCKS);
+    private static final Set<ProductTypeEnum> SEATUNNEL_READ_ONLY = EnumSet.of(HIVE, TDENGINE, INFLUXDB3);
+    static final Set<ProductTypeEnum> CREATE_TARGETS = Set.of(DORIS, STARROCKS, CLICKHOUSE);
     /**
      * 周期任务可按主键写入的目标。MySQL 系和 PostgreSQL 系由启动器写 ON DUPLICATE KEY、ON CONFLICT 语句；
      * Oracle、达梦、SQL Server、DB2、openGauss 由 SeaTunnel 方言生成 MERGE 等语句；Doris 为 UNIQUE KEY 表。
@@ -105,6 +106,10 @@ public class FullSyncProductCatalog {
         public Products(List<String> sourceProducts, List<String> targetProducts,
                         List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource) {
             this(sourceProducts, targetProducts, periodicTargetProducts, targetsBySource, Map.of());
+        }
+
+        public List<String> autoCreateTargetProducts() {
+            return targetProducts.stream().filter(name -> CREATE_TARGETS.contains(ProductTypeEnum.valueOf(name))).toList();
         }
 
         boolean supports(ProductTypeEnum source, ProductTypeEnum target, boolean repeatable) {

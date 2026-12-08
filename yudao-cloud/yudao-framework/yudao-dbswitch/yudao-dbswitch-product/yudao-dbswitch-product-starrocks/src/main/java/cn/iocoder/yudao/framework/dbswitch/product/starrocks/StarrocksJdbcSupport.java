@@ -194,6 +194,22 @@ public final class StarrocksJdbcSupport {
         return String.join(",", names.stream().map(StarrocksJdbcSupport::quote).toList());
     }
 
+    /** 从原生目录核对表模型，不依赖分区表达式和列类型能否完整重建。 */
+    public static String tableModel(Connection connection, String schema, String table, int timeout) throws SQLException {
+        try (var query = connection.prepareStatement(
+                "SELECT TABLE_MODEL FROM information_schema.tables_config WHERE TABLE_SCHEMA=? AND TABLE_NAME=?")) {
+            query.setQueryTimeout(timeout);
+            query.setString(1, schema);
+            query.setString(2, table);
+            try (var rows = query.executeQuery()) {
+                if (!rows.next()) throw new SQLException("StarRocks table model unavailable");
+                String model = rows.getString(1);
+                if (model == null || rows.next()) throw new SQLException("Ambiguous StarRocks table model");
+                return model;
+            }
+        }
+    }
+
     /**
      * 返回元数据。
      */

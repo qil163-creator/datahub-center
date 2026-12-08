@@ -7,6 +7,7 @@ import cn.iocoder.yudao.framework.dolphinscheduler.model.WorkflowDefinitionParam
 import cn.iocoder.yudao.framework.etl.core.connection.EtlConnectionInfo;
 import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableColumnRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableMetaRespVO;
+import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableRespVO;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardConfigVO;
 import cn.iocoder.yudao.module.dataforge.service.access.config.AccessTableMapping;
 import cn.iocoder.yudao.module.dataforge.service.database.DatabaseService;
@@ -435,6 +436,123 @@ class FullSyncPlanCompilerTest {
         var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, realtime(config())));
 
         assertTrue(failure.getMessage().contains("字段名大小写一致"));
+    }
+
+    @Test
+    void compilesMissingTableAndKeepsPublishedFingerprintWhenItAppears() {
+        useSeaTunnelWorker();
+        var targets = List.of("DORIS");
+        when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(
+                List.of("POSTGRESQL"), targets, targets, Map.of("POSTGRESQL", targets)));
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.POSTGRESQL));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.DORIS));
+        var source = table("orders");
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        var config = config();
+        config.setAutoCreateTargetTables(true);
+        var fixed = new FullSyncWizardConfigVO.AppendColumn();
+        fixed.setName("origin"); fixed.setType("STRING"); fixed.setValue("北区'O");
+        config.setAppendColumns(List.of(fixed));
+        config.setTableProperties(Map.of("orders", Map.of("bucketColumn", "id", "bucketCount", 3, "replicaCount", 1)));
+        var conflicting = new DatabaseTableRespVO();
+        conflicting.setTableName("ODS_ORDERS");
+        when(databases.getTableList(11L)).thenReturn(List.of(conflicting), List.of());
+        assertTrue(assertThrows(ServiceException.class, () -> compiler.compile(9L, config)).getMessage().contains("大小写"));
+        var initial = compiler.compile(9L, config);
+        assertEquals(List.of("ods_orders"), initial.createTargets());
+        var raw = JsonUtils.parseMap(initial.nodes().getFirst().parameters().get("rawScript").toString());
+        var create = (Map<?, ?>) raw.get("createTable");
+        assertEquals(List.of(Map.of("name", "id", "type", "BIGINT", "nullable", false)), create.get("columns"));
+        assertEquals("id", create.get("bucketColumn"));
+        assertEquals(3, create.get("bucketCount"));
+        assertEquals(1, create.get("replicaCount"));
+        assertEquals(List.of(Map.of("name", "origin", "type", "STRING", "value", "北区'O")), create.get("appendColumns"));
+        assertEquals(List.of("id"), raw.get("columns"));
+        config.setNativePlanFingerprint(initial.fingerprint());
+        config.setNativeCreateTargets(initial.createTargets());
+        var listed = new DatabaseTableRespVO();
+        listed.setTableName("ods_orders");
+        when(databases.getTableList(11L)).thenReturn(List.of(listed));
+        var observed = table("ods_orders");
+        observed.getColumns().getFirst().setFieldTypeName("BIGINT");
+        var extra = new DatabaseTableColumnRespVO();
+        extra.setFieldName("origin"); extra.setFieldTypeName("VARCHAR"); extra.setNullable(false);
+        observed.setColumns(List.of(observed.getColumns().getFirst(), extra));
+        observed.setCreateSql("CREATE TABLE `ods_orders` (`id` BIGINT NOT NULL COMMENT '', `origin` VARCHAR(255) NOT NULL "
+                + "DEFAULT \"北区'O\" COMMENT '') ENGINE=OLAP DUPLICATE KEY(`id`) DISTRIBUTED BY HASH(`id`) BUCKETS 3");
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(observed);
+        assertTrue(compiler.compile(9L, config).frozenAs(initial.fingerprint()));
+        observed.setCreateSql(observed.getCreateSql().replace("DUPLICATE", "UNIQUE"));
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+    }
+
+    @Test
+    void appendsToExistingStarrocksDuplicateTablesAndRefusesPrimaryTables() throws Exception {
+        useSeaTunnelWorker();
+        var targets = List.of("STARROCKS");
+        when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(
+                List.of("POSTGRESQL"), targets, List.of(), Map.of("POSTGRESQL", targets)));
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.POSTGRESQL));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.STARROCKS));
+        when(databases.getTableMeta(10L, "orders")).thenReturn(table("orders"));
+        var target = table("ods_orders");
+        target.getColumns().getFirst().setFieldTypeName("BIGINT");
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
+        var runtime = mock(cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime.class);
+        var connection = mock(java.sql.Connection.class);
+        var query = mock(java.sql.PreparedStatement.class);
+        var rows = mock(java.sql.ResultSet.class);
+        ReflectionTestUtils.setField(compiler, "dbSwitch", runtime);
+        when(runtime.openConnection(ProductTypeEnum.STARROCKS, null, null, null, null)).thenReturn(connection);
+        when(connection.prepareStatement(contains("information_schema.tables_config"))).thenReturn(query);
+        when(query.executeQuery()).thenReturn(rows);
+        when(rows.next()).thenReturn(true, false, true, false);
+        when(rows.getString(1)).thenReturn("PRIMARY_KEYS", "DUP_KEYS");
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config()));
+        var node = compiler.compile(9L, config()).nodes().getFirst();
+        assertFalse(JsonUtils.parseMap(node.parameters().get("rawScript").toString()).containsKey("createTable"));
+    }
+
+    @Test
+    void validatesLayoutAndFixedValuesWithoutTakingSql() {
+        var source = table("orders");
+        var day = new DatabaseTableColumnRespVO();
+        day.setFieldName("business_day"); day.setFieldTypeName("DATE"); day.setNullable(false);
+        source.setColumns(List.of(source.getColumns().getFirst(), day));
+        var from = ProductTypeEnum.POSTGRESQL;
+        for (var target : List.of(ProductTypeEnum.DORIS, ProductTypeEnum.STARROCKS)) {
+            var plan = FullSyncCreateTable.plan(source, from, target,
+                    Map.of("partitionColumn", "business_day", "bucketColumn", "id", "bucketCount", 3), List.of());
+            assertEquals("business_day", plan.partitionColumn());
+            assertEquals("DATE", plan.columns().getLast().type());
+            assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(source, from, target,
+                    Map.of("partitionColumn", "id"), List.of()));
+            assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(source, from, target,
+                    Map.of("bucketColumn", "id", "bucketCount", 1025), List.of()));
+        }
+        var ch = table("events");
+        ch.getColumns().getFirst().setFieldTypeName("Date32");
+        assertEquals("Date32", FullSyncCreateTable.plan(ch, ProductTypeEnum.CLICKHOUSE, ProductTypeEnum.CLICKHOUSE,
+                Map.of("partitionColumn", "id"), List.of()).columns().getFirst().type());
+        assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(ch, ProductTypeEnum.CLICKHOUSE,
+                ProductTypeEnum.CLICKHOUSE, Map.of("replicaCount", 1), List.of()));
+        var fixed = new FullSyncWizardConfigVO.AppendColumn();
+        fixed.setName("ID"); fixed.setType("INTEGER"); fixed.setValue("5");
+        assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(source, from, ProductTypeEnum.DORIS,
+                Map.of(), List.of(fixed)));
+        fixed.setName("fixed_value"); fixed.setValue("2147483648");
+        assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(source, from, ProductTypeEnum.DORIS,
+                Map.of(), List.of(fixed)));
+        fixed.setType("BOOLEAN"); fixed.setValue("true");
+        assertEquals("true", FullSyncCreateTable.plan(source, from, ProductTypeEnum.DORIS, Map.of(),
+                List.of(fixed)).appendColumns().getFirst().value());
+        fixed.setType("STRING"); fixed.setValue("北区 O'Brien \"A\"");
+        assertTrue(assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(
+                source, from, ProductTypeEnum.DORIS, Map.of(), List.of(fixed))).getMessage().contains("引号"));
+        for (var product : List.of(ProductTypeEnum.STARROCKS, ProductTypeEnum.CLICKHOUSE)) {
+            assertEquals(fixed.getValue(), FullSyncCreateTable.plan(table("orders"), from, product, Map.of(),
+                    List.of(fixed)).appendColumns().getFirst().value());
+        }
     }
 
     private void allowRealtime(String product) {

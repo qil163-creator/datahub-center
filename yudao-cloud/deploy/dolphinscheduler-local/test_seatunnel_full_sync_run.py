@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import http.server
 import importlib.util
 import io
@@ -64,6 +65,90 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         self.assertEqual('INSERT INTO "public"."TargetTable" ("tenant", "id", "label", "amount") VALUES (?, ?, ?, ?) '
                          'ON CONFLICT ("tenant", "id") DO UPDATE SET "label" = EXCLUDED."label", '
                          '"amount" = EXCLUDED."amount"', runner.sink_statement(self.plan))
+
+    def create_plan(self, target):
+        self.use_product("target", target)
+        self.plan.update(columns=["id", "event_date"], sourceColumns=["id", "event_date"])
+        template = {"columns": [{"name": "id", "type": "Int32" if target == "CLICKHOUSE" else "INT", "nullable": False},
+                                {"name": "event_date", "type": "Date" if target == "CLICKHOUSE" else "DATE", "nullable": False}],
+                    "partitionColumn": "event_date",
+                    "appendColumns": [{"name": "label", "type": "STRING", "value": "中文 O'Brien"}]}
+        if target != "CLICKHOUSE":
+            template.update(bucketColumn="id", bucketCount=3, replicaCount=2)
+        self.plan["createTable"] = template
+        return template
+
+    def test_create_uses_target_dialect_and_appends_fixed_columns_after_the_write_projection(self):
+        for target, partition in [("DORIS", "AUTO PARTITION BY RANGE (date_trunc(`event_date`, 'month')) ()"),
+                                  ("STARROCKS", "PARTITION BY date_trunc('month', `event_date`)"),
+                                  ("CLICKHOUSE", "PARTITION BY toYYYYMM(`event_date`) ORDER BY tuple()")]:
+            with self.subTest(target=target):
+                self.create_plan(target)
+                runner.validate_plan(self.plan)
+                ddl = runner.create_statement(self.plan)
+                self.assertTrue(ddl.startswith("CREATE TABLE IF NOT EXISTS `ods`.`TargetTable`"))
+                self.assertIn(partition, ddl)
+                self.assertIn('DEFAULT "中文 O\'Brien"' if target == "DORIS" else "DEFAULT '中文 O''Brien'", ddl)
+                if target != "CLICKHOUSE":
+                    self.assertIn('DISTRIBUTED BY HASH(`id`) BUCKETS 3 PROPERTIES ("replication_num" = "2")', ddl)
+                if target == "DORIS":
+                    self.bindings[self.plan["targetDatabaseId"]]["dorisFeNodes"] = ["doris-fe:8030"]
+                sink = runner.make_job(self.plan, self.bindings)["sink"][0]
+                if target == "DORIS":
+                    self.assertEqual("`id`,`event_date`", sink["doris.config"]["columns"])
+                else:
+                    self.assertNotIn("label", sink["query"])
+
+    def test_invalid_create_options_fail_before_any_database_call(self):
+        base = self.create_plan("DORIS")
+        invalid = [{"columns": base["columns"][::-1]}, {"partitionColumn": "id"}, {"bucketCount": -1},
+                   {"replicaCount": False}, {"appendColumns": {}}, {"sql": "custom statement"},
+                   {"appendColumns": [{"name": "ID", "type": "INTEGER", "value": "1"}]},
+                   {"appendColumns": [{"name": "f", "type": "STRING", "value": "a\\b"}]},
+                   {"columns": [{**base["columns"][0], "type": "INT; SELECT 1"}, base["columns"][1]]}]
+        for patch in invalid:
+            with self.subTest(patch=patch), self.assertRaises(runner.InvalidPlan):
+                runner.validate_plan({**self.plan, "createTable": {**base, **patch}})
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_plan({**self.plan, "upsertKeys": ["id"]})
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_plan({**self.plan, "targetProduct": "MYSQL"})
+        self.create_plan("CLICKHOUSE")["replicaCount"] = 1
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_plan(self.plan)
+
+    def test_reused_table_must_match_object_model_columns_and_frozen_defaults(self):
+        self.create_plan("CLICKHOUSE")
+        actual = [["id", "Int32", "", "", ""], ["event_date", "Date", "", "", ""],
+                  ["label", "String", "", "DEFAULT", "'中文 O\\'Brien'"]]
+        runner.verify_created_table(self.plan, ["MergeTree", "toYYYYMM(event_date)", "tuple()"], actual)
+        for index, field, replacement in [(0, 0, "other"), (0, 1, "UInt32"), (0, 3, "MATERIALIZED"),
+                                          (2, 3, ""), (2, 4, "'different'")]:
+            changed = copy.deepcopy(actual)
+            changed[index][field] = replacement
+            with self.subTest(index=index, field=field), self.assertRaises(runner.InvalidPlan):
+                runner.verify_created_table(self.plan, ["MergeTree", "toYYYYMM(event_date)", "tuple()"], changed)
+        with self.assertRaises(runner.InvalidPlan):
+            runner.verify_created_table(self.plan, ["ReplacingMergeTree", "toYYYYMM(event_date)", "tuple()"], actual)
+        with self.assertRaises(runner.InvalidPlan):
+            runner.verify_created_table(self.plan, ["MergeTree", "toYYYYMM(event_date)", "tuple()"], actual[:-1])
+
+    def test_preexisting_table_layout_must_match_before_any_write(self):
+        for target, partition, prop in [
+            ("DORIS", "AUTO PARTITION BY RANGE (date_trunc(`event_date`, 'month'))", '"replication_allocation" = "tag.location.default: 2"'),
+            ("STARROCKS", "PARTITION BY date_trunc('month', `event_date`)", '"replication_num" = "2"')
+        ]:
+            self.create_plan(target)
+            ddl = f") ENGINE=OLAP\nDUPLICATE KEY(`id`)\n{partition}\nDISTRIBUTED BY HASH(`id`) BUCKETS 3\nPROPERTIES (\n{prop}\n)"
+            runner.verify_layout(self.plan, [ddl])
+            for incompatible in [ddl.replace("DUPLICATE", "UNIQUE"), ddl.replace("`event_date`", "`other`"),
+                                 ddl.replace("BUCKETS 3", "BUCKETS 2"), ddl.replace(prop, ""), ddl.replace("month", "day")]:
+                with self.subTest(target=target, ddl=incompatible), self.assertRaises(runner.InvalidPlan):
+                    runner.verify_layout(self.plan, [incompatible])
+        self.create_plan("CLICKHOUSE")
+        for partition, order in [("", "tuple()"), ("toYYYYMM(event_date)", "id")]:
+            with self.assertRaises(runner.InvalidPlan):
+                runner.verify_layout(self.plan, ["MergeTree", partition, order])
 
     def test_mysql_family_targets_upsert_with_on_duplicate_key(self):
         self.plan.update(sourceProduct="POSTGRESQL", sourceSchema="public", sourceTable="source_table",
@@ -199,7 +284,7 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         return {self.plan["sourceDatabaseId"]: self.bindings[self.plan["sourceDatabaseId"]]}
 
     def test_append_targets_use_plain_insert_and_read_only_products_are_rejected(self):
-        read_only = {"HIVE", "TDENGINE", "INFLUXDB3", "STARROCKS"}
+        read_only = {"HIVE", "TDENGINE", "INFLUXDB3"}
         for product in runner.PRODUCTS:
             with self.subTest(product=product):
                 self.use_product("target", product)

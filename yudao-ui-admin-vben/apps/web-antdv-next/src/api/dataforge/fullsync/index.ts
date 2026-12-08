@@ -22,6 +22,7 @@ export interface DatabaseOption {
 export interface DatabaseTable {
   name: string;
   comment?: string;
+  viewTable?: boolean;
 }
 export interface ResponsibleUser {
   id: Id;
@@ -48,6 +49,9 @@ export interface FullSyncAppendColumn {
   value?: string;
 }
 export interface FullSyncTableProperties {
+  partitionColumn?: string;
+  bucketColumn?: string;
+  bucketCount?: number;
   sourceComment?: string;
   targetTable?: string;
   targetComment?: string;
@@ -67,6 +71,7 @@ export interface TableMapping {
   increaseColumnName?: string;
 }
 export interface FullSyncConfig {
+  autoCreateTargetTables?: boolean;
   taskName: string;
   description?: string;
   remark?: string;
@@ -165,6 +170,7 @@ export interface FullSyncEngineCapability {
   workerGroups?: string[];
   sourceProducts?: string[];
   targetProducts?: string[];
+  autoCreateTargetProducts?: string[];
   periodicTargetProducts?: string[];
   targetsBySource?: Record<string, string[]>;
   /** 部署了 CDC 启动器、可访问 Zeta 服务的 Worker 分组；为空时不能选择实时同步。 */
@@ -339,11 +345,15 @@ export async function getDatabaseOptions(): Promise<DatabaseOption[]> {
     databaseName: item.databaseSchema,
   }));
 }
-export async function getDatabaseTables(id: Id): Promise<DatabaseTable[]> {
-  const tables = await getDatabaseTableList(id);
+export async function getDatabaseTables(
+  id: Id,
+  options?: { silentError?: boolean },
+): Promise<DatabaseTable[]> {
+  const tables = await getDatabaseTableList(id, options);
   return tables.map((item) => ({
     name: item.tableName,
     comment: item.remarks,
+    viewTable: item.viewTable,
   }));
 }
 export function getDatabaseTableMeta(id: Id, tableName: string) {

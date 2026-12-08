@@ -222,4 +222,18 @@ describe('整库同步配置契约', () => {
       { name: 'source_table', comment: '来源表' },
     ]);
   });
+
+  it('保留目录里的视图标记，以便目标映射排除已占用的名称', async () => {
+    const tables = [
+      { tableName: 'orders', remarks: '订单', viewTable: false },
+      { tableName: 'orders_view', remarks: '订单视图', viewTable: true },
+      { tableName: 'items', remarks: '明细' },
+    ];
+    request.get.mockResolvedValueOnce(tables);
+    expect(await getDatabaseTables('12')).toEqual([
+      { name: 'orders', comment: '订单', viewTable: false },
+      { name: 'orders_view', comment: '订单视图', viewTable: true },
+      { name: 'items', comment: '明细' },
+    ]);
+  });
 });

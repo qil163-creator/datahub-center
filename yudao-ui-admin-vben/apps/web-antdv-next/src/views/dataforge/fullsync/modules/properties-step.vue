@@ -11,6 +11,7 @@ import {
   Select,
 } from 'antdv-next';
 
+import { FULL_SYNC_ENGINE } from '#/api/dataforge/fullsync';
 import { CronTab } from '#/components/cron-tab';
 
 import { switchExecutionMethod } from '../selection';
@@ -84,59 +85,55 @@ function setWorkerGroup(value: unknown) {
     patch('workerGroup', value);
   }
 }
-const numericFields = computed(() => [
+const executionMethods = computed(() => [
   {
-    key: 'retryTimes' as const,
-    label: '失败重试次数',
-    unit: '次',
-    hint: realtime.value ? '同步出错后，从最近断点自动重试的最大次数' : '定义任务失败后的最大自动重试次数',
-    max: 1000,
-    visible: props.config.executionMethod !== 'MANUAL',
+    value: 'MANUAL',
+    label: '手动执行',
+    disabled: false,
+    description: '仅可执行一次，向目标表追加数据。遇到写入或脏数据错误时停止。',
   },
   {
-    key: 'retryInterval' as const,
-    label: '失败重试间隔',
-    unit: '分',
-    hint: '定义相邻两次失败重试的间隔分钟数',
-    max: 10_080,
-    visible: props.config.executionMethod !== 'MANUAL',
+    value: 'CRON',
+    label: '周期执行（Cron）',
+    disabled: !!props.periodicUnavailable,
+    description: props.periodicUnavailable || '源表和目标表须有相同的非空主键，按主键插入或更新。',
   },
   {
-    key: 'delayTime' as const,
-    label: '延迟执行时间',
-    unit: '分',
-    hint: '定义调度触发后的延迟执行分钟数',
-    max: 10_080,
-    visible: !realtime.value,
+    value: 'REALTIME',
+    label: '实时同步（CDC）',
+    disabled: !!props.realtimeUnavailable,
+    description: props.realtimeUnavailable || '两端须有相同的非空主键。再次启动会从断点继续，表结构变更和清空表操作不会同步。',
   },
-].filter((field) => field.visible));
+]);
+const retryFields = [
+  { key: 'retryTimes', label: '失败重试次数', unit: '次', max: 1000 },
+  { key: 'retryInterval', label: '失败重试间隔', unit: '分', max: 10_080 },
+] as const;
 </script>
 
 <template>
   <section class="fws-properties">
     <h2 class="fws-section-title">调度周期</h2>
-    <p class="fws-section-description">
-      设置任务的运行方式：手动执行一次，按 Cron 表达式周期执行，或持续同步来源库的数据变更。
-    </p>
-    <p class="fws-section-description">
-      手动任务使用追加写入，仅允许发起一次。周期任务和实时同步要求两端使用相同的非空主键，运行时按主键插入或更新，保留目标表独有的数据。
-    </p>
-    <p v-if="periodicUnavailable" class="fws-section-description">{{ periodicUnavailable }}</p>
-    <div class="fws-schedule-row" :class="{ 'fws-schedule-row-compact': realtime }">
-      <label class="fws-required">执行方式</label>
-      <RadioGroup
-        :value="config.executionMethod"
-        @update:value="setExecutionMethod"
-      >
-        <Radio value="MANUAL">手动执行</Radio>
-        <Radio value="CRON" :disabled="!!periodicUnavailable">Cron表单式</Radio>
-        <span :title="realtimeUnavailable || undefined">
-          <Radio value="REALTIME" :disabled="!!realtimeUnavailable">实时同步（CDC）</Radio>
-        </span>
-      </RadioGroup>
-      <template v-if="config.executionMethod === 'CRON'">
-        <label class="fws-required fws-cron-label">调度周期</label>
+    <p class="fws-section-description">设置任务的运行频率，例如每天、每小时或按自定义 Cron 表达式执行，让任务按计划自动触发。</p>
+    <div class="fws-basic-grid">
+      <div class="fws-field" :class="{ 'fws-full-field': config.executionMethod !== 'CRON' }">
+        <span id="fws-method-label" class="fws-field-label fws-required">执行方式</span>
+        <RadioGroup
+          aria-labelledby="fws-method-label"
+          :value="config.executionMethod"
+          @update:value="setExecutionMethod"
+        >
+          <span v-for="method in executionMethods" :key="method.value" :title="method.description">
+            <Radio :value="method.value" :disabled="method.disabled" :aria-description="method.description">
+              {{ method.label }}
+            </Radio>
+          </span>
+        </RadioGroup>
+      </div>
+      <div v-if="config.executionMethod === 'CRON'" class="fws-field">
+        <label for="fws-cron" class="fws-required">调度周期</label>
         <CronTab
+          id="fws-cron"
           :model-value="config.cron || ''"
           class="fws-cron-input"
           modal-class="fws-cron-modal"
@@ -148,102 +145,116 @@ const numericFields = computed(() => [
             <Button type="primary" @click="open">配置</Button>
           </template>
         </CronTab>
+      </div>
+      <template v-if="realtime">
+        <div class="fws-field fws-full-field">
+          <span id="fws-startup-label" class="fws-field-label fws-required">启动方式</span>
+          <RadioGroup
+            aria-labelledby="fws-startup-label"
+            :value="config.cdcStartupMode ?? 'INITIAL'"
+            @update:value="setStartupMode"
+          >
+            <Radio value="INITIAL">先同步现有数据，再持续同步变更</Radio>
+            <Radio value="LATEST">只同步启动之后的变更</Radio>
+          </RadioGroup>
+        </div>
+        <div class="fws-field fws-full-field">
+          <span id="fws-delete-label" class="fws-field-label fws-required">删除处理</span>
+          <RadioGroup
+            aria-labelledby="fws-delete-label"
+            :value="config.cdcSyncDelete ?? true"
+            @update:value="setSyncDelete"
+          >
+            <Radio :value="true">来源删除数据时，同步删除目标数据</Radio>
+            <Radio :value="false">来源删除数据时，保留目标数据</Radio>
+          </RadioGroup>
+        </div>
       </template>
     </div>
-    <template v-if="realtime">
-      <div class="fws-schedule-row fws-schedule-row-compact">
-        <label class="fws-required">启动方式</label>
-        <RadioGroup
-          aria-label="启动方式"
-          :value="config.cdcStartupMode ?? 'INITIAL'"
-          @update:value="setStartupMode"
-        >
-          <Radio value="INITIAL">先同步现有数据，再持续同步变更</Radio>
-          <Radio value="LATEST">只同步启动之后的变更</Radio>
-        </RadioGroup>
-      </div>
-      <div class="fws-schedule-row fws-schedule-row-compact">
-        <label class="fws-required">删除处理</label>
-        <RadioGroup
-          aria-label="删除处理"
-          :value="config.cdcSyncDelete ?? true"
-          @update:value="setSyncDelete"
-        >
-          <Radio :value="true">来源删除数据时，同步删除目标数据</Radio>
-          <Radio :value="false">来源删除数据时，保留目标数据</Radio>
-        </RadioGroup>
-      </div>
-      <p class="fws-section-description fws-realtime-note">
-        发布后在任务列表启动和停止。停止后再次启动，会从上次同步到的位置继续。来源表的结构变更和清空表操作不会同步到目标表。
-      </p>
-    </template>
 
     <h2 class="fws-section-title">异常处理策略</h2>
-    <p class="fws-section-description">
-      用于控制任务在执行异常或数据异常发生时的处理方式。
-    </p>
-    <p v-if="realtime" class="fws-section-description">
-      出现连接或写入错误时，按下方的失败重试设置从最近的断点自动重试。重试用尽后同步中断，可在任务列表恢复运行。
-    </p>
-    <p v-else class="fws-section-description">
-      出现连接、写入或脏数据错误时停止同步。请在同步实例中核对每张表的执行结果。
-    </p>
-
-    <h2 class="fws-section-title">执行参数配置</h2>
-    <div class="fws-resource-grid">
-      <div v-if="!realtime" class="fws-field">
-        <label class="fws-required">执行策略</label>
-        <div>
-          <Select
-            :value="config.executionStrategy"
-            :options="strategies"
-            placeholder="请选择执行策略"
-            @update:value="setStrategy"
-          />
-          <p class="fws-field-hint">定义任务节点的执行组织方式</p>
-        </div>
+    <p class="fws-section-description">用于控制任务在执行异常或数据异常发生时的处理方式。</p>
+    <div class="fws-basic-grid">
+      <div class="fws-field">
+        <span id="fws-error-label" class="fws-field-label">错误处理策略</span>
+        <RadioGroup aria-labelledby="fws-error-label" :value="false"><Radio :value="false">停止任务</Radio></RadioGroup>
       </div>
       <div class="fws-field">
-        <label>任务优先级</label>
-        <div>
-          <Select
-            :value="config.taskPriority"
-            :options="priorities"
-            placeholder="请选择任务优先级"
-            @update:value="setPriority"
-          />
-          <p class="fws-field-hint">定义任务调度的优先级顺序</p>
-        </div>
+        <span id="fws-dirty-label" class="fws-field-label">脏数据处理策略</span>
+        <RadioGroup aria-labelledby="fws-dirty-label" value="STOP"><Radio value="STOP">停止任务</Radio></RadioGroup>
       </div>
-      <div class="fws-field">
-        <label>Worker分组</label>
-        <div>
-          <Select
-            :value="config.workerGroup"
-            :options="workerOptions"
-            :disabled="!workerOptions.length"
-            placeholder="请选择Worker分组"
-            @update:value="setWorkerGroup"
-          />
-          <p class="fws-field-hint">
-            {{ realtime ? '使用管理员为实时同步配置的 Worker 分组' : '使用管理员为 SeaTunnel 配置的 Worker 分组' }}
-          </p>
-        </div>
-      </div>
-      <div v-for="field in numericFields" :key="field.key" class="fws-field">
-        <label>{{ field.label }}</label>
-        <div>
+      <template v-if="config.executionMethod !== 'MANUAL'">
+        <div v-for="field in retryFields" :key="field.key" class="fws-field">
+          <label :for="`fws-${field.key}`">{{ field.label }}</label>
           <div class="fws-unit-input">
             <InputNumber
+              :id="`fws-${field.key}`"
               :value="config[field.key]"
               :min="0"
               :max="field.max"
               :precision="0"
               :placeholder="`请输入${field.label}`"
               @update:value="patch(field.key, $event ?? 0)"
-            /><span>{{ field.unit }}</span>
+            />
+            <span>{{ field.unit }}</span>
           </div>
-          <p class="fws-field-hint">{{ field.hint }}</p>
+        </div>
+      </template>
+    </div>
+
+    <h2 class="fws-section-title">执行参数配置</h2>
+    <p class="fws-section-description">任务使用 SeaTunnel 执行，可在这里设置任务优先级、Worker 分组等运行参数。</p>
+    <div class="fws-basic-grid">
+      <div class="fws-field">
+        <span id="fws-engine-label" class="fws-field-label">执行引擎</span>
+        <RadioGroup aria-labelledby="fws-engine-label" :value="FULL_SYNC_ENGINE">
+          <Radio :value="FULL_SYNC_ENGINE">SeaTunnel</Radio>
+        </RadioGroup>
+      </div>
+      <div v-if="!realtime" class="fws-field">
+        <label for="fws-strategy" class="fws-required">执行策略</label>
+        <Select
+          id="fws-strategy"
+          :value="config.executionStrategy"
+          :options="strategies"
+          placeholder="请选择执行策略"
+          @update:value="setStrategy"
+        />
+      </div>
+      <div class="fws-field">
+        <label for="fws-priority">任务优先级</label>
+        <Select
+          id="fws-priority"
+          :value="config.taskPriority"
+          :options="priorities"
+          placeholder="请选择任务优先级"
+          @update:value="setPriority"
+        />
+      </div>
+      <div class="fws-field">
+        <label for="fws-worker">Worker分组</label>
+        <Select
+          id="fws-worker"
+          :value="config.workerGroup"
+          :options="workerOptions"
+          :disabled="!workerOptions.length"
+          placeholder="请选择Worker分组"
+          @update:value="setWorkerGroup"
+        />
+      </div>
+      <div v-if="!realtime" class="fws-field">
+        <label for="fws-delay">延迟执行时间</label>
+        <div class="fws-unit-input">
+          <InputNumber
+            id="fws-delay"
+            :value="config.delayTime"
+            :min="0"
+            :max="10_080"
+            :precision="0"
+            placeholder="请输入延迟执行时间"
+            @update:value="patch('delayTime', $event ?? 0)"
+          />
+          <span>分</span>
         </div>
       </div>
     </div>
