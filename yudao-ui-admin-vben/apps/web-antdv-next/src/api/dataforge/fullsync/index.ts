@@ -13,6 +13,7 @@ export interface DatabaseOption {
   id: Id;
   name: string;
   type: string;
+  iconPath?: string;
   productId?: string;
   categoryCode?: string;
   databaseName?: string;
@@ -310,6 +311,7 @@ export async function getDatabaseOptions(): Promise<DatabaseOption[]> {
   return databases.map((item) => ({
     id: item.id,
     name: item.name || String(item.id),
+    iconPath: item.iconPath,
     ...(item.productId ? { productId: item.productId } : {}),
     ...(item.categoryCode ? { categoryCode: item.categoryCode } : {}),
     type:

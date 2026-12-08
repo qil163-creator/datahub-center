@@ -12,14 +12,16 @@ const harness = vi.hoisted(() => ({
   confirm: undefined as any,
   page: vi.fn(),
   detail: vi.fn(),
+  hasAccess: vi.fn<(codes: string[]) => boolean>(),
   save: vi.fn(),
   schedule: vi.fn(),
   run: vi.fn(),
   remove: vi.fn(),
   clear: vi.fn(),
+  push: vi.fn(),
 }));
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('@vben/access', () => ({ useAccess: () => ({ hasAccessByCodes: () => true }) }));
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: harness.push }) }));
+vi.mock('@vben/access', () => ({ useAccess: () => ({ hasAccessByCodes: harness.hasAccess }) }));
 vi.mock('@vben/common-ui', () => ({
   Page: defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) }),
 }));
@@ -33,7 +35,7 @@ vi.mock('#/hooks/use-object-request', () => ({
 }));
 vi.mock('#/api/dataforge/fullsync', () => ({
   fullSyncEngineLabel: () => 'DataX',
-  hasFullSyncInstanceHistory: () => false,
+  hasFullSyncInstanceHistory: (task: { dsWorkflowCode?: string }) => task.dsWorkflowCode != null,
   isManagedExecutionMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH', 'DOLPHIN_SEATUNNEL'].includes(mode),
   isManagedFullSync: (row: any) => row.managed ?? row.nativeDatax ?? false,
   isPublishedFullSync: (row: any) => row.status === 'SUBMITTED' && row.config.taskStatus === 1,
@@ -44,7 +46,11 @@ vi.mock('#/api/dataforge/fullsync', () => ({
   scheduleWizard: harness.schedule,
   getWizardPage: harness.page,
   deleteWizard: harness.remove,
-  getDatabaseOptions: vi.fn(async () => []),
+  getDatabaseOptions: vi.fn(async () => [
+    { id: '9007199254740994', name: '订单源库', productId: 'postgres', type: '订单关系库' },
+    { id: 2, name: '汇总库', productId: 'mysql', type: '汇总关系库' },
+    { id: 3, name: '自定义连接', productId: 'custom', type: '自定义类型' },
+  ]),
   getResponsibleUsers: vi.fn(async () => []),
   getWizard: harness.detail,
   saveWizardStep: harness.save,
@@ -73,16 +79,10 @@ vi.mock('antdv-next', () => {
     Modal: { confirm: (options: any) => { harness.confirm = options; } },
   };
 });
-vi.mock('#/adapter/vxe-table', () => ({
-  ACTION_ICON: { ADD: 'add', DELETE: 'delete' },
+vi.mock('#/adapter/vxe-table', async () => ({
+  ACTION_ICON: (await import('#/components/table-action/icons')).ACTION_ICON,
   NativeVxeButton: defineComponent({ setup: () => () => h('button') }),
-  TableAction: defineComponent({
-    props: {
-      actions: { type: Array, required: true },
-      dropDownActions: { type: Array, default: () => [] },
-    },
-    setup: (props) => () => [...props.actions, ...props.dropDownActions].filter((action: any) => action.ifShow !== false).map((action: any) => h('button', { disabled: action.disabled, onClick: action.onClick }, action.label)),
-  }),
+  TableAction: (await import('#/components/table-action/testing')).TableActionStub,
   useVbenVxeGrid: (options: any) => {
     harness.options = options;
     return [
@@ -90,6 +90,8 @@ vi.mock('#/adapter/vxe-table', () => ({
         props: { tableData: { type: Array, default: () => [] } },
         setup: (props, { slots }) => () => h('div', [
           h('div', { class: 'test-toolbar' }, slots['toolbar-tools']?.()),
+          props.tableData.map((row) => slots.info?.({ row })),
+          props.tableData.map((row) => slots.link?.({ row })),
           props.tableData.map((row) => slots.state?.({ row })),
           props.tableData.map((row) =>
             h('div', { class: 'test-row-actions' }, slots.actions?.({ row })),
@@ -135,6 +137,8 @@ function stateSwitch(label: string) {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  harness.confirm = undefined;
+  harness.hasAccess.mockReturnValue(true);
   harness.page.mockResolvedValue({ list: [row], total: 1 });
   harness.remove.mockResolvedValue(undefined);
   host = document.createElement('div');
@@ -146,10 +150,46 @@ beforeEach(async () => {
 afterEach(() => { app.unmount(); host.remove(); });
 
 describe('整库同步列表列布局', () => {
-  it.each(['schedule', 'responsible', 'creator'])('多行列 %s 左对齐', (field) => {
+  it.each(['info', 'schedule', 'responsible', 'creator'])('多行列 %s 左对齐', (field) => {
     expect(harness.options.gridOptions.columns).toContainEqual(
       expect.objectContaining({ field, align: 'left' }),
     );
+  });
+});
+
+describe('整库同步列表数据链路', () => {
+  it.each([
+    {
+      label: '源库和目标库展示各自的产品图标',
+      sourceDatabaseId: '9007199254740994',
+      targetDatabaseId: '2',
+      expected: [
+        ['订单源库', '/connection-icons/postgresql.svg'],
+        ['汇总库', '/connection-icons/mysql.svg'],
+      ],
+    },
+    {
+      label: '未知类型和缺失连接使用通用图标并保留名称回显',
+      sourceDatabaseId: '3',
+      targetDatabaseId: '4',
+      expected: [
+        ['自定义连接', '/connection-icons/database.png'],
+        ['数据连接 4', '/connection-icons/database.png'],
+      ],
+    },
+  ])('$label', async ({ sourceDatabaseId, targetDatabaseId, expected }) => {
+    harness.page.mockResolvedValue({
+      list: [{ ...row, config: { ...row.config, sourceDatabaseId, targetDatabaseId } }],
+      total: 1,
+    });
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+
+    const endpoints = [...host.querySelectorAll('.fs-data-link .fs-db-name')];
+    expect(endpoints.map((endpoint) => [
+      endpoint.textContent?.trim(),
+      endpoint.firstElementChild?.getAttribute('src'),
+    ])).toEqual(expected);
   });
 });
 
@@ -228,18 +268,78 @@ describe('整库同步列表运行状态', () => {
 });
 
 describe('整库同步列表行操作', () => {
-  it('直接显示详情、配置和删除任务，确认后才删除', async () => {
-    const buttons = [
-      ...host.querySelectorAll<HTMLButtonElement>('.test-row-actions button'),
-    ];
-    expect(buttons.map((button) => button.textContent)).toEqual([
-      '详情', '配置', '删除任务',
-    ]);
+  it('点击任务名称和详情都打开当前任务详情', () => {
+    const buttons = [...host.querySelectorAll('button')];
+    const title = buttons.find((button) => button.textContent?.trim() === row.config.taskName);
+    const details = buttons.find((button) => button.textContent === '详情');
+    const route = {
+      name: 'DataforgeFullSyncDetail',
+      params: { id: row.id },
+      query: {},
+    };
 
-    buttons[2]!.click();
+    expect(title).toBeDefined();
+    title!.click();
+    expect(harness.push).toHaveBeenNthCalledWith(1, route);
+    details!.click();
+    expect(harness.push).toHaveBeenNthCalledWith(2, route);
+  });
+
+  it('详情和配置平铺，更多中确认后才删除草稿', async () => {
+    const group = host.querySelector('.test-row-actions')!;
+    const direct = [...group.querySelectorAll('[data-row-action]')];
+    expect(direct.map((button) => button.textContent)).toEqual(['详情', '配置']);
+
+    const menu = [...group.querySelectorAll<HTMLButtonElement>('[data-more-action]')];
+    expect(menu.map((button) => button.textContent)).toEqual(['删除任务']);
+    expect(menu[0]!.hasAttribute('data-danger')).toBe(true);
+    menu[0]!.click();
     expect(harness.remove).not.toHaveBeenCalled();
     await harness.confirm.onOk();
     expect(harness.remove).toHaveBeenCalledWith(row.id, row.revision);
+  });
+
+  it('更多操作按状态显示对应图标，已提交或待核对任务的删除项位于末尾且禁用', async () => {
+    const tasks = [
+      { ...published, dsWorkflowCode: '501' },
+      { ...published, id: '2', dsWorkflowCode: '502', config: { ...published.config, taskStatus: 0 } },
+      { ...published, id: '3', status: 'UNKNOWN' },
+    ];
+    harness.page.mockResolvedValue({ list: tasks, total: tasks.length });
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+
+    const groups = [...host.querySelectorAll('.test-row-actions')];
+    const items = groups.map((group) =>
+      [...group.querySelectorAll<HTMLButtonElement>('[data-more-action]')],
+    );
+    const history = ['同步实例', 'lucide:clock'];
+    const remove = ['删除任务', 'lucide:trash-2'];
+    expect(items.map((menu) => menu.map((button) => [
+      button.textContent, button.querySelector('svg')?.getAttribute('data-icon'),
+    ]))).toEqual([
+      [['执行一次', 'lucide:play'], history, ['下线', 'lucide:circle-arrow-down'], remove],
+      [history, ['重新发布', 'lucide:send'], remove],
+      [['核对结果', 'lucide:file-check'], remove],
+    ]);
+    for (const menu of items) {
+      expect(menu.at(-1)?.disabled).toBe(true);
+      menu.at(-1)?.click();
+    }
+    expect(harness.confirm).toBeUndefined();
+    expect(harness.remove).not.toHaveBeenCalled();
+  });
+
+  it('删除权限撤销后已有确认框不能提交，刷新后隐藏删除操作', async () => {
+    host.querySelector<HTMLButtonElement>('[data-more-action="删除任务"]')!.click();
+    harness.hasAccess.mockImplementation((codes) => !codes.includes('dataforge:full-sync:delete'));
+    await harness.confirm.onOk();
+    expect(harness.remove).not.toHaveBeenCalled();
+
+    harness.page.mockResolvedValue({ list: [{ ...row }], total: 1 });
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+    expect(host.querySelector('[data-more-action="删除任务"]')).toBeNull();
   });
 });
 

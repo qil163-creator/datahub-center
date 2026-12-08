@@ -48,6 +48,7 @@ import {
   runWizardOnce,
   scheduleWizard,
 } from '#/api/dataforge/fullsync';
+import { ConnectionIcon } from '#/components/connection-icon';
 import ListPagination from '#/components/list-pagination/index.vue';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
@@ -87,17 +88,12 @@ const { active, scope } = useFullSyncScope();
 const request = useObjectRequest(() => scope.value);
 const optionRequest = useObjectRequest(() => scope.value);
 const actionRequest = useObjectRequest(() => scope.value);
-const dbName = (id?: Id) =>
-  databases.value.find((entry) => String(entry.id) === String(id))?.name ||
-  (id ? `数据连接 ${id}` : '-');
-const dbIcon = (id?: Id) => {
-  const type =
-    databases.value.find((entry) => String(entry.id) === String(id))?.type ||
-    '';
-  if (/doris/i.test(type)) return 'type-doris';
-  if (/mysql/i.test(type)) return 'type-mysql';
-  return '';
-};
+function databaseInfo(id?: Id): Pick<DatabaseOption, 'iconPath' | 'name' | 'productId' | 'type'> {
+  return databases.value.find((entry) => String(entry.id) === String(id)) ?? {
+    name: id == null ? '-' : `数据连接 ${id}`,
+    type: '未知类型',
+  };
+}
 const creatorName = (id?: string) =>
   users.value.find((user) => String(user.id) === id)?.nickname || id || '-';
 const creatorPhone = (id?: string) =>
@@ -313,33 +309,40 @@ const [Grid, gridApi] = useVbenVxeGrid<Wizard>({
   gridOptions: {
     columns: [
       { type: 'checkbox', width: 45 },
-      { field: 'id', title: '编号', width: 90 },
-      { field: 'info', title: '任务信息', width: 450, slots: { default: 'info' } },
-      { field: 'link', title: '数据链路 (源 -> 目标)', width: 235, slots: { default: 'link' } },
-      { field: 'state', title: '运行状态', width: 145, slots: { default: 'state' } },
+      { field: 'id', title: '编号', width: 52 },
+      {
+        field: 'info',
+        title: '任务信息',
+        minWidth: 396,
+        align: 'left',
+        headerAlign: 'center',
+        slots: { default: 'info' },
+      },
+      { field: 'link', title: '数据链路 (源 -> 目标)', minWidth: 370, slots: { default: 'link' } },
+      { field: 'state', title: '运行状态', width: 156, slots: { default: 'state' } },
       {
         field: 'schedule',
         title: '策略与调度',
-        width: 340,
+        width: 120,
         align: 'left',
         slots: { default: 'schedule' },
       },
       {
         field: 'responsible',
         title: '责任人',
-        width: 140,
+        width: 100,
         align: 'left',
         slots: { default: 'responsible' },
       },
       {
         field: 'creator',
         title: '创建人',
-        width: 140,
+        width: 100,
         align: 'left',
         slots: { default: 'creator' },
       },
       { field: 'createTime', title: '创建时间', width: 180, slots: { default: 'createTime' } },
-      { field: 'actions', title: '操作', width: 275, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
+      { field: 'actions', title: '操作', width: 192, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
     ],
     checkboxConfig: { checkMethod: ({ row }) => editable(row as Wizard) },
     data: [],
@@ -446,10 +449,15 @@ watch(
             </template>
               <template #info="{ row }">
                 <div class="fs-task-title">
-                  {{ row.config.taskName
-                  }}<span class="fs-tag purple">同步{{
-                      row.config.sourceSelectedTables?.length || 0
-                    }}张表</span>
+                  <button
+                    type="button"
+                    class="fs-link min-w-0 text-left hover:underline"
+                    :title="row.config.taskName"
+                    @click="details(row)"
+                  >
+                    <span class="truncate">{{ row.config.taskName }}</span>
+                  </button>
+                  <span class="fs-tag purple">同步{{ row.config.sourceSelectedTables?.length || 0 }}张表</span>
                   <span class="fs-tag blue">{{ fullSyncEngineLabel(row) }}</span>
                 </div>
                 <div class="fs-secondary fs-description">
@@ -458,19 +466,26 @@ watch(
               </template>
               <template #link="{ row }">
                 <div class="fs-data-link">
-                  <Tooltip :title="dbName(row.config.sourceDatabaseId)">
-                    <span class="fs-db-name"><ReferenceIcon
-                        v-if="dbIcon(row.config.sourceDatabaseId)"
-                        :name="dbIcon(row.config.sourceDatabaseId)"
-                      />{{ dbName(row.config.sourceDatabaseId) }}</span>
-</Tooltip><ReferenceIcon name="arrow" /><Tooltip
-                    :title="dbName(row.config.targetDatabaseId)"
+                  <template
+                    v-for="(database, index) in [
+                      databaseInfo(row.config.sourceDatabaseId),
+                      databaseInfo(row.config.targetDatabaseId),
+                    ]"
+                    :key="index"
                   >
-                    <span class="fs-db-name target"><ReferenceIcon
-                        v-if="dbIcon(row.config.targetDatabaseId)"
-                        :name="dbIcon(row.config.targetDatabaseId)"
-                      />{{ dbName(row.config.targetDatabaseId) }}</span>
-                  </Tooltip>
+                    <ReferenceIcon v-if="index === 1" name="arrow" />
+                    <Tooltip :title="database.name">
+                      <span class="fs-db-name" :class="{ target: index === 1 }">
+                        <ConnectionIcon
+                          :icon-path="database.iconPath"
+                          :type-code="database.productId || database.type"
+                          :alt="database.type"
+                          class="size-4 shrink-0"
+                        />
+                        <span class="line-clamp-2 min-w-0">{{ database.name }}</span>
+                      </span>
+                    </Tooltip>
+                  </template>
                 </div>
               </template>
               <template #state="{ row }">
@@ -530,6 +545,7 @@ watch(
               </template>
               <template #actions="{ row }">
                 <TableAction
+                  class="inline-flex items-center whitespace-nowrap"
                   :actions="[
                     {
                       label: '详情',
@@ -545,6 +561,47 @@ watch(
                       disabled: !canEdit(row),
                       onClick: () => openWizard(row),
                     },
+                  ]"
+                  :drop-down-actions="[
+                    {
+                      label: '执行一次',
+                      type: 'link',
+                      icon: 'lucide:play',
+                      ifShow: can('run') && isManagedFullSync(row) && isPublishedFullSync(row),
+                      disabled: pending || !canRun(row),
+                      onClick: () => performRuntimeAction(row, 'run'),
+                    },
+                    {
+                      label: '同步实例',
+                      type: 'link',
+                      icon: 'lucide:clock',
+                      ifShow: can('query') && hasFullSyncInstanceHistory(row),
+                      onClick: () => details(row, 'instances'),
+                    },
+                    {
+                      label: '下线',
+                      type: 'link',
+                      icon: 'lucide:circle-arrow-down',
+                      ifShow: can('release') && isManagedFullSync(row) && isPublishedFullSync(row),
+                      disabled: pending || !canOffline(row),
+                      onClick: () => performRuntimeAction(row, 'offline'),
+                    },
+                    {
+                      label: '重新发布',
+                      type: 'link',
+                      icon: ACTION_ICON.PUBLISH,
+                      ifShow: canRepublish(row),
+                      disabled: pending,
+                      onClick: () => performRuntimeAction(row, 'publish'),
+                    },
+                    {
+                      label: '核对结果',
+                      type: 'link',
+                      icon: ACTION_ICON.AUDIT,
+                      ifShow: canReconcile(row),
+                      disabled: pending,
+                      onClick: () => performRuntimeAction(row, 'reconcile'),
+                    },
                     {
                       label: '删除任务',
                       type: 'link',
@@ -553,42 +610,6 @@ watch(
                       ifShow: can('delete'),
                       disabled: !editable(row),
                       onClick: () => remove([row]),
-                    },
-                  ]"
-                  :drop-down-actions="[
-                    {
-                      label: '执行一次',
-                      type: 'link',
-                      ifShow: can('run') && isManagedFullSync(row) && isPublishedFullSync(row),
-                      disabled: pending || !canRun(row),
-                      onClick: () => performRuntimeAction(row, 'run'),
-                    },
-                    {
-                      label: '同步实例',
-                      type: 'link',
-                      ifShow: can('query') && hasFullSyncInstanceHistory(row),
-                      onClick: () => details(row, 'instances'),
-                    },
-                    {
-                      label: '下线',
-                      type: 'link',
-                      ifShow: can('release') && isManagedFullSync(row) && isPublishedFullSync(row),
-                      disabled: pending || !canOffline(row),
-                      onClick: () => performRuntimeAction(row, 'offline'),
-                    },
-                    {
-                      label: '重新发布',
-                      type: 'link',
-                      ifShow: canRepublish(row),
-                      disabled: pending,
-                      onClick: () => performRuntimeAction(row, 'publish'),
-                    },
-                    {
-                      label: '核对结果',
-                      type: 'link',
-                      ifShow: canReconcile(row),
-                      disabled: pending,
-                      onClick: () => performRuntimeAction(row, 'reconcile'),
                     },
                   ]"
                 />

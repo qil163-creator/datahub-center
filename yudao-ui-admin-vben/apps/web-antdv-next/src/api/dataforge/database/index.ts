@@ -88,6 +88,7 @@ export namespace FoundationDatabaseApi {
     databaseTypeName?: string;
     categoryCode?: string;
     productId?: string;
+    iconPath?: string;
     /** 源产品在组件中声明的游标目标；执行前仍须验证驱动、结构和键语义。 */
     cursorTargets?: readonly string[];
     databaseSchema?: string;
