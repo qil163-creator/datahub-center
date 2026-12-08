@@ -52,11 +52,28 @@ vi.mock('antdv-next', () => {
             emit('update:value', (event.target as HTMLInputElement).value),
         }),
   });
+  const labelled = (tag: string) =>
+    defineComponent({
+      props: ['label', 'title'],
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(tag, [
+            props.title,
+            props.label,
+            slots.extra?.(),
+            slots.default?.(),
+          ]),
+    });
   return {
     Alert: defineComponent({
       props: ['message'],
       setup: (props) => () => h('p', props.message),
     }),
+    Descriptions: labelled('div'),
+    DescriptionsItem: labelled('div'),
+    Form: labelled('form'),
+    FormItem: labelled('div'),
     Button: slot('button'),
     Spin: slot('div'),
     DatePicker: slot('div'),
@@ -134,7 +151,7 @@ describe('etl 治理报告与整改工单', () => {
       workOrderId: '9007199254740995',
     });
     await mount();
-    expect(host.textContent).toContain('不能验收关闭');
+    expect(host.textContent).toContain('#9007199254740995');
     expect(host.textContent).not.toContain('创建整改工单');
     button('查看工单详情').click();
     expect(harness.openOrder).toHaveBeenCalledWith('9007199254740995');
@@ -168,7 +185,7 @@ describe('etl 治理报告与整改工单', () => {
     reject(new Error('timeout'));
     await flush();
     expect(api.getEtlQualityReport).toHaveBeenCalledTimes(2);
-    expect(host.textContent).toContain('整改工单 #9007199254740995');
+    expect(host.textContent).toContain('#9007199254740995');
     expect(host.textContent).not.toContain('创建整改工单');
   });
   it('没有治理查询权限时不请求报告，不能创建工单', async () => {

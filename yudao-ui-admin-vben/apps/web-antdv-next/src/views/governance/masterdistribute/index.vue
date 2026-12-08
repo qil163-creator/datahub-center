@@ -600,6 +600,8 @@ const { allExpanded, toggleExpand } = useTreeExpansion(
             class="metadata-muted"
             :content="row.description || '-'"
             :line="2"
+            :line-height="18"
+            :reserve-lines="false"
             center
           />
         </div>

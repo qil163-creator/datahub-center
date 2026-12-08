@@ -18,4 +18,7 @@ public class FullSyncWizardCommandReqVO {
 
     @Schema(description = "启动实时同步时是否放弃已有断点、按启动方式重新同步；仅实时同步启动时有效")
     private Boolean reset;
+
+    @Schema(description = "手动任务上一次执行没有成功时，确认已处理目标表中的数据并重新执行；仅人工执行时有效")
+    private Boolean rerun;
 }

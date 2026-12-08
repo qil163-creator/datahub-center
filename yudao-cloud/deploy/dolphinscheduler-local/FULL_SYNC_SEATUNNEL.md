@@ -18,8 +18,8 @@
 
 JSON 对象的键是数据中台连接编号，`product` 填产品代码，`jdbcUrl` 按该产品的地址形态填写，用户名和密码单独填入绑定文件。`schemas` 声明该连接允许访问的库或模式，须包含平台连接上登记的那一个：
 
-- 库即模式的产品（MySQL、MariaDB、TiDB、OceanBase、GBase 8a、Doris、StarRocks、ClickHouse、Hive、TDengine）填库名，JDBC 地址也须指向同一个库。
-- 库内另有模式的产品，库名写在 JDBC 地址里（达梦的地址可以不带库名），`schemas` 填模式或属主：PostgreSQL、Greenplum、人大金仓、瀚高、优炫、openGauss 填模式名（如 `public`），Oracle、达梦、神通、DB2 填属主（通常是大写），SQL Server、Sybase 填 `dbo` 等模式，SQLite 填 `main`，InfluxDB 3 填 `iox`。
+- 库即模式的产品（MySQL、MariaDB、TiDB、OceanBase、GBase 8a、Doris、StarRocks、ClickHouse、Hive）填库名，JDBC 地址也须指向同一个库。
+- 库内另有模式的产品，库名写在 JDBC 地址里（达梦的地址可以不带库名），`schemas` 填模式或属主：PostgreSQL、Greenplum、人大金仓、瀚高、优炫、openGauss 填模式名（如 `public`），Oracle、达梦、神通、DB2 填属主（通常是大写），SQL Server、Sybase 填 `dbo` 等模式，SQLite 填 `main`。
 
 JDBC 地址不能带账号、口令或令牌参数。MySQL 协议的地址（MySQL、MariaDB、TiDB、OceanBase、GBase 8a、Doris、StarRocks）还不能带 `serverTimezone`、`connectionTimeZone`、`timezone`、`sessionVariables`、`jdbcCompliantTruncation` 等参数：实测 `serverTimezone=GMT%2B8` 会让写入 MySQL 的 `DATETIME` 整体偏移 8 小时，`jdbcCompliantTruncation=false` 会去掉驱动给会话加的严格模式，越界的值不再报错。平台连接的地址模板默认带有 `serverTimezone=GMT%2B8`，抄到绑定文件时要去掉。
 
@@ -59,23 +59,22 @@ Doris 目标的绑定多一个 `dorisFeNodes`，填同一集群 FE 的 HTTP `hos
 
 ## 支持的数据库产品
 
-DB Switch 登记的 27 种产品中，按表存储的 25 种都可以选作来源，其中 22 种可以选作手动追加的目标。MongoDB 和 Elasticsearch 是文档存储，没有固定的表和字段，不在整库同步的范围内。
+DB Switch 登记的 27 种产品中，整库同步支持 23 种：22 种可以选作来源（ClickHouse 除外），22 种可以选作手动追加的目标（Hive 除外）。MongoDB 和 Elasticsearch 是文档存储，没有固定的表和字段，不在整库同步的范围内。TDengine 和 InfluxDB 3 暂不支持，原因见表后。
 
-「核对情况」中的**已实测**表示在列出的数据库版本上跑过读取、追加和按主键写入并逐列比对过结果。**待验收**表示仍需在部署环境用一张小表跑通同步并核对数据。单独完成的 Worker 建表验证在表中注明。
+「核对情况」中的**已实测**表示在列出的数据库版本上，用含中文、表情符号、空字符串、空值、日期和时间边界值、64 位整数和浮点极端值的表跑过表中标为支持的读取、追加和按主键写入，并逐列比对过结果。**待验收**表示规则只依据产品文档整理，仍需在部署环境用一张小表跑通同步并核对数据。
 
 | 产品（代码） | 读取 | 手动追加 | 周期按主键写入 | JDBC 地址形态 | 驱动类 | 核对情况 |
 | --- | --- | --- | --- | --- | --- | --- |
 | MySQL（`MYSQL`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mysql://主机:端口/库` | `com.mysql.cj.jdbc.Driver` | 已实测（8.0） |
 | PostgreSQL（`POSTGRESQL`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:postgresql://主机:端口/库` | `org.postgresql.Driver` | 已实测（16） |
-| MariaDB（`MARIADB`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mariadb://主机:端口/库` | `org.mariadb.jdbc.Driver` | 待验收 |
-| TiDB（`TIDB`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mysql://主机:端口/库` | `com.mysql.cj.jdbc.Driver` | 待验收 |
-| OceanBase（`OCEANBASE`，仅 MySQL 租户） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:oceanbase://主机:端口/库` | `com.oceanbase.jdbc.Driver` | 待验收 |
+| MariaDB（`MARIADB`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mariadb://主机:端口/库` | `org.mariadb.jdbc.Driver` | 已实测（11.4，驱动 3.5.10） |
+| TiDB（`TIDB`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mysql://主机:端口/库` | `com.mysql.cj.jdbc.Driver` | 已实测（8.5） |
+| OceanBase（`OCEANBASE`，仅 MySQL 租户） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:oceanbase://主机:端口/库` | `com.oceanbase.jdbc.Driver` | 已实测（社区版 4.4，驱动 2.4.12） |
 | GBase 8a（`GBASE8A`） | 支持 | 支持 | 不支持 | `jdbc:gbase://主机:端口/库` | `com.gbase.jdbc.Driver` | 待验收 |
-| Doris（`DORIS`） | 支持 | Stream Load | UNIQUE KEY 表按键覆盖 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 已在 4.0.8 验证 SeaTunnel 手动建表、Stream Load 写入及固定字段回读 |
-| StarRocks（`STARROCKS`） | 支持 | DUPLICATE KEY 表 JDBC 追加 | 不支持 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | Worker 建表和固定值已实测（3.5），同步待验收 |
-| ClickHouse（`CLICKHOUSE`） | 支持 | 支持 | 不支持 | `jdbc:clickhouse://主机:端口/库` | `com.clickhouse.jdbc.ClickHouseDriver` | Worker 建表和固定值已实测（25.8），同步待验收 |
-| Hive（`HIVE`） | 支持 | 不支持 | 不支持 | `jdbc:hive2://主机:端口/库` | `org.apache.hive.jdbc.HiveDriver` | 待验收 |
-| TDengine（`TDENGINE`） | 支持 | 不支持 | 不支持 | `jdbc:TAOS-WS://主机:端口/库` | `com.taosdata.jdbc.ws.WebSocketDriver` | 待验收 |
+| Doris（`DORIS`） | 支持 | Stream Load | UNIQUE KEY 表按键覆盖 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 已实测（4.0.8）；另已验证 SeaTunnel 手动建表、Stream Load 写入及固定字段回读 |
+| StarRocks（`STARROCKS`） | 支持 | DUPLICATE KEY 表 JDBC 追加 | 不支持 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 读取、追加已实测（3.5）；Worker 建表和固定值已实测。平台核对受元数据缺口限制，见表后 |
+| ClickHouse（`CLICKHOUSE`） | 不支持 | 支持 | 不支持 | `jdbc:clickhouse://主机:端口/库` | `com.clickhouse.jdbc.ClickHouseDriver` | 追加已实测（25.8，驱动 0.5.0）；Worker 建表和固定值已实测 |
+| Hive（`HIVE`） | 支持 | 不支持 | 不支持 | `jdbc:hive2://主机:端口/库` | `org.apache.hive.jdbc.HiveDriver` | 读取已实测（4.1，hive-jdbc 4.1.0 standalone） |
 | Greenplum（`GREENPLUM`） | 支持 | 支持 | 不支持 | `jdbc:postgresql://主机:端口/库` | `org.postgresql.Driver` | 待验收 |
 | 人大金仓（`KINGBASE`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:kingbase8://主机:端口/库` | `com.kingbase8.Driver` | 待验收 |
 | 瀚高（`HIGHGO`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:highgo://主机:端口/库` | `com.highgo.jdbc.Driver` | 待验收 |
@@ -84,22 +83,29 @@ DB Switch 登记的 27 种产品中，按表存储的 25 种都可以选作来�
 | 神通（`OSCAR`） | 支持 | 支持 | 不支持 | `jdbc:oscar://主机:端口/库` | `com.oscar.Driver` | 待验收 |
 | DB2（`DB2`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:db2://主机:端口/库` | `com.ibm.db2.jcc.DB2Driver` | 待验收 |
 | 达梦（`DM`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:dm://主机:端口` | `dm.jdbc.driver.DmDriver` | 待验收 |
-| Oracle（`ORACLE`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:oracle:thin:@主机:端口:SID` 或 `jdbc:oracle:thin:@//主机:端口/服务名` | `oracle.jdbc.driver.OracleDriver` | 待验收 |
-| SQL Server（`SQLSERVER`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:sqlserver://主机:端口;databaseName=库` | `com.microsoft.sqlserver.jdbc.SQLServerDriver` | 待验收 |
+| Oracle（`ORACLE`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:oracle:thin:@主机:端口:SID` 或 `jdbc:oracle:thin:@//主机:端口/服务名` | `oracle.jdbc.driver.OracleDriver` | 已实测（Free 23.26，ojdbc11 23.26） |
+| SQL Server（`SQLSERVER`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:sqlserver://主机:端口;databaseName=库` | `com.microsoft.sqlserver.jdbc.SQLServerDriver` | 已实测（2022，mssql-jdbc 13.4） |
 | SQL Server 2000/2005（`SQLSERVER2000`） | 支持 | 支持 | 不支持（没有 `MERGE`） | 同上 | 同上 | 待验收 |
 | Sybase（`SYBASE`） | 支持 | 支持 | 不支持 | `jdbc:sybase:Tds:主机:端口/库` | `com.sybase.jdbc4.jdbc.SybDriver` | 待验收 |
-| SQLite（`SQLITE3`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:sqlite:/绝对路径` | `org.sqlite.JDBC` | 待验收 |
-| InfluxDB 3（`INFLUXDB3`） | 支持 | 不支持 | 不支持 | `jdbc:arrow-flight-sql://主机:端口/?database=库` | `org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver` | 待验收 |
+| SQLite（`SQLITE3`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:sqlite:/绝对路径` | `org.sqlite.JDBC` | 已实测（sqlite-jdbc 3.49） |
 
-各产品的补充说明：
+暂不支持的产品（向导里不可选，启动器也不接受）：
 
-- **OceanBase** 只适配 MySQL 租户，Oracle 租户的任务会因为标识符引用方式不同而执行失败。
-- **StarRocks** 手动写入前须能读取 `information_schema.tables_config` 并确认目标是 DUPLICATE KEY 明细表。**Hive、TDengine、InfluxDB 3** 只作为来源。
+- **TDengine**：`taos-jdbcdriver` 3.10.0（WebSocket）在语句执行前给不出结果集结构，SeaTunnel 的 Jdbc 来源启动即失败；它又没有适合逐行 `INSERT` 的写入方式。
+- **InfluxDB 3**：Arrow Flight SQL 驱动 18.1.0 需要给引擎 JVM 加 `--add-opens=java.base/java.nio=ALL-UNNAMED`；加上后 `time` 列读取仍失败（SeaTunnel 通用方言按 `LocalDateTime` 取值，驱动不支持），而且作业失败后引擎进程不退出。
+- **ClickHouse 作为来源**：`clickhouse-jdbc` 0.5.0 与 TDengine 的驱动有同样的问题，所以 ClickHouse 只作为目标。
+
+要支持这三项，需要换用 SeaTunnel 各自的专用连接器或更新的驱动，并重新验收。
+
+各产品的补充说明（标「实测」的来自上表所列版本的比对结果）：
+
+- **OceanBase** 只适配 MySQL 租户，Oracle 租户的任务会因为标识符引用方式不同而执行失败。实测它的驱动默认把写入的时间从引擎进程的时区换算到服务端时区（服务端为东八区时 `DATETIME` 整体多 8 小时），启动器已固定附带 `serverTimezone=UTC` 使读写都按字面值，绑定文件里不需要也不能再写时区参数。
+- **StarRocks** 手动写入前须能读取 `information_schema.tables_config` 并确认目标是 DUPLICATE KEY 明细表。DB Switch 读 StarRocks 的元数据有三处缺口：非空字段被报成可空、`DATETIME` 的小数秒位数报成 0、明细表的排序键被报成主键。整库同步因此把 StarRocks 的 `DATETIME` 固定按 6 位小数秒核对；StarRocks 作为来源时字段都按可空处理，不能写入目标的非空字段（含主键），也就不能用于周期任务；`BOOLEAN` 被报成 `TINYINT`，不能同步。
+- **Hive** 只作为来源。Hive 的字段都是可空的，不能写入目标的非空字段。实测用的是 hive-jdbc 的 standalone 包，放在单独一份引擎目录里，没有和其他驱动放在同一个 `lib` 下验证共存。
 - **Greenplum、GBase 8a、ClickHouse、神通、SQL Server 2000/2005、Sybase** 作为目标时只能追加，只用于手动任务；向导会在选择周期执行时提示。
-- **Oracle、达梦、SQL Server、DB2、openGauss** 的按主键写入由 SeaTunnel 的方言生成语句。这一作业形态已用 MySQL 和 PostgreSQL 方言实测，五种产品各自生成的语句尚未在真实库上执行过。
-- **SQLite** 的库文件须放在每台 Worker 的同一路径上。SQLite 不强制列类型，来源表要自行保证列值与声明的类型一致。
-- **InfluxDB 3** 的 `password` 填访问令牌，与平台连接的填法相同。TDengine 和 InfluxDB 3 的时间列是时刻，按 UTC 读出后写入不带时区的目标列。
-- **ClickHouse、Hive、TDengine、Sybase、优炫、神通、InfluxDB 3** 在 SeaTunnel 3.0.0 的 JDBC 连接器里没有专用方言，按通用方言读写。
+- **Oracle、SQL Server** 的按主键写入由 SeaTunnel 的方言生成 `MERGE`，已实测。**达梦、DB2、openGauss** 的方言生成的语句尚未在真实库上执行过。
+- **SQLite** 的库文件须放在每台 Worker 的同一路径上。SQLite 不强制列类型，来源表要自行保证列值与声明的类型一致。实测声明为 `INTEGER`、`INT` 的列被按 32 位读取，超出范围的值被静默截断，所以来源表的整数列须声明为 `BIGINT`；作为目标时三种声明都能完整保存 64 位整数。SQLite 里除 `INTEGER PRIMARY KEY` 外的主键字段默认可空，来源表的主键要显式写 `NOT NULL`，否则不能写入目标的非空字段。
+- **ClickHouse、Hive、Sybase、优炫、神通** 在 SeaTunnel 3.0.0 的 JDBC 连接器里没有专用方言，按通用方言读写。
 
 在 DataForge 的 `dataforge.integration` 中配置 `sea-tunnel-worker-groups` 和 `sea-tunnel-database-ids`。设置 `engine-environment-codes.SEATUNNEL` 指向上一步创建的整库同步专用 DS 环境编号。执行发布前，确保连接编号与绑定文件对应。能运行实时同步的 Worker 分组另外登记到 `sea-tunnel-cdc-worker-groups`，这些分组须同时列在 `sea-tunnel-worker-groups` 中；未登记时向导的「实时同步（CDC）」不可选。
 
@@ -158,32 +164,44 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 
 | 种类 | 登记的类型 | 通过条件 |
 | --- | --- | --- |
-| 定宽整数 | 各产品的 `SMALLINT`、`INT`、`BIGINT`，MySQL 系的 `MEDIUMINT`，ClickHouse 的 `Int8` 至 `Int64`，达梦、Hive、TDengine 的 `TINYINT` | 目标位宽不小于来源；也可写入整数位足够的定点小数 |
+| 定宽整数 | 各产品的 `SMALLINT`、`INT`、`BIGINT`，MySQL 系的 `MEDIUMINT`，ClickHouse 的 `Int8` 至 `Int64`，达梦、Hive 的 `TINYINT`，SQLite 的 `BIGINT`（`INTEGER`、`INT` 只作为目标） | 目标位宽不小于来源；也可写入整数位足够的定点小数 |
 | 定点小数 | `NUMERIC`、`DECIMAL`，Oracle、达梦的 `NUMBER(p,s)` | 目标的整数位和小数位都不少于来源；小数位为 0 且位数放得进时也可写入整数列（如 `NUMBER(9)` 写入 32 位整数）。未指定精度的 `NUMBER` 拒绝 |
-| 浮点 | `REAL`、`FLOAT4`、`DOUBLE`、`FLOAT8`，Oracle 的 `BINARY_FLOAT`、`BINARY_DOUBLE`，ClickHouse 的 `Float32`、`Float64` | 目标位宽不小于来源 |
-| 字符 | `VARCHAR`、`VARCHAR2`、`NVARCHAR`、各类 `TEXT`、`CLOB`、`STRING` | 不限长度的目标（PostgreSQL 系 `TEXT`，MySQL 系 `LONGTEXT`，Oracle、达梦、神通的 `CLOB`，Doris、StarRocks、ClickHouse 的 `STRING`，SQL Server、Sybase 的 `TEXT`，SQLite 的 `TEXT`）总能写入；否则比较字符容量，见下 |
-| 日期 | PostgreSQL、Greenplum、瀚高、优炫、MySQL 系、Doris、StarRocks、SQL Server、Sybase、DB2、Hive 的 `DATE` | 两边都是只含日期的类型 |
-| 时间戳（不带时区） | PostgreSQL 系 `TIMESTAMP`，MySQL 系、Doris、StarRocks 的 `DATETIME`，Oracle 的 `DATE` 和 `TIMESTAMP`，达梦的 `DATETIME`、`TIMESTAMP`，SQL Server 的 `DATETIME2`，SQL Server、Sybase 的 `DATETIME`，神通、DB2、Hive、TDengine、InfluxDB 3 的 `TIMESTAMP` | 目标的小数秒位数不少于来源；取不到位数时拒绝 |
-| 布尔 | PostgreSQL 系、Doris、StarRocks、Hive、InfluxDB 3 的 `BOOLEAN`，TDengine 的 `BOOL` | 两边都是布尔类型 |
+| 浮点 | `REAL`、`FLOAT4`、`DOUBLE`、`FLOAT8`，Oracle 的 `BINARY_FLOAT`、`BINARY_DOUBLE`，ClickHouse 的 `Float32`、`Float64`，MySQL 系、Doris 的 `FLOAT`（只作为目标），Doris 的 `DOUBLE`（只作为目标） | 目标位宽不小于来源；限制见下 |
+| 字符 | `VARCHAR`、`VARCHAR2`、`NVARCHAR`、各类 `TEXT`、`CLOB`、`STRING` | 不限长度的目标（PostgreSQL 系 `TEXT`，MySQL 系 `LONGTEXT`，Oracle、达梦、神通的 `CLOB`，Doris、StarRocks、ClickHouse 的 `STRING`，SQL Server、Sybase 的 `NTEXT`，SQLite 的 `TEXT`）总能写入；否则比较字符容量，见下 |
+| 日期 | PostgreSQL、Greenplum、瀚高、优炫、MySQL 系、Doris、StarRocks、SQL Server、Sybase、DB2、Hive 的 `DATE` | 两边都是只含日期的类型；也可写入 Oracle 的 `DATE`、SQL Server 的 `DATETIME2`，存为当日零点 |
+| 时间戳（不带时区） | PostgreSQL 系 `TIMESTAMP`，MySQL 系、Doris、StarRocks 的 `DATETIME`，Oracle 的 `DATE` 和 `TIMESTAMP`，达梦的 `DATETIME`、`TIMESTAMP`，SQL Server 的 `DATETIME2`，SQL Server、Sybase 的 `DATETIME`，神通、DB2、Hive 的 `TIMESTAMP` | 目标的小数秒位数不少于来源；取不到位数时拒绝 |
+| 布尔 | PostgreSQL 系、Doris、Hive 的 `BOOLEAN`，SQL Server、Sybase 的 `BIT` | 两边都是布尔类型 |
 
 字符长度的计量单位因产品而异。跨产品时，来源按「最多这么多个字符」计，目标按「至少放得下这么多个字符」计：
 
 - 按字符计长的目标（PostgreSQL、Greenplum、瀚高、优炫的 `VARCHAR`，MySQL 系的 `VARCHAR`）：目标长度不小于来源长度。
-- 按字节计长或元数据无法区分的目标（Oracle、达梦、神通的 `VARCHAR2`/`VARCHAR`，openGauss、人大金仓、DB2、Sybase 的 `VARCHAR`，SQL Server 的 `VARCHAR`，Doris、StarRocks 的 `VARCHAR`）：目标长度不小于来源长度的 4 倍。
+- 按字节计长或元数据无法区分的目标（Oracle、达梦、神通的 `VARCHAR2`/`VARCHAR`，openGauss、人大金仓、DB2 的 `VARCHAR`，Doris、StarRocks 的 `VARCHAR`）：目标长度不小于来源长度的 4 倍。
 - SQL Server、Sybase 的 `NVARCHAR` 按 UTF-16 码元计长：目标长度不小于来源长度的 2 倍。
 - MySQL 系的 `TINYTEXT`、`TEXT`、`MEDIUMTEXT` 有固定的字节上限（255、65 535、16 777 215）：作为目标按上限的四分之一计算能放下的字符数。
 - 同一产品、同一计量单位的两个字段，目标长度不小于来源长度即可。
 
-几类容易误判的类型按下面的方式处理：
+几类容易误判的类型按下面的方式处理，标「实测」的是在上表所列版本上比对出来的：
 
-- Oracle 的 `DATE` 带时间，按 0 位小数秒的时间戳处理，目标要用时间戳类型。达梦、神通、openGauss、人大金仓的 `DATE` 在 Oracle 兼容模式下也可能带时间，只允许同产品同定义。
-- SQL Server 和 Sybase 的 `DATETIME` 精度约为 3.33 毫秒：作为来源按 3 位小数秒处理，作为目标只接收整秒的来源。
-- PostgreSQL 系、Oracle、达梦、神通的日期可以早于公元 1 年。MySQL 和 TiDB 使用的 MySQL Connector/J 实测会给会话加严格模式，越界的日期让任务失败，可以接收这些来源；MariaDB、OceanBase、GBase 8a 的驱动尚未核对，不接收这些来源的日期和时间戳。
-- ClickHouse 的 `Date`、`DateTime` 等类型取值范围窄，越界时静默截断，只允许同产品同定义。无符号整数同样只允许同产品同定义。
-- Oracle 把空字符串存成 `NULL`：写入 Oracle 的非空字段时空字符串会让任务失败，写入可空字段时变成 `NULL`。
+- **读出会失真的浮点列不能作为来源**（实测）：MySQL、MariaDB、OceanBase 的 `FLOAT` 经驱动读出只有约 6 位有效数字（1234567 读成 1234570），TiDB 的极小值也失真；Doris 的 `FLOAT`、`DOUBLE` 库内值精确，但读出分别只有 7 位、16 位有效数字（0.30000000000000004 读成 0.3）。这些列同产品同定义也不能同步，只能作为目标。MySQL 系的 `DOUBLE` 和 StarRocks 的 `FLOAT`、`DOUBLE` 读写都精确。
+- MySQL 系的 `FLOAT(M,D)`、`DOUBLE(M,D)` 把写入的值按 D 位小数取整后保存，作为目标只接收同产品同定义的字段；其他浮点来源要写入不带 `(M,D)` 的 `FLOAT`、`DOUBLE`。
+- Oracle 的 `DATE` 带时间，按 0 位小数秒的时间戳处理：作为来源时目标要用时间戳类型，作为目标时可以接收只含日期的来源。达梦、神通、openGauss、人大金仓的 `DATE` 在 Oracle 兼容模式下也可能带时间，只允许同产品同定义。
+- SQL Server 和 Sybase 的 `DATETIME` 精度约为 3.33 毫秒：作为来源按 3 位小数秒处理，作为目标只接收整秒的来源（实测 `.123456` 被取整成 `.123`，`23:59:59.999` 进位到次日）。
+- SQL Server、Sybase 的 `VARCHAR`、`TEXT` 受排序规则的代码页限制，存不下的字符被静默替换成问号（实测中文写入默认排序规则的 `VARCHAR` 变成 `????`）。跨产品的字符字段只能写入 `NVARCHAR`、`NTEXT`；同产品的 `VARCHAR` 之间可以同步，两边的排序规则须一致，平台从元数据看不到排序规则，需要自行确认。
+- TiDB 的 `DATETIME` 小数秒位数在元数据里恒为 0，平台改按显示长度判断（19 为整秒，26 为 6 位）。
+- PostgreSQL 系、Oracle、达梦、神通的日期可以早于公元 1 年。MySQL、TiDB、MariaDB、OceanBase 的驱动实测都默认给会话加严格模式（服务端关闭严格模式也一样），越界的日期和超长的值让任务失败，可以接收这些来源；目标字段的字符集存不下的字符在 MySQL、MariaDB、OceanBase 上同样让任务失败，TiDB 不强制字段字符集，原样保存。GBase 8a 的驱动尚未核对，不接收这些来源的日期和时间戳。
+- ClickHouse 的 `Date`、`DateTime` 等类型取值范围窄，只允许同产品同定义，无符号整数同样如此；因为 ClickHouse 不能作为来源，这些类型目前无法写入。
+- Oracle 把空字符串存成 `NULL`（实测）：写入 Oracle 的非空字段时空字符串会让任务失败，写入可空字段时变成 `NULL`。
 - 带时区的时间戳、MySQL 的 `TIMESTAMP`/`TINYINT`/`BIT`/`TIME`、定长 `CHAR`（跨产品）、JSON、二进制、数组等类型不接受。同一产品内，登记为「只允许同产品同定义」的类型在两边定义完全一致时可以同步。
 
-PostgreSQL、MySQL、MariaDB 三者之间的规则单独维护，比上表更严：PostgreSQL 到 PostgreSQL 只接受定义完全一致的字段；跨产品的文本只能写入 PostgreSQL；PostgreSQL 的日期和时间戳不写入 MariaDB。其中 PostgreSQL 16 与 MySQL 8.0 互写的整数、定点小数、浮点、含中文的字符、日期、6 位和 0 位小数秒的时间戳及空值已在真实库逐列比对一致；MariaDB 沿用 MySQL 的规则，尚未在真实库核对。
+平台放行、但运行时会失败的值（任务失败，目标不写入，不会写错）：
+
+- 写入 Oracle `BINARY_DOUBLE` 的浮点数绝对值超出约 1e-130 至 1e126（驱动按 `NUMBER` 绑定），报 Overflow 或 Underflow。
+- 写入 MySQL、TiDB `FLOAT` 的 32 位最大值 3.4028235e38，报 Out of range。
+- 超出目标字段长度的文本、超出目标日期范围的日期和时间戳。
+
+所有产品共有的一个边界：1582-10-05 至 1582-10-14（历法切换时不存在的 10 天）的日期和时间戳会被写成 10 天之后（实测 1582-10-10 变成 1582-10-20，PostgreSQL 到 PostgreSQL 也一样），这是 SeaTunnel 的日期转换造成的，平台无法拦截。来源表含这段日期时不要用整库同步。
+
+PostgreSQL、MySQL、MariaDB 三者之间的规则单独维护：PostgreSQL 到 PostgreSQL 只接受定义完全一致的字段；浮点只在位宽相同时放行（`FLOAT8` 与 `DOUBLE`、`REAL` 到 `FLOAT`）。PostgreSQL 16 与 MySQL 8.0、MariaDB 11.4 互写的整数、定点小数、浮点、含中文和表情符号的字符、日期、6 位和 0 位小数秒的时间戳及空值已在真实库逐列比对一致。
 
 写入 Doris 时接受的组合：
 
@@ -191,13 +209,14 @@ PostgreSQL、MySQL、MariaDB 三者之间的规则单独维护，比上表更严
 | --- | --- | --- |
 | `SMALLINT`、`MEDIUMINT`、`INT`、`BIGINT` | `SMALLINT`、`INT`、`BIGINT` | 目标位宽不小于来源 |
 | `NUMERIC`、`DECIMAL` | `DECIMAL` | 目标的整数位和小数位都不少于来源 |
+| PostgreSQL `FLOAT8`、MySQL/MariaDB `DOUBLE` | `DOUBLE` | — |
 | `DATE` | `DATE` | — |
 | PostgreSQL `TIMESTAMP`（不带时区）、MySQL/MariaDB `DATETIME` | `DATETIME` | 目标小数秒位数不少于来源，例如 PostgreSQL 默认的 6 位对应 `DATETIME(6)` |
 | PostgreSQL `BOOLEAN` | `BOOLEAN` | — |
 | `VARCHAR` | `VARCHAR` | 目标长度不少于来源长度的 4 倍（Doris 按 UTF-8 字节计长） |
 | `VARCHAR`、各类 `TEXT` | `STRING` | — |
 
-上表适用于 PostgreSQL、MySQL、MariaDB 来源。浮点数、带时区的时间戳和 MySQL `TIMESTAMP` 不能从这三种来源写入 Doris。其他来源写入 Doris 按「字段和类型核对」的通用规则。
+上表适用于 PostgreSQL、MySQL、MariaDB 来源。32 位浮点、带时区的时间戳和 MySQL `TIMESTAMP` 不能从这三种来源写入 Doris。其他来源写入 Doris 按「字段和类型核对」的通用规则。
 
 ## 实时同步（CDC）
 

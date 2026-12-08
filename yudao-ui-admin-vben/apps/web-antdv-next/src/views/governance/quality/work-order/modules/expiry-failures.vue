@@ -3,24 +3,29 @@ import type { ExpiryFailure } from '#/api/governance/quality/workorder-expiry-fa
 
 import { onBeforeUnmount, ref } from 'vue';
 
-import { useVbenDrawer } from '@vben/common-ui';
+import { useVbenDrawer, useVbenModal } from '@vben/common-ui';
 import { formatDateTime } from '@vben/utils';
 
 import {
-  Alert,
   Button,
-  Input,
+  Form,
+  FormItem,
   message,
-  Modal,
   Segmented,
   Table,
   Tag,
+  TextArea,
 } from 'antdv-next';
 
 import {
   authorizeExpiryRetry,
   getExpiryFailurePage,
 } from '#/api/governance/quality/workorder-expiry-failure';
+
+import {
+  GOVERNANCE_ANTD_FORM_LABEL_COL,
+  GOVERNANCE_ANTD_FORM_WRAPPER_COL,
+} from '../../../common/form-layout';
 
 const STATUS: Record<string, { color: string; label: string }> = {
   RETRYING: { color: 'processing', label: '退避重试中' },
@@ -34,6 +39,7 @@ const filterOptions = [
 ];
 const columns = [
   { title: '原工单', key: 'order', width: 220, ellipsis: true },
+  { title: '提交编号', key: 'submission', width: 170 },
   { title: '状态', key: 'status', width: 150 },
   { title: '失败次数', key: 'attempts', width: 100 },
   { title: '最近失败', key: 'lastError', ellipsis: true },
@@ -50,7 +56,15 @@ let seq = 0;
 
 const retryTarget = ref<ExpiryFailure>();
 const retryReason = ref('');
-const retrying = ref(false);
+
+const [RetryModal, retryApi] = useVbenModal({
+  title: '授权重试例外到期处理',
+  class: 'w-[560px]',
+  onConfirm: confirmRetry,
+  onOpenChange(isOpen: boolean) {
+    if (!isOpen) retryTarget.value = undefined;
+  },
+});
 
 const [Drawer, drawerApi] = useVbenDrawer({
   class: 'w-[1080px] max-w-full',
@@ -62,7 +76,7 @@ const [Drawer, drawerApi] = useVbenDrawer({
     } else {
       seq++;
       rows.value = [];
-      retryTarget.value = undefined;
+      void retryApi.close();
     }
   },
 });
@@ -88,16 +102,17 @@ async function load(page = pageNo.value) {
 function openRetry(record: ExpiryFailure) {
   retryTarget.value = record;
   retryReason.value = '';
+  retryApi.open();
 }
 
 async function confirmRetry() {
   const target = retryTarget.value;
-  if (!target || retrying.value) return;
+  if (!target) return;
   if (retryReason.value.trim().length < 5) {
     message.warning('请填写不少于 5 个字的排查结论');
     return;
   }
-  retrying.value = true;
+  retryApi.lock();
   try {
     await authorizeExpiryRetry({
       expectedVersion: target.version,
@@ -105,10 +120,10 @@ async function confirmRetry() {
       reason: retryReason.value.trim(),
     });
     message.success('已授权重试，下一轮扫描将重新处理该提交');
-    retryTarget.value = undefined;
+    await retryApi.close();
     await load();
   } finally {
-    retrying.value = false;
+    retryApi.unlock();
   }
 }
 
@@ -125,18 +140,13 @@ defineExpose({ open: () => drawerApi.open() });
 
 <template>
   <Drawer title="例外到期处理失败">
-    <Alert
-      class="datahub-popup-help-alert mb-3"
-      type="info"
-      message="例外到期后自动创建复核单失败的提交会在这里登记：自动按退避重试，5 次仍失败转为“待人工”。排查并修复原因后授权重试；到期动作已生效的提交会被自动跳过，不会重复创建复核单。"
-    />
     <div class="mb-3 flex items-center justify-between">
       <Segmented
         v-model:value="status"
         :options="filterOptions"
         @change="load(1)"
       />
-      <Button :loading="loading" size="small" @click="load()">刷新</Button>
+      <Button :loading="loading" @click="load()">刷新</Button>
     </div>
     <Table
       :columns="columns"
@@ -149,15 +159,15 @@ defineExpose({ open: () => drawerApi.open() });
         onChange: (page: number) => load(page),
       }"
       :row-key="(record: object) => String(asRow(record).id)"
-      :scroll="{ x: 900 }"
+      :scroll="{ x: 1000 }"
       size="small"
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'order'">
           {{ asRow(record).workOrderName || `工单 ${asRow(record).workOrderId}` }}
-          <div class="text-xs text-gray-400">
-            提交 {{ asRow(record).submissionId }}
-          </div>
+        </template>
+        <template v-else-if="column.key === 'submission'">
+          {{ asRow(record).submissionId }}
         </template>
         <template v-else-if="column.key === 'status'">
           <Tag :color="STATUS[asRow(record).status]?.color">
@@ -190,23 +200,23 @@ defineExpose({ open: () => drawerApi.open() });
         </template>
       </template>
     </Table>
-    <Modal
-      :confirm-loading="retrying"
-      :open="!!retryTarget"
-      title="授权重试例外到期处理"
-      @cancel="retryTarget = undefined"
-      @ok="confirmRetry"
-    >
-      <p class="datahub-popup-help mb-2">
-        将清零自动处理次数并在下一轮扫描立即重新处理。请填写排查结论：
-      </p>
-      <Input.TextArea
-        v-model:value="retryReason"
-        :maxlength="500"
-        :rows="3"
-        placeholder="例如：已修复责任人配置，确认可重新创建复核单"
-        show-count
-      />
-    </Modal>
+    <RetryModal>
+      <Form
+        class="mx-4"
+        layout="horizontal"
+        :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+        :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
+      >
+        <FormItem label="排查结论" required>
+          <TextArea
+            v-model:value="retryReason"
+            :maxlength="500"
+            :rows="3"
+            placeholder="例如：已修复责任人配置，确认可重新创建复核单"
+            show-count
+          />
+        </FormItem>
+      </Form>
+    </RetryModal>
   </Drawer>
 </template>

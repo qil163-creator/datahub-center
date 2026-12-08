@@ -11,6 +11,8 @@ import {
   Alert,
   Button,
   Card,
+  Descriptions,
+  DescriptionsItem,
   Form,
   FormItem,
   Input,
@@ -238,26 +240,49 @@ onBeforeUnmount(() => {
     <Modal
       :open="!!selected"
       :title="canResolve ? '写操作核查' : '写操作详情'"
+      :width="640"
       :footer="null"
       :mask-closable="!saving"
       :closable="!saving"
       @cancel="selected = undefined"
     >
       <template v-if="selected">
-        <p class="mb-3">
-          业务编号：{{ selected.operationKey }}；{{ labels[selected.state] }}
-        </p>
-        <template v-if="selected.resolvedAt">
-          <p>
-            核查人：{{ selected.resolvedBy }}；{{
-              formatSupplyDateTime(selected.resolvedAt)
-            }}
-          </p>
-          <p>{{ selected.resolution }}</p>
-          <p class="whitespace-pre-wrap">{{ selected.evidence }}</p>
-        </template>
-        <Form v-else-if="canResolve" layout="vertical">
-          <FormItem label="核查结论">
+        <Descriptions class="my-4" bordered size="small" :column="1">
+          <DescriptionsItem label="业务操作编号">
+            <span class="break-all">{{ selected.operationKey }}</span>
+          </DescriptionsItem>
+          <DescriptionsItem label="操作状态">
+            <Tag
+              class="m-0!"
+              :color="selected.state === 'UNKNOWN' ? 'warning' : 'default'"
+            >
+              {{ labels[selected.state] ?? selected.state }}
+            </Tag>
+          </DescriptionsItem>
+          <template v-if="selected.resolvedAt">
+            <DescriptionsItem label="核查人">
+              {{ selected.resolvedBy }}
+            </DescriptionsItem>
+            <DescriptionsItem label="核查时间">
+              {{ formatSupplyDateTime(selected.resolvedAt) }}
+            </DescriptionsItem>
+            <DescriptionsItem label="核查结论">
+              {{ selected.resolution }}
+            </DescriptionsItem>
+            <DescriptionsItem label="证据引用">
+              <span class="whitespace-pre-wrap break-all">{{
+                selected.evidence
+              }}</span>
+            </DescriptionsItem>
+          </template>
+        </Descriptions>
+        <Form
+          v-if="!selected.resolvedAt && canResolve"
+          layout="horizontal"
+          :label-col="{ style: { width: '110px' } }"
+          :wrapper-col="{ style: { flex: '1 1 0' } }"
+        >
+          <FormItem label="核查结论" required>
             <Select
               v-model:value="decision"
               :options="[
@@ -271,9 +296,10 @@ onBeforeUnmount(() => {
               v-model:value="reason"
               :maxlength="1000"
               :rows="3"
+              placeholder="请输入核查原因"
             />
           </FormItem>
-          <FormItem label="目标库核查工单 / 证据引用" required>
+          <FormItem label="证据引用" required>
             <Input.TextArea
               v-model:value="evidence"
               :maxlength="2000"
@@ -281,20 +307,18 @@ onBeforeUnmount(() => {
               placeholder="填写审计记录或核查工单编号，不填写SQL参数、密钥和个人信息"
             />
           </FormItem>
-          <Button
-            type="primary"
-            :loading="saving"
-            @click="save"
-          >
-            记录核查结论
-          </Button>
+          <div class="flex justify-end">
+            <Button type="primary" :loading="saving" @click="save">
+              记录核查结论
+            </Button>
+          </div>
         </Form>
-        <p v-else-if="selected.state === 'UNKNOWN'" class="datahub-popup-help">
-          等待有核查权限的人员登记结论。
-        </p>
-        <p v-else class="datahub-popup-help">
-          执行中的操作将在失联巡检后转为结果未知；已成功记录不允许改写。
-        </p>
+        <Alert
+          v-else-if="!selected.resolvedAt && selected.state === 'UNKNOWN'"
+          type="info"
+          show-icon
+          message="等待有核查权限的人员登记结论。"
+        />
       </template>
     </Modal>
   </div>

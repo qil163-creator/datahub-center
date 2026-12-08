@@ -45,11 +45,14 @@ class FullSyncProductCatalogTest {
             ReflectionTestUtils.setField(catalog, "dbSwitch", runtime);
             var products = catalog.products();
             // 公开受管启动器登记的按表存储产品；文档存储（MongoDB）和启动器未登记的产品即使启用也不能选。
-            assertEquals(List.of("CLICKHOUSE", "DORIS", "HIVE", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS",
-                    "TDENGINE"), products.sourceProducts().stream().sorted().toList());
-            // Hive、TDengine 只能读取，StarRocks 可向明细表追加。
+            // ClickHouse 的驱动读不了，只作为目标；TDengine 读不了也不能写，不公开。
+            assertEquals(List.of("DORIS", "HIVE", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS"),
+                    products.sourceProducts().stream().sorted().toList());
+            // Hive 只能读取，StarRocks 可向明细表追加。
             assertEquals(List.of("CLICKHOUSE", "DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS"),
                     products.targetProducts().stream().sorted().toList());
+            assertFalse(products.supports(ProductTypeEnum.CLICKHOUSE, ProductTypeEnum.MYSQL, false));
+            assertFalse(products.supports(ProductTypeEnum.TDENGINE, ProductTypeEnum.MYSQL, false));
             // ClickHouse 只能追加，不用于周期任务。
             assertEquals(List.of("DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL"),
                     products.periodicTargetProducts().stream().sorted().toList());

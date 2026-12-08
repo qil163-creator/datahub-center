@@ -13,10 +13,15 @@ import {
   Alert,
   Button,
   Checkbox,
+  Descriptions,
+  DescriptionsItem,
+  Form,
+  FormItem,
   Input,
   message,
   Modal as ReviewModal,
   Select,
+  Spin,
   Table,
   Tag,
   TextArea,
@@ -30,6 +35,10 @@ import {
 } from '#/api/governance/masterdistribute';
 import { useRunCommands } from '#/views/dataforge/execution/use-run-commands';
 
+import {
+  GOVERNANCE_ANTD_FORM_LABEL_COL,
+  GOVERNANCE_ANTD_FORM_WRAPPER_COL,
+} from '../../common/form-layout';
 import {
   optionColor,
   optionLabel,
@@ -169,6 +178,12 @@ const review = reactive({
   outputEvidenceRef: '',
 });
 const evidencePattern = /^[A-Z0-9][\w.:/#-]{0,159}$/i;
+/** 已填写但不合规时才给出校验反馈，空值由必填星号表达 */
+function evidenceError(value: string) {
+  return value.trim() && !evidencePattern.test(value.trim())
+    ? '仅允许字母、数字、点、下划线、冒号、斜杠、# 和连字符'
+    : undefined;
+}
 const reviewValid = computed(
   () =>
     canReview.value &&
@@ -544,12 +559,6 @@ const [Modal, modalApi] = useVbenModal({
             <Tag :color="optionColor(RUN_STATUS_OPTIONS, currentLog.runStatus)">
               {{ optionLabel(RUN_STATUS_OPTIONS, currentLog.runStatus) }}
             </Tag>
-            <span
-              v-if="currentLog.runStatus === 2"
-              class="text-muted-foreground text-xs"
-            >
-              运行中会每 {{ POLL_MS / 1000 }} 秒自动刷新日志
-            </span>
           </div>
           <Button
             :loading="logLoading"
@@ -563,31 +572,61 @@ const [Modal, modalApi] = useVbenModal({
         <pre class="whitespace-pre-wrap">{{
           currentLog.errorInfo || '无错误信息'
         }}</pre>
-        <div v-if="currentLog.stopRequestedAt" class="mt-3 text-sm">
-          <p>
-            停止操作者：{{ currentLog.stopRequestedBy }} ·
+        <Descriptions
+          v-if="currentLog.stopRequestedAt"
+          class="mt-3"
+          title="停止请求回执"
+          bordered
+          size="small"
+          :column="2"
+        >
+          <DescriptionsItem label="停止操作者">
+            {{ currentLog.stopRequestedBy }}
+          </DescriptionsItem>
+          <DescriptionsItem label="请求时间">
             {{ formatDateTime(currentLog.stopRequestedAt) }}
-          </p>
-          <p>停止原因：{{ currentLog.stopReason }}</p>
-          <p>这是停止请求回执，不是远端终止或回滚证明。</p>
-        </div>
-        <div v-if="currentLog.resolutionRequestId" class="mt-3 text-sm">
-          <p>人工处置：{{ currentLog.resolutionOutcome }}（不代表派发成功）</p>
-          <p>
-            核查人：{{ currentLog.resolvedBy }} ·
+          </DescriptionsItem>
+          <DescriptionsItem label="停止原因" :span="2">
+            {{ currentLog.stopReason }}
+          </DescriptionsItem>
+        </Descriptions>
+        <Descriptions
+          v-if="currentLog.resolutionRequestId"
+          class="mt-3"
+          title="人工处置"
+          bordered
+          size="small"
+          :column="2"
+        >
+          <DescriptionsItem label="处置结论">
+            {{ currentLog.resolutionOutcome }}
+          </DescriptionsItem>
+          <DescriptionsItem label="请求编号">
+            {{ currentLog.resolutionRequestId }}
+          </DescriptionsItem>
+          <DescriptionsItem label="核查人">
+            {{ currentLog.resolvedBy }}
+          </DescriptionsItem>
+          <DescriptionsItem label="核查时间">
             {{ formatDateTime(currentLog.resolvedAt) }}
-          </p>
-          <p>请求编号：{{ currentLog.resolutionRequestId }}</p>
-          <p>原因：{{ currentLog.resolutionReason }}</p>
-          <p>终止证据：{{ currentLog.stoppedEvidenceRef }}</p>
-          <p>输出证据：{{ currentLog.outputEvidenceRef }}</p>
-        </div>
+          </DescriptionsItem>
+          <DescriptionsItem label="原因" :span="2">
+            {{ currentLog.resolutionReason }}
+          </DescriptionsItem>
+          <DescriptionsItem label="终止证据">
+            {{ currentLog.stoppedEvidenceRef }}
+          </DescriptionsItem>
+          <DescriptionsItem label="输出证据">
+            {{ currentLog.outputEvidenceRef }}
+          </DescriptionsItem>
+        </Descriptions>
       </div>
     </div>
   </Modal>
   <ReviewModal
     v-model:open="stopVisible"
     title="停止指定派发运行"
+    :width="640"
     :footer="null"
     :closable="!stopBusy"
     :mask-closable="false"
@@ -598,30 +637,44 @@ const [Modal, modalApi] = useVbenModal({
       show-icon
       message="只停止下面这条运行，不改变发布状态和周期排期。等待发送的记录会终止；已进入发送的记录保留 UNKNOWN 并阻止重跑。远端请求或异步消费可能继续，必须另行核查；如需停用后续排期，请取消发布。"
     />
-    <div v-if="stopLoading" class="my-3">正在读取最新运行凭证...</div>
-    <div v-if="stopRecord" class="my-3 flex flex-col gap-3">
-      <p>执行记录 #{{ stopRecord.id }}</p>
-      <TextArea
-        v-model:value="stopReason"
-        aria-label="停止原因"
-        placeholder="请说明停止原因，不含凭据或业务载荷"
-        :maxlength="500"
-        :disabled="stopBusy"
-      />
-      <Button
-        danger
-        type="primary"
-        :loading="stopBusy"
-        :disabled="!stopValid || stopBusy"
-        @click="submitStop"
-      >
-        确认停止本次运行
-      </Button>
+    <div v-if="stopLoading" class="flex justify-center py-6" role="status">
+      <Spin />
     </div>
+    <Form
+      v-if="stopRecord"
+      class="mt-4"
+      layout="horizontal"
+      :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+      :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
+    >
+      <FormItem label="执行记录">{{ stopRecord.id }}</FormItem>
+      <FormItem label="停止原因" required>
+        <TextArea
+          v-model:value="stopReason"
+          aria-label="停止原因"
+          placeholder="请说明停止原因，不含凭据或业务载荷"
+          :maxlength="500"
+          :rows="3"
+          :disabled="stopBusy"
+        />
+      </FormItem>
+      <div class="flex justify-end">
+        <Button
+          danger
+          type="primary"
+          :loading="stopBusy"
+          :disabled="!stopValid || stopBusy"
+          @click="submitStop"
+        >
+          确认停止本次运行
+        </Button>
+      </div>
+    </Form>
   </ReviewModal>
   <ReviewModal
     v-model:open="reviewVisible"
     title="未知派发人工核查"
+    :width="640"
     :footer="null"
     :closable="!commands.busy.value"
     :mask-closable="false"
@@ -632,72 +685,103 @@ const [Modal, modalApi] = useVbenModal({
       show-icon
       message="仅有证据证明旧工作者及远端请求已终止，且全部输出未生效或已完整补偿，才可处置。租约到期、超时或点击停止都不是证明。已生效/部分生效/仍未知必须保留 UNKNOWN。处置不会发送数据或自动重启任务。"
     />
-    <div v-if="reviewLoading" class="my-3">正在读取最新运行凭证...</div>
-    <div v-if="reviewRecord" class="my-3">
-      <p>记录 #{{ reviewRecord.id }}</p>
-      <p>原始错误：{{ reviewRecord.errorInfo }}</p>
-      <fieldset
-        :disabled="commands.busy.value"
-        class="mt-3 flex flex-col gap-3"
-      >
-        <Checkbox
-          v-model:checked="review.confirmedStopped"
-          :disabled="commands.busy.value"
-        >
-          已验证旧工作者及所有远端请求/异步消费终止，不会继续写入
-        </Checkbox>
-        <Checkbox
-          v-model:checked="review.outputReviewed"
-          :disabled="commands.busy.value"
-        >
-          已逐批核对全部输出及补偿范围，确认后续重新派发安全
-        </Checkbox>
-        <Select
-          v-model:value="review.outcome"
-          :disabled="commands.busy.value"
-          :options="[
-            { label: '确认全部未生效', value: 'NO_EFFECT' },
-            { label: '确认已完整补偿', value: 'COMPENSATED' },
-          ]"
-        />
-        <TextArea
-          v-model:value="review.reason"
-          aria-label="核查原因"
-          placeholder="核查原因（不含凭据或业务载荷）"
-          :maxlength="500"
-          :disabled="commands.busy.value"
-        />
-        <Input
-          v-model:value="review.stoppedEvidenceRef"
-          aria-label="终止证据编号"
-          placeholder="受控终止证据编号，如 CASE-STOP-001"
-          :maxlength="160"
-          :disabled="commands.busy.value"
-        />
-        <Input
-          v-model:value="review.outputEvidenceRef"
-          aria-label="输出证据编号"
-          placeholder="受控输出/补偿证据编号，如 CASE-OUTPUT-001"
-          :maxlength="160"
-          :disabled="commands.busy.value"
-        />
-        <p class="text-muted-foreground text-xs">
-          证据编号仅允许字母、数字、点、下划线、冒号、斜杠、#
-          和连字符。请在受控工单保留不可变核查材料；系统不自动验证外部材料真实性。失败重试请保留原内容。
-        </p>
-        <Button
-          type="primary"
-          :loading="commands.busy.value"
-          :disabled="!reviewValid || commands.busy.value"
-          @click="submitReview"
-        >
-          <template #icon>
-            <IconifyIcon icon="lucide:clipboard-check" />
-          </template>
-          提交核查并停用排期
-        </Button>
-      </fieldset>
+    <div v-if="reviewLoading" class="flex justify-center py-6" role="status">
+      <Spin />
     </div>
+    <template v-if="reviewRecord">
+      <Descriptions class="my-4" bordered size="small" :column="1">
+        <DescriptionsItem label="执行记录">
+          {{ reviewRecord.id }}
+        </DescriptionsItem>
+        <DescriptionsItem label="原始错误">
+          <span class="whitespace-pre-wrap break-all">{{
+            reviewRecord.errorInfo || '-'
+          }}</span>
+        </DescriptionsItem>
+      </Descriptions>
+      <Form
+        layout="horizontal"
+        :disabled="commands.busy.value"
+        :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+        :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
+      >
+        <FormItem label="核查确认" required>
+          <Checkbox
+            v-model:checked="review.confirmedStopped"
+            :disabled="commands.busy.value"
+          >
+            已验证旧工作者及所有远端请求/异步消费终止，不会继续写入
+          </Checkbox>
+          <Checkbox
+            v-model:checked="review.outputReviewed"
+            :disabled="commands.busy.value"
+          >
+            已逐批核对全部输出及补偿范围，确认后续重新派发安全
+          </Checkbox>
+        </FormItem>
+        <FormItem label="处置结论" required>
+          <Select
+            v-model:value="review.outcome"
+            :disabled="commands.busy.value"
+            :options="[
+              { label: '确认全部未生效', value: 'NO_EFFECT' },
+              { label: '确认已完整补偿', value: 'COMPENSATED' },
+            ]"
+          />
+        </FormItem>
+        <FormItem label="核查原因" required>
+          <TextArea
+            v-model:value="review.reason"
+            aria-label="核查原因"
+            placeholder="核查原因（不含凭据或业务载荷）"
+            :maxlength="500"
+            :rows="3"
+            :disabled="commands.busy.value"
+          />
+        </FormItem>
+        <FormItem
+          label="终止证据编号"
+          required
+          :validate-status="evidenceError(review.stoppedEvidenceRef) && 'error'"
+          :help="evidenceError(review.stoppedEvidenceRef)"
+        >
+          <Input
+            v-model:value="review.stoppedEvidenceRef"
+            aria-label="终止证据编号"
+            placeholder="受控终止证据编号，如 CASE-STOP-001"
+            :maxlength="160"
+            :disabled="commands.busy.value"
+          />
+        </FormItem>
+        <FormItem
+          label="输出证据编号"
+          required
+          :validate-status="evidenceError(review.outputEvidenceRef) && 'error'"
+          :help="evidenceError(review.outputEvidenceRef)"
+        >
+          <Input
+            v-model:value="review.outputEvidenceRef"
+            aria-label="输出证据编号"
+            placeholder="受控输出/补偿证据编号，如 CASE-OUTPUT-001"
+            :maxlength="160"
+            :disabled="commands.busy.value"
+          />
+        </FormItem>
+        <div class="flex justify-end">
+          <Button
+            type="primary"
+            :loading="commands.busy.value"
+            :disabled="!reviewValid || commands.busy.value"
+            @click="submitReview"
+          >
+            <template #icon>
+              <IconifyIcon icon="lucide:clipboard-check" />
+            </template>
+            提交核查并停用排期
+          </Button>
+        </div>
+      </Form>
+    </template>
   </ReviewModal>
 </template>
 

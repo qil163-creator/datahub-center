@@ -5,11 +5,20 @@ import { onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Input, message, Modal, RadioGroup, TextArea } from 'antdv-next';
+import {
+  Form,
+  FormItem,
+  Input,
+  message,
+  Modal,
+  RadioGroup,
+  TextArea,
+} from 'antdv-next';
 
 import { getEtlPipeline, saveEtlPipeline } from '#/api/dataforge/etl';
 import { CronTab } from '#/components/cron-tab';
 
+import { DATAFORGE_FORM_LABEL_WIDTH } from '../../common/form-layout';
 import QualityTaskField from '../../dev/modules/quality-task-field.vue';
 import { TASK_TYPE_OPTIONS } from '../data';
 import ParameterEditor from './parameter-editor.vue';
@@ -122,74 +131,41 @@ async function handleOk() {
     width="800px"
     @ok="handleOk"
   >
-    <div class="flex flex-col gap-3 py-1">
-      <QualityTaskField v-model:quality-task-id="form.qualityTaskId" />
-      <div class="form-item">
-        <label class="form-item__label form-item__label--required">
-          流程名称
-        </label>
+    <Form
+      class="pt-2"
+      layout="horizontal"
+      :label-col="{ style: { width: `${DATAFORGE_FORM_LABEL_WIDTH}px` } }"
+      :wrapper-col="{ style: { flex: '1 1 0' } }"
+    >
+      <FormItem label="流程名称" required>
         <Input
           v-model:value="form.name"
           allow-clear
           placeholder="如：用户数据清洗入仓"
         />
-      </div>
-      <div class="form-item">
-        <label class="form-item__label form-item__label--required">
-          调度类型
-        </label>
+      </FormItem>
+      <FormItem label="调度类型" required>
         <RadioGroup
           v-model:value="form.taskType"
           :options="TASK_TYPE_OPTIONS"
           option-type="button"
         />
-        <div class="form-item__tip">
-          保存更新草稿；发布冻结当前版本，实例按发布版本执行
-        </div>
-      </div>
-      <div v-if="form.taskType === 2" class="form-item">
-        <label class="form-item__label form-item__label--required">
-          Cron 表达式
-        </label>
+      </FormItem>
+      <FormItem v-if="form.taskType === 2" label="Cron 表达式" required>
         <CronTab
           v-model="form.cron"
           placeholder="例如：0 0 2 * * ?（每天凌晨 2 点）"
         />
-      </div>
-      <div class="form-item">
-        <label class="form-item__label">描述</label>
+      </FormItem>
+      <FormItem label="质量验收任务">
+        <QualityTaskField v-model:quality-task-id="form.qualityTaskId" bare />
+      </FormItem>
+      <FormItem label="描述">
         <TextArea v-model:value="form.description" :rows="2" />
-      </div>
-      <div class="form-item">
-        <label class="form-item__label">
-          流程参数（节点配置中用 ${params.名称} 引用）
-        </label>
+      </FormItem>
+      <FormItem label="流程参数">
         <ParameterEditor v-model="form.parameters" />
-      </div>
-    </div>
+      </FormItem>
+    </Form>
   </Modal>
 </template>
-
-<style scoped>
-.form-item {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.form-item__label {
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.form-item__label--required::before {
-  margin-right: 4px;
-  color: hsl(var(--destructive));
-  content: '*';
-}
-
-.form-item__tip {
-  font-size: 12px;
-  color: hsl(var(--muted-foreground));
-}
-</style>

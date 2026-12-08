@@ -138,6 +138,8 @@ export interface Wizard {
   status: 'DRAFT' | 'FAILED' | 'SUBMITTED' | 'SUBMITTING' | 'UNKNOWN';
   config: FullSyncConfig;
   repeatable?: boolean;
+  /** 是否可以核对结果：结果待核对，或停在提交中超过 10 分钟。 */
+  reconcilable?: boolean;
   dsWorkflowCode?: Id;
   dsScheduleId?: Id;
   dsInstanceId?: Id;
@@ -307,10 +309,11 @@ export function streamWizard(id: Id, expectedRevision: Id, enabled: boolean, res
     { expectedRevision, enabled, reset },
   );
 }
-export function runWizardOnce(id: Id, expectedRevision: Id) {
+/** rerun 表示用户已确认：上一次执行没有成功，接受把全部表再追加一遍。 */
+export function runWizardOnce(id: Id, expectedRevision: Id, rerun = false) {
   return requestClient.post<Wizard>(
     `${base}/${encodeURIComponent(String(id))}/run`,
-    { expectedRevision },
+    rerun ? { expectedRevision, rerun } : { expectedRevision },
   );
 }
 export function offlineWizard(id: Id, expectedRevision: Id) {

@@ -24,7 +24,7 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('@vben/stores', () => ({ useAccessStore: () => harness.access, useUserStore: () => ({ userInfo: { userId: 1 } }) }));
 vi.mock('@vben/access', () => ({ useAccess: () => ({ hasAccessByCodes: (codes: string[]) => codes.some((code) => harness.permissions.includes(code)) }) }));
-vi.mock('@vben/utils', () => ({ formatDateTime: (value: unknown) => String(value ?? '') }));
+vi.mock('@vben/utils', () => ({ formatDateTime: (value?: number | string) => String(value ?? '') }));
 vi.mock('@vben/common-ui', () => ({
   useVbenDrawer: (options: any) => {
     harness.options = options;
@@ -45,7 +45,12 @@ vi.mock('#/adapter/vxe-table', () => ({
 vi.mock('antdv-next', () => {
   const slot = (tag: string) => (_: unknown, { slots, attrs }: SetupContext) => h(tag, attrs, slots.default?.());
   return {
-    Button: slot('button'), Tag: slot('span'), Alert: slot('div'),
+    Button: slot('button'), Tag: slot('span'),
+    Alert: (props: { message?: string }, { slots }: SetupContext) => h('div', { role: 'alert' }, [props.message, slots.default?.()]),
+    Spin: (props: { description?: string }, { slots }: SetupContext) => h('div', [props.description, slots.default?.()]),
+    Descriptions: slot('div'), Form: slot('form'),
+    DescriptionsItem: (props: { label?: string }, { slots }: SetupContext) => h('div', [props.label, slots.default?.()]),
+    FormItem: (props: { label?: string }, { slots }: SetupContext) => h('div', [props.label, slots.default?.()]),
     Checkbox: (props: { checked?: boolean; disabled?: boolean }, { emit, slots }: SetupContext) => h('label', [h('input', { type: 'checkbox', checked: props.checked, disabled: props.disabled, onChange: (event: Event) => emit('update:checked', (event.target as HTMLInputElement).checked) }), slots.default?.()]),
     TextArea: (props: { value?: string }, { emit, attrs }: SetupContext) => h('textarea', { ...attrs, value: props.value, onInput: (event: Event) => emit('update:value', (event.target as HTMLTextAreaElement).value) }),
     Input: (props: { value?: string }, { emit, attrs }: SetupContext) => h('input', { ...attrs, value: props.value, onInput: (event: Event) => emit('update:value', (event.target as HTMLInputElement).value) }),
@@ -183,7 +188,7 @@ describe('access execution record component', () => {
     vi.mocked(api.getAccessGroupRecovery).mockResolvedValue({ recordId: record.id, rowVersion: '9007199254741011', applicable: true, ready: true, released: false, message: '上一执行器已退出' });
     await mountTask(); await action('核查').onClick(); await flush();
     await input('核查原因', '恢复已登记组'); await input('证据引用', 'audit/synthetic-group');
-    expect((button('提交核查') as HTMLButtonElement).disabled).toBe(true);
+    expect(button('提交核查').disabled).toBe(true);
     await click('恢复数据组');
     expect(api.recoverAccessGroups).toHaveBeenCalledWith({ recordId: record.id, expectedVersion: '9007199254741011', requestId: expect.any(String), reason: '恢复已登记组', evidenceRef: 'audit/synthetic-group' });
     expect(vi.mocked(api.recoverAccessGroups).mock.calls[0]?.[0]).not.toHaveProperty('confirmedStopped');
@@ -212,12 +217,12 @@ describe('access execution record component', () => {
     const initial = { recordId: record.id, rowVersion: record.rowVersion, applicable: true, ready: false, released: false, message: '恢复已受理' };
     vi.mocked(api.getAccessGroupRecovery).mockResolvedValue(initial);
     await mountTask(); await action('核查').onClick(); await flush(); await fillReview();
-    expect((button('提交核查') as HTMLButtonElement).disabled).toBe(true);
+    expect(button('提交核查').disabled).toBe(true);
     vi.mocked(api.getAccessGroupRecovery).mockResolvedValue({ ...initial, released: true, rowVersion: '9007199254741111', message: '数据组已释放，仍须核查输出' });
     vi.mocked(api.getAccessTask).mockResolvedValue({ ...record, rowVersion: '9007199254741111' });
     await vi.advanceTimersByTimeAsync(5000); await flush();
     expect(host.textContent).toContain('9007199254741111');
-    expect((button('提交核查') as HTMLButtonElement).disabled).toBe(false);
+    expect(button('提交核查').disabled).toBe(false);
     await click('提交核查');
     expect(api.resolveAccess).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: '9007199254741111' }));
   });
@@ -237,8 +242,8 @@ describe('access execution record component', () => {
   it('keeps recovery unavailable without server drain or resolve permission', async () => {
     vi.mocked(api.getAccessGroupRecovery).mockResolvedValue({ recordId: record.id, rowVersion: record.rowVersion, applicable: true, ready: false, released: false, message: '执行资源尚未确认退出' });
     await mountTask(); await action('核查').onClick(); await flush(); await fillReview();
-    expect((button('恢复数据组') as HTMLButtonElement).disabled).toBe(true);
-    expect((button('提交核查') as HTMLButtonElement).disabled).toBe(true);
+    expect(button('恢复数据组').disabled).toBe(true);
+    expect(button('提交核查').disabled).toBe(true);
     expect(host.textContent).toContain('执行资源尚未确认退出');
     harness.permissions = []; await harness.options.onOpenChange(true); await flush();
     expect([...host.querySelectorAll('button')].some((element) => element.textContent === '核查')).toBe(false);
@@ -400,7 +405,7 @@ describe('access execution record component', () => {
   it('refuses review when the fresh record has already released its slot', async () => {
     vi.mocked(api.getAccessTask).mockResolvedValue({ ...record, runStatus: 3, occupiesSlot: false, reviewRequired: false });
     await mountTask(); await click('核查');
-    expect(dialog().querySelector('fieldset')).toBeNull();
+    expect(dialog().querySelector('form')).toBeNull();
     expect(api.resolveAccess).not.toHaveBeenCalled();
     expect(harness.warning).toHaveBeenCalledTimes(1);
   });

@@ -5,11 +5,17 @@ import { computed, onDeactivated, ref } from 'vue';
 
 import { useAccess } from '@vben/access';
 import { useVbenModal } from '@vben/common-ui';
-import { IconifyIcon } from '@vben/icons';
 import { useUserStore } from '@vben/stores';
 import { formatDateTime } from '@vben/utils';
 
-import { Alert, Button, Empty, Spin, Tag } from 'antdv-next';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  DescriptionsItem,
+  Spin,
+  Table,
+} from 'antdv-next';
 
 import { getWorkOrderRawIssues } from '#/api/governance/quality/workorder';
 import { useObjectRequest } from '#/hooks/use-object-request';
@@ -40,12 +46,19 @@ const liveValueNotes = computed(() => [
   ),
 ]);
 
+const columns = [
+  { title: '问题编号', key: 'issueId' },
+  { title: '检出时间', key: 'evidenceTime', width: 190 },
+  { title: '问题条数', key: 'issueCount', width: 120 },
+];
+type RawIssue = RawIssues[number];
+function asIssue(record: object) {
+  return record as RawIssue;
+}
+
 const [Modal, modalApi] = useVbenModal({
   cancelText: '关闭',
-  centered: true,
-  class: 'w-[680px]',
-  contentClass: 'px-4 py-4 sm:px-5',
-  fullscreenButton: false,
+  class: 'w-[720px]',
   showConfirmButton: false,
   title: '原文明细',
   onOpenChange(isOpen) {
@@ -101,80 +114,63 @@ defineExpose({ open });
 
 <template>
   <Modal>
-    <div v-if="order" class="space-y-4">
-      <div class="flex items-start gap-3 rounded-lg border bg-muted/40 p-4">
-        <div
-          class="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary"
-        >
-          <IconifyIcon aria-hidden="true" class="size-5" icon="lucide:file-search" />
-        </div>
-        <div class="min-w-0">
-          <p class="mb-1 break-all text-xs text-muted-foreground">
-            工单 {{ order.orderCode || `#${order.id}` }}
-          </p>
-          <p class="m-0 break-all text-sm font-semibold leading-5">
-            {{ order.orderName || '未命名工单' }}
-          </p>
-        </div>
-      </div>
+    <div v-if="order" class="mx-4">
+      <Descriptions bordered size="small" :column="1">
+        <DescriptionsItem label="工单编号">
+          {{ order.orderCode || order.id }}
+        </DescriptionsItem>
+        <DescriptionsItem label="工单名称">
+          {{ order.orderName || '未命名工单' }}
+        </DescriptionsItem>
+      </Descriptions>
 
       <div v-if="loading" class="flex justify-center py-8" role="status">
         <Spin aria-label="正在加载原文明细" />
       </div>
-      <Alert v-else-if="failed" title="原文明细加载失败" show-icon type="error">
+      <Alert
+        v-else-if="failed"
+        class="mt-3"
+        title="原文明细加载失败"
+        show-icon
+        type="error"
+      >
         <template #action>
           <Button size="small" @click="load">重试</Button>
         </template>
       </Alert>
-      <template v-else-if="issues.length">
+      <template v-else>
         <Alert
-          title="历史检出记录"
-          :classes="{ description: 'datahub-popup-help' }"
+          v-if="liveValueNotes.length"
+          class="mt-3"
+          :title="liveValueNotes.join('；')"
           show-icon
           type="info"
+        />
+        <Table
+          aria-label="已授权明细"
+          class="mt-3"
+          size="small"
+          :columns="columns"
+          :data-source="issues"
+          :pagination="false"
+          :row-key="
+            (record: object, index?: number) =>
+              String(asIssue(record).issueId ?? index)
+          "
         >
-          <template #description>
-            <p v-for="note in liveValueNotes" :key="note" class="m-0 break-all">
-              {{ note }}
-            </p>
-            <p v-if="!liveValueNotes.length" class="m-0">
-              查询实时回源值须单独授权。
-            </p>
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'issueId'">
+              {{ asIssue(record).issueId ?? '-' }}
+            </template>
+            <template v-else-if="column.key === 'evidenceTime'">
+              {{ formatDateTime(asIssue(record).evidenceTime) || '-' }}
+            </template>
+            <template v-else-if="column.key === 'issueCount'">
+              {{ asIssue(record).issueCount ?? '-' }}
+            </template>
           </template>
-        </Alert>
-
-        <section aria-label="已授权明细">
-          <div class="mb-2 flex flex-wrap items-center gap-2">
-            <h3 class="m-0 text-sm font-semibold">已授权明细</h3>
-            <Tag class="m-0">{{ issues.length }} 条</Tag>
-          </div>
-          <ul class="m-0 list-none divide-y overflow-hidden rounded-lg border p-0">
-            <li v-for="(issue, index) in issues" :key="issue.issueId ?? index">
-              <dl class="m-0 grid gap-3 px-4 py-3 sm:grid-cols-[1fr_1.5fr_1fr]">
-                <div class="min-w-0">
-                  <dt class="text-xs text-muted-foreground">问题编号</dt>
-                  <dd class="m-0 mt-1 break-all text-sm font-medium tabular-nums">
-                    {{ issue.issueId ?? '—' }}
-                  </dd>
-                </div>
-                <div class="min-w-0">
-                  <dt class="text-xs text-muted-foreground">检出时间</dt>
-                  <dd class="m-0 mt-1 text-sm tabular-nums">
-                    {{ formatDateTime(issue.evidenceTime) || '—' }}
-                  </dd>
-                </div>
-                <div v-if="issue.issueCount != null" class="min-w-0">
-                  <dt class="text-xs text-muted-foreground">问题条数</dt>
-                  <dd class="m-0 mt-1 break-all text-sm tabular-nums">
-                    {{ issue.issueCount }}
-                  </dd>
-                </div>
-              </dl>
-            </li>
-          </ul>
-        </section>
+        </Table>
       </template>
-      <Empty v-else description="暂无已授权明细" />
     </div>
   </Modal>
 </template>

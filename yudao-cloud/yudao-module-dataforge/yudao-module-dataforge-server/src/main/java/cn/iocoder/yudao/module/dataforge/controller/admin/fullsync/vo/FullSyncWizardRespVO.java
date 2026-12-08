@@ -25,6 +25,9 @@ public class FullSyncWizardRespVO {
     @Schema(description = "状态：DRAFT、SUBMITTING、SUBMITTED、FAILED、UNKNOWN（外部结果待核对）", example = "DRAFT")
     private String status;
 
+    @Schema(description = "是否可以核对结果：结果待核对，或停在提交中超过 10 分钟、处理它的请求已经中断")
+    private Boolean reconcilable;
+
     @Schema(description = "受管 DolphinScheduler 工作流定义编号")
     private Long dsWorkflowCode;
 

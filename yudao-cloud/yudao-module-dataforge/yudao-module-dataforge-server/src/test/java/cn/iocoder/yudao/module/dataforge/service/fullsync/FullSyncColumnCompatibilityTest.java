@@ -8,6 +8,7 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.CL
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DB2;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DM;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DORIS;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GBASE8A;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIVE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.KINGBASE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
@@ -47,25 +48,84 @@ class FullSyncColumnCompatibilityTest {
         assertFalse(compatible(column("jsonb"), column("jsonb"), POSTGRESQL, POSTGRESQL));
         assertFalse(compatible(column("bytea"), column("bytea"), POSTGRESQL, POSTGRESQL));
         assertFalse(compatible(column("tinyint"), column("tinyint"), MYSQL, MYSQL));
+        // 实测 MySQL、MariaDB 的 FLOAT 经驱动读出只有约 6 位有效数字，同产品同定义也会失真。
+        assertFalse(compatible(precise("float", 12), precise("float", 12), MYSQL, MYSQL));
+        assertFalse(compatible(precise("float", 12), precise("float", 12), MARIADB, MARIADB));
         assertFalse(compatible(column("json"), column("json"), MYSQL, MYSQL));
         assertFalse(compatible(column("int unsigned"), column("int unsigned"), MYSQL, MYSQL));
         assertFalse(compatible(column(""), column("int4"), POSTGRESQL, POSTGRESQL));
     }
 
     @Test
-    void crossProductOnlyWidensIntegersDecimalsDatesAndTextIntoPostgres() {
+    void crossProductWidensIntegersDecimalsDatesAndText() {
         assertTrue(compatible(column("int"), column("int8"), MYSQL, POSTGRESQL));
         assertFalse(compatible(column("bigint"), column("int4"), MYSQL, POSTGRESQL));
         assertTrue(compatible(decimal(10, 2), decimal(12, 2), MYSQL, POSTGRESQL));
         assertFalse(compatible(decimal(12, 2), decimal(10, 2), POSTGRESQL, MYSQL));
         assertTrue(compatible(column("date"), column("date"), MARIADB, POSTGRESQL));
-        // MySQL Connector/J 默认的严格模式让越界日期报错，可以接收范围更大的 PostgreSQL 日期；MariaDB 驱动未核对。
+        // 实测 MySQL Connector/J、MariaDB Connector/J 默认的严格模式让越界日期报错，可以接收范围更大的 PostgreSQL 日期。
         assertTrue(compatible(column("date"), column("date"), POSTGRESQL, MYSQL));
-        assertFalse(compatible(column("date"), column("date"), POSTGRESQL, MARIADB));
+        assertTrue(compatible(column("date"), column("date"), POSTGRESQL, MARIADB));
+        assertTrue(compatible(column("date"), column("date"), MYSQL, MARIADB));
         assertTrue(compatible(sized("varchar", 255), column("text"), MYSQL, POSTGRESQL));
         assertTrue(compatible(sized("varchar", 32), sized("varchar", 64), MYSQL, POSTGRESQL));
-        assertFalse(compatible(sized("varchar", 32), sized("varchar", 64), POSTGRESQL, MYSQL));
         assertFalse(compatible(column("datetime"), column("timestamp"), MYSQL, POSTGRESQL));
+    }
+
+    @Test
+    void textCrossesIntoMysqlAndMariadbWhenTheTargetHoldsEveryCharacter() {
+        // 实测严格模式下超长的值、目标字符集存不下的字符都让任务失败；VARCHAR 按字符计长。
+        assertTrue(compatible(sized("varchar", 32), sized("varchar", 64), POSTGRESQL, MYSQL));
+        assertTrue(compatible(sized("varchar", 32), sized("varchar", 32), MYSQL, MARIADB));
+        assertFalse(compatible(sized("varchar", 64), sized("varchar", 32), POSTGRESQL, MARIADB));
+        // TEXT 系列按字节计长，每个字符按最多 4 字节估算；PostgreSQL 的 text 不限长度，只能进 LONGTEXT。
+        assertTrue(compatible(sized("varchar", 16383), column("text"), POSTGRESQL, MARIADB));
+        assertFalse(compatible(sized("varchar", 16384), column("text"), POSTGRESQL, MARIADB));
+        assertFalse(compatible(column("text"), column("mediumtext"), POSTGRESQL, MYSQL));
+        assertTrue(compatible(column("text"), column("longtext"), POSTGRESQL, MYSQL));
+        assertFalse(compatible(column("varchar"), sized("varchar", 255), POSTGRESQL, MYSQL));
+        assertFalse(compatible(column("jsonb"), column("longtext"), POSTGRESQL, MYSQL));
+    }
+
+    @Test
+    void floatsKeepTheirWidthAndLossyReadsAreNeverSources() {
+        // 实测 float8 与 DOUBLE 互写逐位一致，real 写入 FLOAT 后库内值精确。
+        assertTrue(compatible(column("float8"), precise("double", 22), POSTGRESQL, MYSQL));
+        assertTrue(compatible(precise("double", 22), column("double precision"), MARIADB, POSTGRESQL));
+        assertTrue(compatible(precise("double", 22), precise("double", 22), MYSQL, MARIADB));
+        assertTrue(compatible(column("real"), precise("float", 12), POSTGRESQL, MARIADB));
+        assertTrue(compatible(column("float8"), precise("double", 22), POSTGRESQL, TIDB));
+        assertFalse(compatible(column("real"), precise("double", 22), POSTGRESQL, MYSQL));
+        assertFalse(compatible(column("float8"), precise("float", 12), POSTGRESQL, MYSQL));
+        assertFalse(compatible(column("float8"), column("numeric"), POSTGRESQL, MYSQL));
+        // MySQL 系的 FLOAT 不能作为来源。
+        assertFalse(compatible(precise("float", 12), column("real"), MARIADB, POSTGRESQL));
+        assertFalse(compatible(precise("float", 12), precise("double", 22), MYSQL, MARIADB));
+        assertFalse(compatible(precise("float", 12), column("BINARY_DOUBLE"), TIDB, ORACLE));
+        assertTrue(compatible(precise("double", 22), column("BINARY_DOUBLE"), MYSQL, ORACLE));
+        // FLOAT(M,D)、DOUBLE(M,D) 按 D 位小数取整保存，只接收同产品同定义的列；元数据缺少精度时无法确认。
+        assertFalse(compatible(column("float8"), typedDecimal("double", 10, 2), POSTGRESQL, MYSQL));
+        assertFalse(compatible(column("float8"), typedDecimal("double", 10, 2), POSTGRESQL, TIDB));
+        assertFalse(compatible(precise("double", 22), typedDecimal("double", 10, 2), MYSQL, MYSQL));
+        assertFalse(compatible(column("float8"), column("double"), POSTGRESQL, MYSQL));
+        assertFalse(compatible(column("float8"), typedDecimal("double", 22, 5), POSTGRESQL, MYSQL));
+        // 不带 (M,D) 的 DOUBLE：MariaDB 的小数位数报 31，OceanBase 的精度报 23。
+        assertTrue(compatible(column("float8"), typedDecimal("double", 22, 31), POSTGRESQL, MARIADB));
+        assertTrue(compatible(column("float8"), typedDecimal("double", 23, 31), POSTGRESQL, OCEANBASE));
+        assertTrue(compatible(column("real"), typedDecimal("float", 12, 31), POSTGRESQL, OCEANBASE));
+        assertTrue(compatible(typedDecimal("double", 10, 2), typedDecimal("double", 10, 2), MYSQL, MYSQL));
+        assertTrue(compatible(typedDecimal("double", 10, 2), column("float8"), MYSQL, POSTGRESQL));
+        // Doris 的浮点库内值精确、读出失真：只作为目标，且只核对过 64 位写入。StarRocks 读出精确。
+        assertTrue(compatible(column("float8"), column("DOUBLE"), POSTGRESQL, DORIS));
+        assertTrue(compatible(precise("double", 22), column("DOUBLE"), MYSQL, DORIS));
+        assertTrue(compatible(column("BINARY_DOUBLE"), column("DOUBLE"), ORACLE, DORIS));
+        assertFalse(compatible(column("real"), column("FLOAT"), POSTGRESQL, DORIS));
+        assertFalse(compatible(precise("float", 12), column("FLOAT"), MYSQL, DORIS));
+        assertFalse(compatible(column("DOUBLE"), column("float8"), DORIS, POSTGRESQL));
+        assertFalse(compatible(column("FLOAT"), column("FLOAT"), DORIS, DORIS));
+        assertFalse(compatible(column("DOUBLE"), column("DOUBLE"), DORIS, STARROCKS));
+        assertTrue(compatible(column("DOUBLE"), column("float8"), STARROCKS, POSTGRESQL));
+        assertTrue(compatible(column("FLOAT"), column("real"), STARROCKS, POSTGRESQL));
     }
 
     @Test
@@ -79,9 +139,10 @@ class FullSyncColumnCompatibilityTest {
         assertFalse(compatible(scaled("timestamptz", 6), scaled("datetime(6)", 6), POSTGRESQL, MYSQL));
         assertFalse(compatible(scaled("timestamp(6) with time zone", 6), scaled("datetime(6)", 6), POSTGRESQL, MYSQL));
         assertFalse(compatible(scaled("timestamp", 6), scaled("timestamp", 6), MYSQL, POSTGRESQL));
-        // MariaDB 驱动的时区和严格模式行为未核对。
-        assertFalse(compatible(scaled("timestamp", 6), scaled("datetime(6)", 6), POSTGRESQL, MARIADB));
-        assertFalse(compatible(scaled("datetime", 6), scaled("datetime(6)", 6), MYSQL, MARIADB));
+        // 实测 MariaDB Connector/J 与 MySQL Connector/J 一样不偏移时间、默认严格模式。
+        assertTrue(compatible(scaled("timestamp", 6), scaled("datetime(6)", 6), POSTGRESQL, MARIADB));
+        assertTrue(compatible(scaled("datetime", 6), scaled("datetime(6)", 6), MYSQL, MARIADB));
+        assertFalse(compatible(scaled("timestamp", 6), scaled("datetime(3)", 3), POSTGRESQL, MARIADB));
     }
 
     @Test
@@ -149,11 +210,17 @@ class FullSyncColumnCompatibilityTest {
         // 未给精度的 NUMBER 无法确认取值域。
         assertFalse(compatible(column("NUMBER"), typedDecimal("numeric", 38, 10), ORACLE, POSTGRESQL));
         assertTrue(compatible(column("INT IDENTITY"), column("int8"), SQLSERVER, POSTGRESQL));
-        assertTrue(compatible(column("Nullable(Int32)"), column("bigint"), CLICKHOUSE, MYSQL));
-        assertTrue(compatible(typedDecimal("Decimal(10, 2)", 10, 2), typedDecimal("decimal", 10, 2), CLICKHOUSE, TIDB));
-        assertFalse(compatible(column("UInt64"), column("bigint"), CLICKHOUSE, MYSQL));
-        assertTrue(compatible(column("float"), column("BINARY_DOUBLE"), MYSQL, ORACLE));
+        // ClickHouse 只作为目标；可空和低基数的包装类型取被包装的类型。
+        assertTrue(compatible(column("int"), column("Nullable(Int64)"), MYSQL, CLICKHOUSE));
+        assertTrue(compatible(typedDecimal("decimal", 10, 2), typedDecimal("Nullable(Decimal(10, 2))", 10, 2),
+                TIDB, CLICKHOUSE));
+        assertTrue(compatible(column("float8"), column("Float64"), POSTGRESQL, CLICKHOUSE));
+        assertFalse(compatible(column("bigint"), column("UInt64"), MYSQL, CLICKHOUSE));
         assertFalse(compatible(column("float8"), column("REAL"), KINGBASE, SQLSERVER));
+        // 实测 SQL Server 的 BIT 与布尔值互转一致。
+        assertTrue(compatible(column("bool"), column("bit"), POSTGRESQL, SQLSERVER));
+        assertTrue(compatible(column("bit"), column("boolean"), SQLSERVER, POSTGRESQL));
+        assertFalse(compatible(column("bit"), column("int4"), SQLSERVER, POSTGRESQL));
     }
 
     @Test
@@ -168,7 +235,13 @@ class FullSyncColumnCompatibilityTest {
         assertTrue(compatible(sized("VARCHAR2", 50), sized("VARCHAR2", 50), ORACLE, ORACLE));
         assertTrue(compatible(sized("VARCHAR2", 50), sized("VARCHAR2", 80), ORACLE, ORACLE));
         assertFalse(compatible(column("text"), sized("VARCHAR", 65533), POSTGRESQL, STARROCKS));
-        assertTrue(compatible(column("String"), column("STRING"), CLICKHOUSE, DORIS));
+        assertTrue(compatible(column("STRING"), column("LowCardinality(Nullable(String))"), DORIS, CLICKHOUSE));
+        // 实测 SQL Server 的 VARCHAR、TEXT 存不下的字符被静默替换成问号：跨产品只能写入 NVARCHAR、NTEXT。
+        assertFalse(compatible(sized("varchar", 50), sized("VARCHAR", 400), POSTGRESQL, SQLSERVER));
+        assertFalse(compatible(column("text"), column("TEXT"), POSTGRESQL, SQLSERVER));
+        assertTrue(compatible(column("text"), column("NTEXT"), POSTGRESQL, SQLSERVER));
+        assertTrue(compatible(sized("VARCHAR", 50), sized("VARCHAR", 80), SQLSERVER, SQLSERVER));
+        assertTrue(compatible(sized("VARCHAR", 50), sized("varchar", 50), SQLSERVER, POSTGRESQL));
         assertTrue(compatible(column("STRING"), column("text"), HIVE, POSTGRESQL));
         assertFalse(compatible(sized("char", 8), sized("CHAR", 8), ORACLE, DM));
     }
@@ -188,14 +261,31 @@ class FullSyncColumnCompatibilityTest {
         assertFalse(compatible(scaled("timestamp", 3), column("datetime"), POSTGRESQL, SQLSERVER));
         assertTrue(compatible(column("datetime"), scaled("timestamp", 3), SQLSERVER, POSTGRESQL));
         assertTrue(compatible(scaled("datetime2", 7), scaled("TIMESTAMP", 9), SQLSERVER, DB2));
+        // 实测只含日期的来源写入 Oracle DATE、SQL Server DATETIME2 是当日零点；其余带时间的类型未核对。
+        assertTrue(compatible(column("date"), column("DATE"), POSTGRESQL, ORACLE));
+        assertTrue(compatible(column("date"), scaled("datetime2", 0), MYSQL, SQLSERVER));
+        assertFalse(compatible(column("date"), scaled("TIMESTAMP(6)", 6), POSTGRESQL, ORACLE));
+        assertFalse(compatible(column("date"), column("datetime"), POSTGRESQL, SQLSERVER));
+        assertFalse(compatible(column("date"), scaled("datetime", 0), POSTGRESQL, TIDB));
         // Oracle 兼容模式下 DATE 可能带时间，只允许同产品同定义。
         assertFalse(compatible(column("date"), column("date"), OPENGAUSS, POSTGRESQL));
         assertTrue(compatible(column("date"), column("date"), OPENGAUSS, OPENGAUSS));
         assertFalse(compatible(column("DATE"), column("date"), DM, POSTGRESQL));
-        // 驱动未核对严格模式的 MySQL 系目标不接收日期范围更大的来源。
+        // 实测 TiDB、OceanBase 的驱动默认严格模式；GBase 8a 未核对，不接收日期范围更大的来源。
         assertTrue(compatible(scaled("timestamp", 6), scaled("datetime", 6), POSTGRESQL, TIDB));
-        assertFalse(compatible(scaled("timestamp", 6), scaled("datetime", 6), POSTGRESQL, OCEANBASE));
-        assertTrue(compatible(scaled("datetime2", 6), scaled("datetime", 6), SQLSERVER, OCEANBASE));
+        assertTrue(compatible(scaled("timestamp", 6), scaled("datetime", 6), POSTGRESQL, OCEANBASE));
+        assertFalse(compatible(scaled("timestamp", 6), scaled("datetime", 6), POSTGRESQL, GBASE8A));
+        assertTrue(compatible(scaled("datetime2", 6), scaled("datetime", 6), SQLSERVER, GBASE8A));
+        // 实测 TiDB 的元数据小数秒位数恒为 0，以显示长度（19 为整秒，26 为 6 位）为准。
+        assertFalse(compatible(displayed("datetime", 26), scaled("timestamp", 0), TIDB, POSTGRESQL));
+        assertTrue(compatible(displayed("datetime", 26), scaled("timestamp", 6), TIDB, POSTGRESQL));
+        assertTrue(compatible(displayed("datetime", 19), scaled("timestamp", 0), TIDB, POSTGRESQL));
+        assertTrue(compatible(scaled("timestamp", 6), displayed("datetime", 26), POSTGRESQL, TIDB));
+        assertFalse(compatible(scaled("timestamp", 6), displayed("datetime", 23), POSTGRESQL, TIDB));
+        // StarRocks 的 DATETIME 固定微秒精度，元数据位数恒为 0，按 6 位核对。
+        assertFalse(compatible(scaled("DATETIME", 0), scaled("timestamp", 0), STARROCKS, POSTGRESQL));
+        assertTrue(compatible(scaled("DATETIME", 0), scaled("timestamp", 6), STARROCKS, POSTGRESQL));
+        assertTrue(compatible(scaled("timestamp", 6), scaled("DATETIME", 0), POSTGRESQL, STARROCKS));
         // ClickHouse 的日期时间类型只允许同产品同定义。
         assertFalse(compatible(column("date"), column("Date"), POSTGRESQL, CLICKHOUSE));
         assertTrue(compatible(column("Nullable(DateTime64(3))"), column("Nullable(DateTime64(3))"), CLICKHOUSE, CLICKHOUSE));
@@ -207,7 +297,11 @@ class FullSyncColumnCompatibilityTest {
     void unregisteredProductsAndLooselyTypedSourcesAreRejected() {
         assertFalse(compatible(column("int"), column("int"), MONGODB, MYSQL));
         assertFalse(compatible(column("int"), column("int"), MYSQL, MONGODB));
-        assertTrue(compatible(column("INTEGER"), column("bigint"), SQLITE3, MYSQL));
+        // 实测 SQLite 声明为 INTEGER、INT 的列按 32 位读出并静默截断：来源只接受 BIGINT，三种声明都可以写入。
+        assertFalse(compatible(column("INTEGER"), column("bigint"), SQLITE3, MYSQL));
+        assertFalse(compatible(column("INT"), column("INT"), SQLITE3, SQLITE3));
+        assertTrue(compatible(column("BIGINT"), column("bigint"), SQLITE3, MYSQL));
+        assertTrue(compatible(column("int8"), column("INTEGER"), POSTGRESQL, SQLITE3));
         assertFalse(compatible(column("NUMERIC"), typedDecimal("numeric", 20, 4), SQLITE3, POSTGRESQL));
         assertFalse(compatible(column("DATETIME"), scaled("timestamp", 6), SQLITE3, POSTGRESQL));
         assertFalse(compatible(column("jsonb"), column("CLOB"), POSTGRESQL, ORACLE));
@@ -243,6 +337,20 @@ class FullSyncColumnCompatibilityTest {
 
     private static DatabaseTableColumnRespVO sized(String type, int length) {
         var column = column(type);
+        column.setLength(length);
+        return column;
+    }
+
+    /** 只带元数据精度的列：MySQL 系不带 (M,D) 的 FLOAT、DOUBLE 精度分别是 12、22。 */
+    private static DatabaseTableColumnRespVO precise(String type, int precision) {
+        var column = column(type);
+        column.setPrecision(precision);
+        return column;
+    }
+
+    /** 元数据小数秒位数为 0、只有显示长度的时间列。 */
+    private static DatabaseTableColumnRespVO displayed(String type, int length) {
+        var column = scaled(type, 0);
         column.setLength(length);
         return column;
     }

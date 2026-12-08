@@ -11,12 +11,18 @@ import { useAccessStore, useUserStore } from '@vben/stores';
 import { formatDateTime } from '@vben/utils';
 
 import {
+  Alert,
   Button,
   Checkbox,
+  Descriptions,
+  DescriptionsItem,
+  Form,
+  FormItem,
   Input,
   message,
   Modal,
   Select,
+  Spin,
   Table,
   Tag,
   TextArea,
@@ -340,6 +346,9 @@ const review = reactive({
   reason: '',
   evidenceRef: '',
 });
+const reviewBusy = computed(
+  () => resolveCommands.busy.value || recoveryCommands.busy.value,
+);
 const reviewValid = computed(
   () =>
     canReview.value &&
@@ -622,10 +631,9 @@ const [DrawerComponent, drawerApi] = useVbenDrawer({
   <DrawerComponent :title="getTitle">
     <div class="px-2 pb-2">
       <div class="mb-3 flex justify-end">
-        <Button size="small" @click="loadTasks"
-          ><template #icon><IconifyIcon icon="lucide:refresh-cw" /></template
-          >刷新</Button
-        >
+        <Button size="small" @click="loadTasks">
+<template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>刷新
+</Button>
       </div>
       <Table
         :columns="taskColumns"
@@ -802,10 +810,11 @@ const [DrawerComponent, drawerApi] = useVbenDrawer({
               type="link"
               size="small"
               @click="showMappingDiagnostic(record)"
-              ><template #icon
-                ><IconifyIcon icon="lucide:scan-search" /></template
-              >类型映射诊断</Button
-            >
+              >
+<template #icon>
+<IconifyIcon icon="lucide:scan-search" />
+</template>类型映射诊断
+</Button>
             <span v-else class="text-xs text-muted-foreground">{{
               record.typeMappingPlan ? '诊断不可读取' : '未生成'
             }}</span>
@@ -830,68 +839,118 @@ const [DrawerComponent, drawerApi] = useVbenDrawer({
       v-model:open="reviewVisible"
       title="人工核查执行结果"
       :footer="null"
-      width="660px"
+      width="720px"
     >
-      <p>先核实旧执行已退出，再核查输出与水位。停止不会回滚已写入的数据。</p>
-      <p v-if="reviewLoading">正在读取最新记录和版本…</p>
+      <Spin v-if="reviewLoading" spinning description="正在读取最新记录和版本…">
+        <div class="h-32"></div>
+      </Spin>
       <template v-else-if="reviewRecord">
-        <p>
-          记录 #{{ reviewRecord.id }} · 版本 {{ reviewRecord.rowVersion }} ·
-          {{ state(reviewRecord).label }}
-        </p>
-        <p>
-          执行阶段：{{ reviewRecord.executionStage || '-' }}；输出：{{
-            reviewRecord.effectState || '-'
-          }}
-        </p>
-        <p v-if="recoveryLoading">正在核对服务端数据组恢复证据…</p>
-        <p v-else-if="recoveryFailed" role="alert">
-          恢复状态暂不可读取，请稍后重试；不能据此确认执行资源已退出。
-        </p>
-        <p v-else-if="recoveryState?.applicable" role="status">
-          {{ recoveryState.message }}
-        </p>
-        <p v-if="recoveryUnconfirmed" role="alert">
-          上次恢复请求的受理结果尚未确认，请保持原原因与证据重试确认。
-        </p>
-        <fieldset
-          :disabled="resolveCommands.busy.value || recoveryCommands.busy.value"
-          class="flex flex-col gap-3"
+        <Alert
+          class="mb-4"
+          type="warning"
+          show-icon
+          message="停止不会回滚已写入的数据，请先核实旧执行已退出，再核查输出与水位。"
+        />
+        <Descriptions bordered class="mb-4" size="small" :column="2">
+          <DescriptionsItem label="记录编号">
+            {{ reviewRecord.id }}
+          </DescriptionsItem>
+          <DescriptionsItem label="记录版本">
+            {{ reviewRecord.rowVersion }}
+          </DescriptionsItem>
+          <DescriptionsItem label="当前状态" :span="2">
+            <Tag :color="state(reviewRecord).color">
+              {{ state(reviewRecord).label }}
+            </Tag>
+          </DescriptionsItem>
+          <DescriptionsItem label="执行阶段">
+            {{ reviewRecord.executionStage || '-' }}
+          </DescriptionsItem>
+          <DescriptionsItem label="输出状态">
+            {{ reviewRecord.effectState || '-' }}
+          </DescriptionsItem>
+        </Descriptions>
+        <Alert
+          v-if="recoveryLoading"
+          class="mb-4"
+          type="info"
+          show-icon
+          message="正在核对服务端数据组恢复证据…"
+        />
+        <Alert
+          v-else-if="recoveryFailed"
+          class="mb-4"
+          type="error"
+          show-icon
+          message="恢复状态暂不可读取，请稍后重试；不能据此确认执行资源已退出。"
+        />
+        <Alert
+          v-else-if="recoveryState?.applicable"
+          class="mb-4"
+          type="info"
+          show-icon
+          :message="recoveryState.message"
+        />
+        <Alert
+          v-if="recoveryUnconfirmed"
+          class="mb-4"
+          type="warning"
+          show-icon
+          message="上次恢复请求的受理结果尚未确认，请保持原原因与证据重试确认。"
+        />
+        <Form
+          layout="horizontal"
+          :label-col="{ style: { width: '100px' } }"
+          :wrapper-col="{ style: { flex: '1 1 0' } }"
         >
-          <Checkbox
-            v-model:checked="review.confirmedStopped"
-            :disabled="resolveCommands.busy.value"
-            >已确认执行资源退出（线程、远端作业及物理连接）</Checkbox
-          >
-          <Checkbox
-            v-model:checked="review.outputReviewed"
-            :disabled="resolveCommands.busy.value"
-            >已核查输出、水位及部分写入，确认后续运行安全</Checkbox
-          >
-          <label>最终结论</label>
-          <Select
-            v-model:value="review.outcome"
-            :disabled="resolveCommands.busy.value"
-            :options="[
-              { label: '失败', value: 'FAILED' },
-              { label: '已停止', value: 'STOPPED' },
-              { label: '成功', value: 'SUCCESS' },
-            ]"
-          />
-          <label>核查原因（必填，最多 500 字）</label>
-          <TextArea
-            v-model:value="review.reason"
-            aria-label="核查原因"
-            :maxlength="500"
-            :disabled="resolveCommands.busy.value || !!recoveryPayload"
-          />
-          <label>证据引用（必填，最多 1000 字，不填写凭据或原始数据）</label>
-          <Input
-            v-model:value="review.evidenceRef"
-            aria-label="证据引用"
-            :maxlength="1000"
-            :disabled="resolveCommands.busy.value || !!recoveryPayload"
-          />
+          <FormItem label="核查确认" required>
+            <div class="flex flex-col gap-2 pt-1">
+              <Checkbox
+                v-model:checked="review.confirmedStopped"
+                :disabled="reviewBusy"
+              >
+                已确认执行资源退出（线程、远端作业及物理连接）
+              </Checkbox>
+              <Checkbox
+                v-model:checked="review.outputReviewed"
+                :disabled="reviewBusy"
+              >
+                已核查输出、水位及部分写入，确认后续运行安全
+              </Checkbox>
+            </div>
+          </FormItem>
+          <FormItem label="最终结论" required>
+            <Select
+              v-model:value="review.outcome"
+              :disabled="reviewBusy"
+              :options="[
+                { label: '失败', value: 'FAILED' },
+                { label: '已停止', value: 'STOPPED' },
+                { label: '成功', value: 'SUCCESS' },
+              ]"
+            />
+          </FormItem>
+          <FormItem label="核查原因" required>
+            <TextArea
+              v-model:value="review.reason"
+              aria-label="核查原因"
+              show-count
+              :maxlength="500"
+              :rows="3"
+              :disabled="reviewBusy || !!recoveryPayload"
+            />
+          </FormItem>
+          <FormItem label="证据引用" required>
+            <Input
+              v-model:value="review.evidenceRef"
+              aria-label="证据引用"
+              placeholder="不填写凭据或原始数据"
+              :maxlength="1000"
+              :disabled="reviewBusy || !!recoveryPayload"
+            />
+          </FormItem>
+        </Form>
+        <div class="flex justify-end gap-2">
           <Button
             v-if="
               canReview && (recoveryState?.applicable || recoveryUnconfirmed)
@@ -899,32 +958,37 @@ const [DrawerComponent, drawerApi] = useVbenDrawer({
             :disabled="!recoveryValid"
             :loading="recoveryCommands.busy.value"
             @click="submitRecovery"
-            ><template #icon
-              ><IconifyIcon
+          >
+            <template #icon>
+              <IconifyIcon
                 :icon="
                   recoveryUnconfirmed
                     ? 'lucide:refresh-cw'
                     : 'lucide:rotate-ccw'
-                " /></template
-            >{{
-              recoveryUnconfirmed ? '重试确认恢复受理' : '恢复数据组'
-            }}</Button
-          >
+                "
+              />
+            </template>
+            {{ recoveryUnconfirmed ? '重试确认恢复受理' : '恢复数据组' }}
+          </Button>
           <Button
             type="primary"
             :disabled="!reviewValid || resolveCommands.busy.value"
             :loading="resolveCommands.busy.value"
             @click="submitReview"
-            ><template #icon
-              ><IconifyIcon icon="lucide:shield-check" /></template
-            >提交核查</Button
           >
-        </fieldset>
+            <template #icon>
+              <IconifyIcon icon="lucide:shield-check" />
+            </template>
+            提交核查
+          </Button>
+        </div>
       </template>
-      <p v-else>未获得可核查的当前版本，请关闭后重新打开。</p>
-      <p class="mt-3 text-xs text-gray-500">
-        提交超时请在本窗口重试，保持原命令。关闭窗口会放弃本地重试身份；再次处置前请核对记录。
-      </p>
+      <Alert
+        v-else
+        type="warning"
+        show-icon
+        message="未获得可核查的当前版本，请关闭后重新打开。"
+      />
     </Modal>
   </DrawerComponent>
 </template>

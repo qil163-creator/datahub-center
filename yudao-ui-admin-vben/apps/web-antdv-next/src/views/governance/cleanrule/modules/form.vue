@@ -277,27 +277,21 @@ defineExpose({ open });
           show-search
           @change="handleStrategyChange"
         />
-        <ParameterEditor
-          v-if="formData.strategyKey"
-          :disabled="loading || saving || !!loadError"
-          :model-value="formData.config"
-          :strategy-key="formData.strategyKey"
-          :supported="!!currentStrategy"
-          @update:model-value="
-            (config) => {
-              formData.config = config;
-              configChanged = true;
-            }
-          "
-        />
-        <div
-          v-if="formData.strategyKey"
-          class="text-muted-foreground mt-1 text-xs"
-        >
-          参数保存在治理规则中；ETL
-          节点只选择目标字段。后端会校验函数参数类型、范围及未知字段。
-        </div>
       </FormItem>
+      <ParameterEditor
+        v-if="formData.strategyKey"
+        form-items
+        :disabled="loading || saving || !!loadError"
+        :model-value="formData.config"
+        :strategy-key="formData.strategyKey"
+        :supported="!!currentStrategy"
+        @update:model-value="
+          (config) => {
+            formData.config = config;
+            configChanged = true;
+          }
+        "
+      />
       <FormItem label="规则描述" name="description">
         <TextArea
           v-model:value="formData.description"

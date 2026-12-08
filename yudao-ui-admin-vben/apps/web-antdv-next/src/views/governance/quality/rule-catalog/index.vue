@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { VxeTableGridOptions } from '#/adapter/vxe-table';
 import type { QualityCatalogApi } from '#/api/governance/quality/catalog';
+import type { DetailFieldItem } from '#/views/modeling/modelcommon/detail-field-form.vue';
 
 import {
   computed,
@@ -36,6 +37,7 @@ import {
 } from '#/api/governance/quality/catalog';
 import TreeToolbar from '#/components/tree-toolbar/index.vue';
 import { useObjectRequest } from '#/hooks/use-object-request';
+import DetailFieldForm from '#/views/modeling/modelcommon/detail-field-form.vue';
 
 import { useTreeExpansion } from '../../common/use-tree-expansion';
 import StandardListLayout from '../../standardcommon/standard-list-layout.vue';
@@ -232,6 +234,51 @@ const displayTime = (value?: number | string) =>
   value === undefined ? '-' : formatDate(value, 'YYYY-MM-DD HH:mm') || '-';
 const categoryName = (row: QualityCatalogApi.Rule) =>
   (props.kind === 'audit' ? row.dimensionName : row.categoryName) || '-';
+const detailFields = computed<DetailFieldItem[]>(() => {
+  const row = detail.value;
+  if (!row) return [];
+  return [
+    { key: 'id', label: '编号', value: String(row.id) },
+    { key: 'name', label: '规则名称', value: row.name },
+    {
+      key: 'category',
+      label: copy.value.category,
+      value: categoryName(row),
+      span: 2,
+    },
+    {
+      key: 'useCase',
+      label: '使用场景',
+      value: row.useCase,
+      span: 2,
+      type: 'textarea',
+    },
+    {
+      key: 'example',
+      label: '示例',
+      value: row.example,
+      span: 2,
+      type: 'textarea',
+    },
+    {
+      key: 'description',
+      label: '描述',
+      value: row.description,
+      span: 2,
+      type: 'textarea',
+    },
+    {
+      key: 'creator',
+      label: '创建人',
+      value: row.creatorName || row.creator,
+    },
+    {
+      key: 'createTime',
+      label: '创建时间',
+      value: displayTime(row.createTime),
+    },
+  ];
+});
 
 async function loadCategories() {
   if (!active || !canQuery.value) return;
@@ -488,32 +535,11 @@ useTreeExpansion(treeData, expandedKeys, categorySearch);
             </Button>
           </template>
         </Alert>
-        <dl
+        <DetailFieldForm
           v-if="detail"
-          class="rule-catalog-detail"
+          :fields="detailFields"
           data-testid="catalog-detail"
-        >
-          <dt>编号</dt>
-          <dd>{{ detail.id }}</dd>
-          <dt>规则名称</dt>
-          <dd>{{ detail.name || '-' }}</dd>
-          <dt>{{ copy.category }}</dt>
-          <dd>
-            <span class="rule-catalog-tag">{{ categoryName(detail) }}</span>
-          </dd>
-          <dt>使用场景</dt>
-          <dd class="rule-catalog-long-text">{{ detail.useCase || '-' }}</dd>
-          <dt>示例</dt>
-          <dd class="rule-catalog-long-text">{{ detail.example || '-' }}</dd>
-          <dt>描述</dt>
-          <dd class="rule-catalog-long-text">
-            {{ detail.description || '-' }}
-          </dd>
-          <dt>创建人</dt>
-          <dd>{{ detail.creatorName || detail.creator || '-' }}</dd>
-          <dt>创建时间</dt>
-          <dd>{{ displayTime(detail.createTime) }}</dd>
-        </dl>
+        />
       </Spin>
       <template #footer>
         <Button @click="detailModal.close()">关闭</Button>

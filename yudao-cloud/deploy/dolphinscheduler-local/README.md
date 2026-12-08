@@ -12,7 +12,7 @@
 
 ## 整库同步的 SeaTunnel 执行环境
 
-整库同步唯一的执行引擎。手动和周期任务里，每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管批任务，经 JDBC 读写 DB Switch 登记的 25 种按表存储的数据库产品，写入 Doris 时走 Stream Load；手动任务追加，周期任务按主键写入。各产品支持的写入方式和核对情况见部署说明中的产品表。实时同步（CDC）由同一种节点把多表流作业提交到常驻的 Zeta 服务，方向为 MySQL、PostgreSQL 到 MySQL、PostgreSQL。Worker 安装、连接绑定、Zeta 服务和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。
+整库同步唯一的执行引擎。手动和周期任务里，每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管批任务，经 JDBC 读写 DB Switch 登记的产品中按表存储的 23 种（TDengine、InfluxDB 3 暂不支持，ClickHouse 只作为目标），写入 Doris 时走 Stream Load；手动任务追加，周期任务按主键写入。各产品支持的读写方式、已实测的版本和限制见部署说明中的产品表。实时同步（CDC）由同一种节点把多表流作业提交到常驻的 Zeta 服务，方向为 MySQL、PostgreSQL 到 MySQL、PostgreSQL。Worker 安装、连接绑定、Zeta 服务和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。
 
 ## qData 集成页面与执行覆盖
 

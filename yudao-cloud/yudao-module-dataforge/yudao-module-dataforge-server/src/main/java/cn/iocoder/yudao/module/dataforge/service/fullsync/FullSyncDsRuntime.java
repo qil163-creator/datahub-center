@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerClient;
+import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerException;
 import cn.iocoder.yudao.framework.dolphinscheduler.model.WorkflowDefinitionParameters;
 import cn.iocoder.yudao.framework.dolphinscheduler.request.CreateScheduleRequest;
 import cn.iocoder.yudao.framework.dolphinscheduler.request.CreateWorkflowDefinitionRequest;
@@ -33,6 +34,7 @@ class FullSyncDsRuntime {
     private static final ZoneId SCHEDULE_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String RUN_PARAM = "full_sync_request_id";
     private static final int INSTANCE_PAGE_SIZE = 100;
+    private static final int WORKFLOW_LOOKUP_SIZE = 2;
     /** 实时同步的启动序号与断点链起点；启动器据此推导 Zeta 作业编号并决定全新提交还是从断点恢复。 */
     static final String STREAM_RUN_PARAM = "full_sync_run";
     static final String STREAM_BASE_PARAM = "full_sync_base";
@@ -88,15 +90,20 @@ class FullSyncDsRuntime {
         return "dh_full_sync_" + row.getId() + "_" + config.getNativePlanFingerprint().substring(0, 16);
     }
 
+    /** 按冻结的计划名查找发布时创建的工作流；能确认 DS 上没有这个工作流时返回 null。 */
     Long findCreatedWorkflow(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
         String name = workflowName(row, config);
         var data = checked(client.workflowDefinition().queryWorkflowDefinitionListPaging(
-                row.getDsProjectCode(), name, null, null, 1, 2)).getJSONObject("data");
+                row.getDsProjectCode(), name, null, null, 1, WORKFLOW_LOOKUP_SIZE)).getJSONObject("data");
         var items = data == null ? null : data.getJSONArray("totalList");
         if (items == null) {
             throw new IllegalStateException("DS 工作流查询缺少分页数据");
         }
         var matches = items.stream().map(JSONObject::new).filter(item -> name.equals(item.getStr("name"))).toList();
+        // 一页没有装满才说明看全了模糊匹配的结果。
+        if (matches.isEmpty() && items.size() < WORKFLOW_LOOKUP_SIZE) {
+            return null;
+        }
         if (matches.size() != 1 || matches.getFirst().getLong("code", 0L) <= 0) {
             throw new IllegalStateException("DS 工作流身份尚未确认");
         }
@@ -236,6 +243,40 @@ class FullSyncDsRuntime {
         return active;
     }
 
+    /** 手动任务上一次执行的结局。 */
+    enum LastRun {
+        /** 已成功：一次性追加已经完成。 */
+        SUCCEEDED,
+        /** 还没有结束，包括暂停中。 */
+        ACTIVE,
+        /** 失败、被停止或被终止。 */
+        UNSUCCESSFUL,
+        /** DS 上已经没有这个实例的记录，无法确认结局。 */
+        MISSING
+    }
+
+    /** 按本工作流的实例列表判断指定实例的结局；别的工作流的实例和已被清理的实例都算 MISSING。 */
+    LastRun lastRun(FullSyncWizardDO row, int instanceId) {
+        var states = new ArrayList<String>(1);
+        visitInstances(row, instance -> {
+            if (!Objects.equals(instance.getInt("id"), instanceId)) {
+                return;
+            }
+            String state = instance.getStr("state");
+            if (state == null || state.isBlank()) {
+                throw new IllegalStateException("DS 实例状态不可核验");
+            }
+            states.add(state);
+        });
+        if (states.isEmpty()) {
+            return LastRun.MISSING;
+        }
+        if ("SUCCESS".equals(states.getFirst())) {
+            return LastRun.SUCCEEDED;
+        }
+        return FINISHED_STATES.contains(states.getFirst()) ? LastRun.UNSUCCESSFUL : LastRun.ACTIVE;
+    }
+
     void stop(FullSyncWizardDO row, int instanceId) {
         checked(client.executor().controlWorkflowInstance(row.getDsProjectCode(), instanceId, "STOP"));
     }
@@ -302,9 +343,33 @@ class FullSyncDsRuntime {
         return properties.getEngineEnvironmentCodes().getOrDefault(engine, properties.getEnvironmentCode());
     }
 
+    /** DS 返回了明确的失败回执：请求没有被执行，不存在稍后才生效的可能。 */
+    private static final class Rejected extends IllegalStateException {
+
+        private final int code;
+
+        Rejected(int code) {
+            super("DS 拒绝了操作");
+            this.code = code;
+        }
+    }
+
+    /** DS 明确拒绝请求时返回它的错误码；没有回执、超时或回执不完整时返回 null，这些情况下请求可能已经执行。 */
+    static Integer rejectionCode(RuntimeException failure) {
+        if (failure instanceof Rejected rejected) {
+            return rejected.code;
+        }
+        // 客户端默认在业务失败时直接抛出并带上 DS 的错误码；网络错误和非 2xx 响应没有错误码。
+        return failure instanceof DolphinSchedulerException scheduler ? scheduler.getCode() : null;
+    }
+
     private static JSONObject checked(JSONObject response) {
-        if (response == null || response.getInt("code", -1) != 0) {
+        Integer code = response == null ? null : response.getInt("code");
+        if (code == null) {
             throw new IllegalStateException("DS 操作未获得成功回执");
+        }
+        if (code != 0) {
+            throw new Rejected(code);
         }
         return response;
     }

@@ -5,7 +5,17 @@ import { computed, ref, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { Alert, Button, Input, InputNumber, Modal, Select } from 'antdv-next';
+import {
+  Alert,
+  Button,
+  Divider,
+  Form,
+  FormItem,
+  Input,
+  InputNumber,
+  Modal,
+  Select,
+} from 'antdv-next';
 
 import {
   copyDorisOptions,
@@ -102,6 +112,13 @@ function addPartition() {
   });
 }
 
+function valuePlaceholder(column: string, tupleIndex: number) {
+  if (draft.value.partition?.kind !== 'RANGE') return `${column} 枚举值`;
+  return tupleIndex === 0
+    ? `${column} 下界值`
+    : `${column} 上界值，可填 MAXVALUE`;
+}
+
 function changeDistribution(value: unknown) {
   if (value !== 'HASH' && value !== 'RANDOM') return;
   draft.value.distributionType = value;
@@ -148,178 +165,182 @@ function save() {
     @cancel="emit('update:open', false)"
     @ok="save"
   >
-    <div class="max-h-[65vh] space-y-5 overflow-y-auto py-2">
-      <Alert v-if="error" :message="error" type="error" show-icon />
-      <section v-if="showPartition" class="space-y-3">
-        <h3 class="font-medium">目标表分区</h3>
-        <label class="block space-y-1">
-          <span>分区方式</span>
-          <Select
-            :value="partitionKind"
-            class="w-full"
-            aria-label="分区方式"
-            :options="[
-              { label: '不分区', value: 'NONE' },
-              { label: 'RANGE 范围分区', value: 'RANGE' },
-              { label: 'LIST 枚举分区', value: 'LIST' },
-            ]"
-            @update:value="changePartition"
-          />
-        </label>
-        <template v-if="draft.partition">
-          <label class="block space-y-1">
-            <span>分区字段</span>
-            <Input
-              v-model:value="partitionColumnsInput"
-              aria-label="分区字段"
-              placeholder="目标字段名称，多列用英文逗号分隔"
-              @update:value="setPartitionColumns"
+    <div class="max-h-[65vh] overflow-y-auto py-2">
+      <Alert
+        v-if="error"
+        class="mb-4"
+        :message="error"
+        type="error"
+        show-icon
+      />
+      <Form
+        layout="horizontal"
+        :label-col="{ style: { width: '110px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <template v-if="showPartition">
+          <Divider class="!mt-1" title-placement="start">目标表分区</Divider>
+          <FormItem label="分区方式">
+            <Select
+              :value="partitionKind"
+              aria-label="分区方式"
+              :options="[
+                { label: '不分区', value: 'NONE' },
+                { label: 'RANGE 范围分区', value: 'RANGE' },
+                { label: 'LIST 枚举分区', value: 'LIST' },
+              ]"
+              @update:value="changePartition"
             />
-          </label>
-          <p class="text-muted-foreground text-xs">
-            {{
-              draft.partition.kind === 'RANGE'
-                ? '按字段顺序填写包含下界、不包含上界的范围；下界填写具体值，上界可填写 MAXVALUE。'
-                : '按字段顺序填写每组枚举值；同一分区可添加多组值。'
-            }}
-            值直接填写，无需添加 SQL 引号。
-          </p>
-          <div
-            v-for="(partition, index) in draft.partition.partitions"
-            :key="index"
-            class="rounded border p-3"
-          >
-            <div class="mb-3 flex items-center gap-3">
+          </FormItem>
+          <template v-if="draft.partition">
+            <FormItem label="分区字段" required>
               <Input
-                v-model:value="partition.name"
-                :aria-label="`分区 ${index + 1} 名称`"
-                placeholder="分区名称，如 p202601"
+                v-model:value="partitionColumnsInput"
+                aria-label="分区字段"
+                placeholder="目标字段名称，多列用英文逗号分隔"
+                @update:value="setPartitionColumns"
               />
-              <Button
-                danger
-                @click="draft.partition.partitions.splice(index, 1)"
-              >
-                <template #icon><IconifyIcon icon="lucide:trash-2" /></template>
-                删除分区
-              </Button>
-            </div>
-            <div
-              v-for="(tuple, tupleIndex) in partition.values"
-              :key="tupleIndex"
-              class="mb-2 flex items-center gap-2"
+            </FormItem>
+            <FormItem
+              v-for="(partition, index) in draft.partition.partitions"
+              :key="index"
+              :label="`分区 ${index + 1}`"
+              required
             >
-              <span
-                v-if="draft.partition.kind === 'RANGE'"
-                class="text-muted-foreground w-14 shrink-0 text-xs"
-                >{{ tupleIndex === 0 ? '包含下界' : '不含上界' }}</span>
-              <Input
-                v-for="(column, columnIndex) in draft.partition.columns"
-                :key="columnIndex"
-                v-model:value="tuple[columnIndex]"
-                :aria-label="`${partition.name || `分区 ${index + 1}`} ${column} 值 ${tupleIndex + 1}`"
-                :placeholder="`${column} ${draft.partition.kind === 'RANGE' ? (tupleIndex === 0 ? '下界值' : '上界值') : '枚举值'}`"
-              />
+              <div class="flex flex-col gap-2">
+                <div class="flex items-center gap-2">
+                  <Input
+                    v-model:value="partition.name"
+                    :aria-label="`分区 ${index + 1} 名称`"
+                    placeholder="分区名称，如 p202601"
+                  />
+                  <Button
+                    danger
+                    @click="draft.partition.partitions.splice(index, 1)"
+                  >
+                    <template #icon>
+                      <IconifyIcon icon="lucide:trash-2" />
+                    </template>
+                    删除分区
+                  </Button>
+                </div>
+                <div
+                  v-for="(tuple, tupleIndex) in partition.values"
+                  :key="tupleIndex"
+                  class="flex items-center gap-2"
+                >
+                  <span
+                    v-if="draft.partition.kind === 'RANGE'"
+                    class="w-16 shrink-0"
+                  >
+                    {{ tupleIndex === 0 ? '包含下界' : '不含上界' }}
+                  </span>
+                  <Input
+                    v-for="(column, columnIndex) in draft.partition.columns"
+                    :key="columnIndex"
+                    v-model:value="tuple[columnIndex]"
+                    :aria-label="`${partition.name || `分区 ${index + 1}`} ${column} 值 ${tupleIndex + 1}`"
+                    :placeholder="valuePlaceholder(column, tupleIndex)"
+                  />
+                  <Button
+                    v-if="draft.partition.kind === 'LIST'"
+                    :disabled="partition.values.length === 1"
+                    @click="partition.values.splice(tupleIndex, 1)"
+                  >
+                    <template #icon>
+                      <IconifyIcon icon="lucide:minus" />
+                    </template>
+                    移除
+                  </Button>
+                </div>
+                <div v-if="draft.partition.kind === 'LIST'">
+                  <Button
+                    size="small"
+                    @click="
+                      partition.values.push(
+                        draft.partition.columns.map(() => ''),
+                      )
+                    "
+                  >
+                    <template #icon>
+                      <IconifyIcon icon="lucide:plus" />
+                    </template>
+                    添加一组值
+                  </Button>
+                </div>
+              </div>
+            </FormItem>
+            <FormItem label=" " :colon="false">
               <Button
-                v-if="draft.partition.kind === 'LIST'"
-                :disabled="partition.values.length === 1"
-                @click="partition.values.splice(tupleIndex, 1)"
+                :disabled="!draft.partition.columns.length"
+                @click="addPartition"
               >
-                <template #icon><IconifyIcon icon="lucide:minus" /></template>
-                移除
+                <template #icon><IconifyIcon icon="lucide:plus" /></template>
+                添加分区
               </Button>
-            </div>
-            <Button
-              v-if="draft.partition.kind === 'LIST'"
-              size="small"
-              @click="
-                partition.values.push(draft.partition.columns.map(() => ''))
-              "
-            >
-              <template #icon><IconifyIcon icon="lucide:plus" /></template>
-              添加一组值
-            </Button>
-          </div>
-          <Button
-            :disabled="!draft.partition.columns.length"
-            @click="addPartition"
-          >
-            <template #icon><IconifyIcon icon="lucide:plus" /></template>
-            添加分区
-          </Button>
+            </FormItem>
+          </template>
         </template>
-      </section>
-      <section v-if="showDistribution" class="space-y-3">
-        <h3 class="font-medium">目标表分桶与副本</h3>
-        <p v-if="section === 'partition'" class="text-muted-foreground text-xs">
-          尚未配置布局的表需要同时指定分桶；已有分桶设置的表保留原配置。
-        </p>
-        <p
-          v-if="draft.distributionType === 'RANDOM'"
-          class="text-muted-foreground text-xs"
-        >
-          RANDOM 适用于明细模型；Unique Key 表需使用
-          HASH。保存任务时将按实际表结构校验。
-        </p>
-        <div class="grid grid-cols-2 gap-4">
-          <label class="space-y-1">
-            <span>分桶方式</span>
-            <Select
-              :value="draft.distributionType"
-              class="w-full"
-              aria-label="分桶方式"
-              :options="[
-                { label: 'HASH 哈希分桶', value: 'HASH' },
-                { label: 'RANDOM 随机分桶', value: 'RANDOM' },
-              ]"
-              @update:value="changeDistribution"
-            />
-          </label>
-          <label class="space-y-1">
-            <span>桶数方式</span>
-            <Select
-              v-model:value="draft.bucketMode"
-              class="w-full"
-              aria-label="桶数方式"
-              :options="[
-                { label: '自动分桶', value: 'AUTO' },
-                { label: '固定桶数', value: 'FIXED' },
-              ]"
-            />
-          </label>
-          <label
-            v-if="draft.distributionType === 'HASH'"
-            class="col-span-2 space-y-1"
-          >
-            <span>分桶字段</span>
-            <Input
-              v-model:value="distributionColumnsInput"
-              aria-label="分桶字段"
-              placeholder="目标字段名称，多列用英文逗号分隔"
-              @update:value="setDistributionColumns"
-            />
-          </label>
-          <label v-if="draft.bucketMode === 'FIXED'" class="space-y-1">
-            <span>桶数</span>
-            <InputNumber
-              v-model:value="draft.bucketCount"
-              :min="1"
-              :precision="0"
-              class="w-full"
-              aria-label="桶数"
-            />
-          </label>
-          <label class="space-y-1">
-            <span>副本数量</span>
-            <InputNumber
-              v-model:value="draft.replicationNum"
-              :min="1"
-              :precision="0"
-              class="w-full"
-              aria-label="副本数量"
-            />
-          </label>
-        </div>
-      </section>
+        <template v-if="showDistribution">
+          <Divider :class="{ '!mt-1': !showPartition }" title-placement="start">
+            目标表分桶与副本
+          </Divider>
+          <div class="grid grid-cols-2 gap-x-4">
+            <FormItem label="分桶方式">
+              <Select
+                :value="draft.distributionType"
+                aria-label="分桶方式"
+                :options="[
+                  { label: 'HASH 哈希分桶', value: 'HASH' },
+                  { label: 'RANDOM 随机分桶（仅明细模型）', value: 'RANDOM' },
+                ]"
+                @update:value="changeDistribution"
+              />
+            </FormItem>
+            <FormItem label="桶数方式">
+              <Select
+                v-model:value="draft.bucketMode"
+                aria-label="桶数方式"
+                :options="[
+                  { label: '自动分桶', value: 'AUTO' },
+                  { label: '固定桶数', value: 'FIXED' },
+                ]"
+              />
+            </FormItem>
+            <FormItem
+              v-if="draft.distributionType === 'HASH'"
+              class="col-span-2"
+              label="分桶字段"
+              required
+            >
+              <Input
+                v-model:value="distributionColumnsInput"
+                aria-label="分桶字段"
+                placeholder="目标字段名称，多列用英文逗号分隔"
+                @update:value="setDistributionColumns"
+              />
+            </FormItem>
+            <FormItem v-if="draft.bucketMode === 'FIXED'" label="桶数" required>
+              <InputNumber
+                v-model:value="draft.bucketCount"
+                :min="1"
+                :precision="0"
+                class="w-full"
+                aria-label="桶数"
+              />
+            </FormItem>
+            <FormItem label="副本数量" required>
+              <InputNumber
+                v-model:value="draft.replicationNum"
+                :min="1"
+                :precision="0"
+                class="w-full"
+                aria-label="副本数量"
+              />
+            </FormItem>
+          </div>
+        </template>
+      </Form>
     </div>
   </Modal>
 </template>

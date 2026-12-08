@@ -12,7 +12,19 @@ import { IconifyIcon } from '@vben/icons';
 import { useAccessStore } from '@vben/stores';
 
 import { useClipboard } from '@vueuse/core';
-import { Alert, Button, Drawer, Modal, Table, Tag, TextArea } from 'antdv-next';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  DescriptionsItem,
+  Drawer,
+  Form,
+  FormItem,
+  Modal,
+  Table,
+  Tag,
+  TextArea,
+} from 'antdv-next';
 
 import {
   getEtlReplayStatus,
@@ -246,16 +258,9 @@ onBeforeUnmount(close);
     destroy-on-hidden
     @close="close"
   >
-    <Alert
-      class="datahub-popup-help-alert mb-3"
-      type="info"
-      show-icon
-      message="执行、目标提交与质量验收是不同状态。只有全部目标提交且本批次质量通过后，才能读取受控批次；读取还会应用当前用户行权限与脱敏。直接访问目标库不经过此入口。"
-    />
-    <Button class="mb-3" :loading="loading" @click="load"
-      ><template #icon><IconifyIcon icon="lucide:refresh-cw" /></template
-      >刷新状态</Button
-    >
+    <Button class="mb-3" :loading="loading" @click="load">
+<template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>刷新状态
+</Button>
     <Lifecycle
       v-if="visible && recordId !== undefined"
       :record-id="recordId"
@@ -267,33 +272,43 @@ onBeforeUnmount(close);
       "
     />
     <Alert v-if="copyError" class="mb-3" type="error" :message="copyError" />
-    <div v-if="replay" class="mb-3 rounded border p-3">
-      <p>
-        源运行 {{ replay.sourceRecordId }} · 工单 {{ replay.workOrderId }} ·
-        整改提交 {{ replay.submissionId }}
-      </p>
-      <p>
-        快照：{{
+    <Descriptions
+      v-if="replay"
+      class="mb-3"
+      title="回放复检"
+      bordered
+      size="small"
+      :column="3"
+    >
+      <template v-if="canRetry && replay.attachStatus === 'FAILED'" #extra>
+        <Button @click="requestEvidenceRetry">
+          <template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>
+          重报复检证据
+        </Button>
+      </template>
+      <DescriptionsItem label="源运行">
+        {{ replay.sourceRecordId }}
+      </DescriptionsItem>
+      <DescriptionsItem label="整改工单">
+        {{ replay.workOrderId }}
+      </DescriptionsItem>
+      <DescriptionsItem label="整改提交">
+        {{ replay.submissionId }}
+      </DescriptionsItem>
+      <DescriptionsItem label="配置快照">
+        {{
           replay.snapshotMode === 'ORIGINAL'
             ? '原运行版本'
             : '回放时最新发布版本'
         }}
-        · 复检证据：{{
-          attachmentLabels[replay.attachStatus] ?? replay.attachStatus
-        }}
-      </p>
-      <p v-if="replay.lastError" class="text-destructive">
-        {{ replay.lastError }}
-      </p>
-      <Button
-        v-if="canRetry && replay.attachStatus === 'FAILED'"
-        size="small"
-        @click="requestEvidenceRetry"
-      >
-        <template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>
-        重报复检证据
-      </Button>
-    </div>
+      </DescriptionsItem>
+      <DescriptionsItem label="复检证据" :span="2">
+        {{ attachmentLabels[replay.attachStatus] ?? replay.attachStatus }}
+      </DescriptionsItem>
+      <DescriptionsItem v-if="replay.lastError" label="错误信息" :span="3">
+        <span class="text-destructive">{{ replay.lastError }}</span>
+      </DescriptionsItem>
+    </Descriptions>
     <Table
       :scroll="{ x: 'max-content' }"
       :columns="columns"
@@ -346,25 +361,42 @@ onBeforeUnmount(close);
         </template>
       </template>
       <template #expandedRowRender="{ record }">
-        <p>
-          批次 ID {{ record.id }} · 检测任务 {{ record.qualityTaskId ?? '—' }} ·
-          质量实例 {{ record.qualityInstanceId ?? '—' }}
-        </p>
-        <Button size="small" @click="copyId(record.id)"
-          ><template #icon><IconifyIcon icon="lucide:copy" /></template>复制批次
-          ID</Button
-        >
-        <p v-if="record.replayOfBatchId">
-          来源批次 {{ record.replayOfBatchId }} · 来源运行
-          {{ record.replayOfRecordId }} · 工单 {{ record.workOrderId }} ·
-          整改提交 {{ record.workOrderSubmissionId }}
-        </p>
-        <p v-if="record.replacedByBatchId">
-          已由批次 {{ record.replacedByBatchId }} 替换，旧批次不再开放准入读取。
-        </p>
-        <p v-if="record.lastError" class="text-destructive">
-          {{ record.lastError }}
-        </p>
+        <Descriptions bordered size="small" :column="3">
+          <DescriptionsItem label="批次 ID">
+            {{ record.id }}
+            <Button size="small" type="link" @click="copyId(record.id)">
+              <template #icon><IconifyIcon icon="lucide:copy" /></template>
+              复制批次 ID
+            </Button>
+          </DescriptionsItem>
+          <DescriptionsItem label="检测任务">
+            {{ record.qualityTaskId ?? '-' }}
+          </DescriptionsItem>
+          <DescriptionsItem label="质量实例">
+            {{ record.qualityInstanceId ?? '-' }}
+          </DescriptionsItem>
+          <template v-if="record.replayOfBatchId">
+            <DescriptionsItem label="来源批次">
+              {{ record.replayOfBatchId }}
+            </DescriptionsItem>
+            <DescriptionsItem label="来源运行">
+              {{ record.replayOfRecordId }}
+            </DescriptionsItem>
+            <DescriptionsItem label="工单 / 整改提交">
+              {{ record.workOrderId }} / {{ record.workOrderSubmissionId }}
+            </DescriptionsItem>
+          </template>
+          <DescriptionsItem
+            v-if="record.replacedByBatchId"
+            label="替换批次"
+            :span="3"
+          >
+            已由批次 {{ record.replacedByBatchId }} 替换，旧批次不再开放准入读取。
+          </DescriptionsItem>
+          <DescriptionsItem v-if="record.lastError" label="错误信息" :span="3">
+            <span class="text-destructive">{{ record.lastError }}</span>
+          </DescriptionsItem>
+        </Descriptions>
       </template>
     </Table>
   </Drawer>
@@ -378,21 +410,32 @@ onBeforeUnmount(close);
     @ok="retry"
     @cancel="closeRetry"
   >
-    <p v-if="retryMode === 'batch'" class="datahub-popup-help mb-3">
-      只恢复原批次提交回执或原质量实例对账，不重跑
-      ETL，不把质量不通过改为通过。请填写核查与恢复原因。
-    </p>
-    <p v-else class="datahub-popup-help mb-3">
-      只重报现有回放结果与治理复检的关联证据，不重跑
-      ETL，不生成新的回放。请填写恢复原因。
-    </p>
-    <TextArea
-      v-model:value="reason"
-      :maxlength="1000"
-      :disabled="retrying"
-      placeholder="恢复原因（必填）"
+    <Alert
+      class="mb-4"
+      type="info"
+      show-icon
+      :message="
+        retryMode === 'batch'
+          ? '只恢复原批次提交回执或原质量实例对账，不重跑 ETL，不把质量不通过改为通过。'
+          : '只重报现有回放结果与治理复检的关联证据，不重跑 ETL，不生成新的回放。'
+      "
     />
-    <Alert v-if="retryError" class="mt-3" type="error" :message="retryError" />
+    <Form
+      layout="horizontal"
+      :label-col="{ style: { width: '100px' } }"
+      :wrapper-col="{ style: { flex: '1 1 0' } }"
+    >
+      <FormItem label="恢复原因" required>
+        <TextArea
+          v-model:value="reason"
+          :maxlength="1000"
+          :rows="3"
+          :disabled="retrying"
+          placeholder="请输入核查与恢复原因"
+        />
+      </FormItem>
+    </Form>
+    <Alert v-if="retryError" type="error" show-icon :message="retryError" />
   </Modal>
   <Drawer
     :open="!!dataTarget"
@@ -411,10 +454,3 @@ onBeforeUnmount(close);
     }}</pre>
   </Drawer>
 </template>
-
-<style scoped>
-:deep(.ant-table-thead > tr > th),
-:deep(.ant-table-tbody > tr > td) {
-  font-size: 12px;
-}
-</style>

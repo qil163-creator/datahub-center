@@ -13,6 +13,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  FormItem,
   Input,
   InputNumber,
   RadioGroup,
@@ -29,6 +30,8 @@ import {
 
 const props = defineProps<{
   disabled?: boolean;
+  /** 位于水平 Form 内时，每个参数渲染为与其他表单项对齐的 FormItem。 */
+  formItems?: boolean;
   modelValue?: null | Record<string, unknown>;
   parameterFields?: CleanParameterField[];
   strategyKey?: string;
@@ -53,6 +56,26 @@ const issues = computed(
 );
 const value = (key: string) =>
   cleanParameterValue(props.modelValue, key, props.strategyKey);
+const fieldWrapper = (field: CleanParameterField) =>
+  props.formItems
+    ? {
+        htmlFor: `clean-parameter-${field.key}`,
+        label: field.label,
+        required: field.required,
+      }
+    : {};
+function textPlaceholder(field: CleanParameterField) {
+  if (
+    props.strategyKey === 'CHECK_EXPIRATION' &&
+    field.key === 'dataRangeValue' &&
+    field.kind === 'text'
+  ) {
+    return '请输入截止日期，如 2026-10-01';
+  }
+  return field.defaultValue === undefined
+    ? `请输入${field.label}`
+    : `默认：${field.defaultValue}`;
+}
 const textValue = (key: string) =>
   value(key) === undefined || value(key) === null
     ? undefined
@@ -117,9 +140,13 @@ function removeItem(key: string, index: number) {
 </script>
 
 <template>
-  <div class="mt-3 space-y-3" data-testid="clean-parameter-editor">
+  <div
+    :class="formItems ? undefined : 'mt-3 space-y-3'"
+    data-testid="clean-parameter-editor"
+  >
     <Alert
       v-if="!editable"
+      :class="{ 'mb-4': formItems }"
       message="当前策略没有可编辑的参数表单。历史策略与已保存参数保留显示，请选择引擎支持的策略后配置。"
       show-icon
       type="warning"
@@ -127,18 +154,22 @@ function removeItem(key: string, index: number) {
     <template v-else>
       <Alert
         v-if="issues.length"
+        :class="{ 'mb-4': formItems }"
         :message="issues.join('；')"
         show-icon
         type="warning"
       />
-      <div
-        v-if="schema?.length === 0 && !parameterFields"
-        class="text-muted-foreground text-xs"
+      <component
+        :is="formItems ? FormItem : 'div'"
+        v-for="field in schema"
+        :key="field.key"
+        v-bind="fieldWrapper(field)"
       >
-        此策略不需要函数参数，在 ETL 节点选择目标字段即可。
-      </div>
-      <div v-for="field in schema" :key="field.key" class="space-y-1">
-        <label class="block text-sm" :for="`clean-parameter-${field.key}`">
+        <label
+          v-if="!formItems"
+          class="mb-1 block text-sm"
+          :for="`clean-parameter-${field.key}`"
+        >
           {{ field.label
           }}<span v-if="field.required" class="text-destructive"> *</span>
         </label>
@@ -194,7 +225,7 @@ function removeItem(key: string, index: number) {
           <div
             v-for="(item, index) in mappings(field.key)"
             :key="index"
-            class="flex gap-2"
+            class="mb-2 flex gap-2"
           >
             <Input
               :disabled="disabled"
@@ -232,7 +263,7 @@ function removeItem(key: string, index: number) {
           <div
             v-for="(item, index) in sorts(field.key)"
             :key="index"
-            class="flex flex-wrap gap-2"
+            class="mb-2 flex flex-wrap gap-2"
           >
             <Input
               :disabled="disabled"
@@ -277,57 +308,39 @@ function removeItem(key: string, index: number) {
             <template #icon><IconifyIcon icon="lucide:plus" /></template>
             添加排序字段
           </Button>
-          <div class="text-muted-foreground text-xs">
-            优先级越小越先比较；不配置排序时保留首条。
-          </div>
         </template>
         <Input
           v-else
           :id="`clean-parameter-${field.key}`"
           :disabled="disabled || value(field.key) === null"
           :maxlength="field.maxLength"
-          :placeholder="
-            field.defaultValue === undefined
-              ? `请输入${field.label}`
-              : `默认：${field.defaultValue}`
-          "
+          :placeholder="textPlaceholder(field)"
           :value="textValue(field.key)"
           @update:value="update(field.key, $event)"
         />
         <Checkbox
           v-if="field.allowNull"
+          class="mt-2"
           :checked="value(field.key) === null"
           :disabled="disabled"
           @update:checked="update(field.key, $event ? null : undefined)"
         >
           将匹配值替换为 null
         </Checkbox>
-        <div
-          v-if="field.kind === 'decimal'"
-          class="text-muted-foreground text-xs"
-        >
-          以十进制字符串保存，保留输入精度；边界顺序由后端校验。
-        </div>
-        <div
-          v-if="
-            strategyKey === 'CHECK_EXPIRATION' &&
-            field.key === 'dataRangeValue' &&
-            field.kind === 'text'
-          "
-          class="text-muted-foreground text-xs"
-        >
-          请输入截止日期，如
-          2026-10-01；切换方式后保留的相对数量需要重新填写为日期。
-        </div>
-      </div>
+      </component>
     </template>
-    <details>
-      <summary class="text-muted-foreground cursor-pointer text-xs">
-        查看已保存参数
-      </summary>
-      <pre class="mt-1 overflow-auto whitespace-pre-wrap text-xs">{{
-        formatCleanRuleConfig(modelValue)
-      }}</pre>
-    </details>
+    <component
+      :is="formItems ? FormItem : 'div'"
+      v-bind="formItems ? { label: '已保存参数' } : {}"
+    >
+      <details>
+        <summary class="cursor-pointer text-sm leading-8">
+          {{ formItems ? '展开查看' : '查看已保存参数' }}
+        </summary>
+        <pre class="mt-1 overflow-auto whitespace-pre-wrap text-sm">{{
+          formatCleanRuleConfig(modelValue)
+        }}</pre>
+      </details>
+    </component>
   </div>
 </template>

@@ -98,8 +98,9 @@ class FullSyncPlanCompiler {
         /**
          * 已冻结的摘要是否对应本计划。
          *
-         * <p>早期版本的节点参数键序随 JVM 启动而变，同一计划会得到不同摘要；这里按全部历史键序重算比对，
-         * 让已发布任务在后端重启后仍能通过运行前核对。</p>
+         * <p>摘要的算法调整过两次：早期节点参数的键序随 JVM 启动而变；后来表的部分直接取整份元数据，
+         * 建表语句里的自增起点等随数据变化的内容会让摘要失效。已发布任务冻结的可能是任何一种历史摘要，
+         * 这里按历史算法重算比对，让它们不重新发布也能通过运行前核对。</p>
          */
         boolean frozenAs(String frozen) {
             return frozen != null && (frozen.equals(fingerprint)
@@ -107,7 +108,11 @@ class FullSyncPlanCompiler {
         }
     }
 
-    /** 摘要中节点之前和之后的组成部分，用于重算历史键序下的摘要。 */
+    /**
+     * 历史算法下摘要的组成部分：节点之前的部分带整份表元数据，用于重算旧版本冻结的摘要。
+     *
+     * <p>当前摘要改取 {@link TableShape}，不在这里。</p>
+     */
     record FingerprintEvidence(List<Object> before, List<WorkflowDefinitionParameters.Node> nodes, List<Object> after) {
 
         Set<String> legacyFingerprints() {
@@ -221,6 +226,7 @@ class FullSyncPlanCompiler {
         }
         var nodes = new ArrayList<WorkflowDefinitionParameters.Node>();
         var tableEvidence = new ArrayList<Object>();
+        var legacyTableEvidence = new ArrayList<Object>();
         var targets = new HashSet<String>();
         var routes = new ArrayList<TableRoute>();
         String sourceSchema = null;
@@ -290,9 +296,11 @@ class FullSyncPlanCompiler {
             requireWorkerIdentifiers(input, output, columns, sourceColumns);
             if (create) {
                 createTargets.add(targetName);
-                tableEvidence.add(List.of(sourceMeta, createTable));
+                tableEvidence.add(List.of(TableShape.of(sourceMeta), createTable));
+                legacyTableEvidence.add(List.of(sourceMeta, createTable));
             } else {
-                tableEvidence.add(List.of(sourceMeta, targetMeta));
+                tableEvidence.add(List.of(TableShape.of(sourceMeta), TableShape.of(targetMeta)));
+                legacyTableEvidence.add(List.of(sourceMeta, targetMeta));
             }
             if (realtime) {
                 // 一个连接只对应一个物理库或模式，全部表共用同一对来源、目标模式。
@@ -319,10 +327,15 @@ class FullSyncPlanCompiler {
             nodes.add(new WorkflowDefinitionParameters.Node("stream", "实时同步（" + routes.size() + " 张表）",
                     "SEATUNNEL", seaTunnelParameters(JsonUtils.toJsonString(job)), List.of()));
         }
-        // 摘要的组成和顺序是已发布工作流的冻结契约，调整会让已发布任务无法通过运行前核对。
-        List<Object> before = List.of(wizardId, project, workerGroup, executionUser, environment,
+        // 摘要的组成和顺序是已发布工作流的冻结契约，调整会让已发布任务无法通过运行前核对；
+        // 确需调整时把旧算法留在 FingerprintEvidence 里继续比对。
+        List<Object> identity = List.of(wizardId, project, workerGroup, executionUser, environment,
                 Objects.toString(source.getConfigurationRevision(), ""),
-                Objects.toString(target.getConfigurationRevision(), ""), tableEvidence);
+                Objects.toString(target.getConfigurationRevision(), ""));
+        var before = new ArrayList<>(identity);
+        before.add(tableEvidence);
+        var legacyBefore = new ArrayList<>(identity);
+        legacyBefore.add(legacyTableEvidence);
         List<Object> after = new ArrayList<>(List.of(config.getTaskPriority(), config.getExecutionStrategy(), config.getRetryTimes(),
                 config.getRetryInterval(), config.getDelayTime(), Objects.toString(config.getCron(), "")));
         if (Boolean.TRUE.equals(config.getErrorContinue())) after.add("CONTINUE");
@@ -331,9 +344,30 @@ class FullSyncPlanCompiler {
         parts.addAll(after);
         String fingerprint = DigestUtils.sha256Hex(JsonUtils.toJsonString(parts));
         var frozenNodes = List.copyOf(nodes);
-        // 实时同步在键序修复之后才出现，不存在历史摘要。
         return new Plan(project, workerGroup, executionUser, environment, frozenNodes, fingerprint, repeatable, realtime,
-                realtime ? null : new FingerprintEvidence(before, frozenNodes, after), List.copyOf(createTargets));
+                new FingerprintEvidence(List.copyOf(legacyBefore), frozenNodes, after), List.copyOf(createTargets));
+    }
+
+    /**
+     * 进入摘要的表结构，只取决定数据怎样读写的属性。
+     *
+     * <p>建表语句、注释和默认值不参与：MySQL 的建表语句带自增起点，表里每写入一行就变；
+     * Doris 的建表语句随动态分区增减。它们变化时同步计划并没有变。Doris 的表模型已经体现在节点的写入键里。</p>
+     */
+    private record TableShape(String schema, String table, String type, List<String> primaryKeys,
+                              List<ColumnShape> columns) {
+
+        static TableShape of(DatabaseTableMetaRespVO meta) {
+            return new TableShape(meta.getSchemaName(), meta.getTableName(), meta.getTableType(), meta.getPrimaryKeys(),
+                    meta.getColumns().stream().map(column -> new ColumnShape(column.getFieldName(),
+                            column.getFieldTypeName(), column.getNullable(), column.getPk(), column.getAutoIncrement(),
+                            column.getPartitionKey(), column.getLength(), column.getPrecision(), column.getScale()))
+                            .toList());
+        }
+    }
+
+    private record ColumnShape(String name, String type, Boolean nullable, Boolean pk, Boolean autoIncrement,
+                               Boolean partitionKey, Integer length, Integer precision, Integer scale) {
     }
 
     private static Map<String, Object> seaTunnelParameters(String plan) {

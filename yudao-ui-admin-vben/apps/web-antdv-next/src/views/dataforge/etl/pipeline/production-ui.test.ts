@@ -103,9 +103,26 @@ vi.mock('antdv-next', () => {
             ])
           : null,
   });
+  const labelled = (tag: string) =>
+    defineComponent({
+      props: ['label', 'title'],
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(tag, [
+            props.title,
+            props.label,
+            slots.extra?.(),
+            slots.default?.(),
+          ]),
+    });
   return {
     Button: slot('button'),
     Tag: slot('span'),
+    Descriptions: labelled('div'),
+    DescriptionsItem: labelled('div'),
+    Form: labelled('form'),
+    FormItem: labelled('div'),
     Input: input,
     TextArea: input,
     InputNumber: input,
@@ -208,7 +225,7 @@ describe('环境连接修订与租户隔离', () => {
     vi.mocked(databases.getDatabaseTableList).mockResolvedValue([
       { tableName: 'Mixed.Table' },
       { tableName: 'A"B' },
-    ] as any);
+    ]);
     const config = reactive<Record<string, any>>({ databaseId: '1' });
     mount(ManagedOutput, { config });
     await flush();

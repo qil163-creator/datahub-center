@@ -334,13 +334,107 @@ class FullSyncPlanCompilerTest {
         assertTrue(plan.frozenAs(legacy));
         assertTrue(plan.frozenAs(plan.fingerprint()));
         assertEquals(120, evidence.legacyFingerprints().size());
-        assertTrue(evidence.legacyFingerprints().contains(plan.fingerprint()));
+        // 键序修复之后、改按表结构计算之前冻结的摘要，是固定键序下的同一组成。
+        var fixedOrder = new ArrayList<Object>(evidence.before());
+        fixedOrder.add(evidence.nodes());
+        fixedOrder.addAll(evidence.after());
+        assertTrue(evidence.legacyFingerprints().contains(DigestUtils.sha256Hex(JsonUtils.toJsonString(fixedOrder))));
         assertFalse(plan.frozenAs("0".repeat(64)));
         assertFalse(plan.frozenAs(null));
 
         // 计划内容变了，历史摘要也不再匹配。
         config.setBatchSize(2000);
         assertFalse(compiler.compile(9L, config).frozenAs(legacy));
+    }
+
+    @Test
+    void fingerprintIgnoresDdlTextCommentsAndDefaultsThatDoNotChangeHowRowsAreWritten() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        var source = table("orders");
+        var target = table("ods_orders");
+        source.setCreateSql("CREATE TABLE `orders` (`id` bigint NOT NULL AUTO_INCREMENT) AUTO_INCREMENT=5");
+        target.setCreateSql("CREATE TABLE `ods_orders` (`id` bigint NOT NULL) AUTO_INCREMENT=5");
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
+        var config = config();
+        String published = compiler.compile(9L, config).fingerprint();
+
+        // 表里每写入一行，MySQL 建表语句里的自增起点就变一次；注释和默认值的调整同样不影响读写。
+        source.setCreateSql("CREATE TABLE `orders` (`id` bigint NOT NULL AUTO_INCREMENT) AUTO_INCREMENT=6");
+        target.setCreateSql("CREATE TABLE `ods_orders` (`id` bigint NOT NULL) AUTO_INCREMENT=6");
+        source.setRemarks("订单");
+        target.setRemarks("订单明细层");
+        source.getColumns().getFirst().setRemarks("订单编号");
+        source.getColumns().getFirst().setDefaultValue("0");
+
+        var later = compiler.compile(9L, config);
+        assertEquals(published, later.fingerprint());
+        assertTrue(later.frozenAs(published));
+    }
+
+    @Test
+    void fingerprintFollowsEveryTablePropertyThatDecidesHowRowsAreReadAndWritten() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        var config = config();
+        tablePair("orders", "ods_orders");
+        var published = compiler.compile(9L, config).fingerprint();
+        Map<String, java.util.function.Consumer<DatabaseTableMetaRespVO>> changes = new LinkedHashMap<>();
+        changes.put("可空性", meta -> meta.getColumns().getFirst().setNullable(true));
+        changes.put("长度", meta -> meta.getColumns().getFirst().setLength(19));
+        changes.put("精度", meta -> meta.getColumns().getFirst().setPrecision(19));
+        changes.put("小数位", meta -> meta.getColumns().getFirst().setScale(2));
+        changes.put("主键标记", meta -> meta.getColumns().getFirst().setPk(true));
+        changes.put("分区键", meta -> meta.getColumns().getFirst().setPartitionKey(true));
+        changes.put("主键", meta -> meta.setPrimaryKeys(List.of()));
+        changes.put("表类型", meta -> meta.setTableType("BASE TABLE"));
+        changes.forEach((property, change) -> {
+            var source = table("orders");
+            var target = table("ods_orders");
+            change.accept(source);
+            change.accept(target);
+            when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+            when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
+            assertFalse(compiler.compile(9L, config).frozenAs(published), property);
+        });
+        // 目标列不允许自增，只在来源一侧变化。
+        var source = table("orders");
+        source.getColumns().getFirst().setAutoIncrement(true);
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(table("ods_orders"));
+        assertFalse(compiler.compile(9L, config).frozenAs(published), "自增");
+    }
+
+    @Test
+    void fingerprintsFrozenFromTheFullTableMetadataStillMatchBatchAndRealtimePlans() {
+        useSeaTunnelWorker();
+        when(catalogs.seaTunnelCdcWorkerGroups()).thenReturn(List.of("default"));
+        allowRealtime("POSTGRESQL");
+        usePostgresConnections();
+        var source = table("orders");
+        var target = table("ods_orders");
+        source.setCreateSql("CREATE TABLE orders (id int8 NOT NULL)");
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
+        for (var config : List.of(config(), realtime(config()))) {
+            var plan = compiler.compile(9L, config);
+            // 改按表结构计算之前，摘要直接取自整份表元数据；这样发布的任务不重新发布也要能通过运行前核对。
+            String legacy = DigestUtils.sha256Hex(JsonUtils.toJsonString(java.util.Arrays.asList(
+                    9L, 123L, config.getWorkerGroup(), "datahub", 58L, "revision-10", "revision-11",
+                    List.of(List.of(source, target)), plan.nodes(), config.getTaskPriority(),
+                    config.getExecutionStrategy(), config.getRetryTimes(), config.getRetryInterval(),
+                    config.getDelayTime(), "")));
+
+            assertNotEquals(legacy, plan.fingerprint(), config.getExecutionMethod());
+            assertTrue(plan.frozenAs(legacy), config.getExecutionMethod());
+            // 旧摘要仍然随整份元数据变化，不会因此放过表结构的改动。
+            target.setCreateSql("CREATE TABLE ods_orders (id int8 NOT NULL, extra text)");
+            assertFalse(compiler.compile(9L, config).frozenAs(legacy), config.getExecutionMethod());
+            target.setCreateSql(null);
+        }
     }
 
     @Test
@@ -361,7 +455,6 @@ class FullSyncPlanCompilerTest {
 
         assertTrue(plan.realtime());
         assertTrue(plan.repeatable());
-        assertNull(plan.evidence());
         assertEquals(1, plan.nodes().size());
         var node = plan.nodes().getFirst();
         assertEquals("stream", node.id());

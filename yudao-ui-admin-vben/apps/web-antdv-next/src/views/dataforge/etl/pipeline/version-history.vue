@@ -11,7 +11,11 @@ import { formatDateTime } from '@vben/utils';
 import {
   Alert,
   Button,
+  Descriptions,
+  DescriptionsItem,
   Drawer,
+  Form,
+  FormItem,
   Input,
   Modal,
   Spin,
@@ -308,25 +312,22 @@ onBeforeUnmount(close);
   >
     <div class="mb-3 flex items-center justify-between gap-2">
       <span>流程 #{{ pipelineId }} · 打开时草稿 r{{ expectedRevision }}</span>
-      <Button :loading="loading" @click="loadVersions(pageNo)"
-        ><template #icon><IconifyIcon icon="lucide:refresh-cw" /></template
-        >刷新列表</Button
-      >
+      <Button :loading="loading" @click="loadVersions(pageNo)">
+<template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>刷新列表
+</Button>
     </div>
     <div class="mb-3 flex items-center gap-3">
-      <span
-        >已选比较版本：{{
+      <span>已选比较版本：{{
           compareSelected.map((item) => `#${item.id}`).join(' → ') || '未选择'
-        }}</span
-      >
+        }}</span>
       <Button
         :disabled="compareSelected.length !== 2 || comparing"
         :loading="comparing"
         @click="compareSelectedVersions"
       >
-        <template #icon
-          ><IconifyIcon icon="lucide:git-compare-arrows"
-        /></template>
+        <template #icon>
+<IconifyIcon icon="lucide:git-compare-arrows" />
+</template>
         比较两个版本
       </Button>
       <Button v-if="compareSelected.length" @click="clearCompareSelection">
@@ -366,15 +367,15 @@ onBeforeUnmount(close);
         </Tag>
         <div v-else-if="column.key === 'actions'" class="flex gap-2">
           <Button type="link" size="small" @click="toggleCompare(record)">
-            <template #icon
-              ><IconifyIcon icon="lucide:git-compare-arrows"
-            /></template>
+            <template #icon>
+<IconifyIcon icon="lucide:git-compare-arrows" />
+</template>
             {{ isCompareSelected(record) ? '取消比较选择' : '选择比较' }}
           </Button>
           <Button type="link" size="small" @click="showVersion(record)">
-            <template #icon
-              ><IconifyIcon icon="lucide:git-compare-arrows"
-            /></template>
+            <template #icon>
+<IconifyIcon icon="lucide:git-compare-arrows" />
+</template>
             快照与差异
           </Button>
           <Button
@@ -398,23 +399,34 @@ onBeforeUnmount(close);
       @cancel="closeDetail"
     >
       <Spin :spinning="detailLoading">
-        <template v-if="detail">
-          <p class="mb-2">
-            版本 #{{ detail.id }} · 草稿 r{{ detail.revision }} · 来源版本
-            {{ detail.sourceVersionId ?? '无' }} · 发布代次
+        <Descriptions
+          v-if="detail"
+          class="mb-4"
+          bordered
+          size="small"
+          :column="2"
+        >
+          <DescriptionsItem label="版本编号">
+            {{ detail.id }}
+          </DescriptionsItem>
+          <DescriptionsItem label="草稿修订">
+            r{{ detail.revision }}
+          </DescriptionsItem>
+          <DescriptionsItem label="来源版本">
+            {{ detail.sourceVersionId ?? '无' }}
+          </DescriptionsItem>
+          <DescriptionsItem label="发布代次">
             {{ detail.releaseGeneration ?? '无' }}
-          </p>
-          <p class="mb-3 break-all text-xs text-muted-foreground">
-            内容摘要 {{ detail.contentHash }}
-          </p>
-        </template>
-        <p class="mb-2 text-xs text-muted-foreground">
-          差异方向：历史版本 → 服务端当前已保存草稿
-        </p>
-        <Alert v-if="diffError" type="error" :message="diffError" />
-        <p v-else-if="!detailLoading && !differences.length" class="mb-3">
+          </DescriptionsItem>
+          <DescriptionsItem label="内容摘要" :span="2">
+            <span class="break-all">{{ detail.contentHash }}</span>
+          </DescriptionsItem>
+        </Descriptions>
+        <h4 class="mb-2 font-medium">与当前已保存草稿的差异</h4>
+        <Alert v-if="diffError" type="error" show-icon :message="diffError" />
+        <div v-else-if="!detailLoading && !differences.length" class="mb-3">
           与当前已保存草稿无差异
-        </p>
+        </div>
         <ul v-else class="mb-3 list-disc pl-5">
           <li v-for="(item, index) in differences" :key="index">
             {{ diffLabels[item.type] ?? item.type }} {{ item.objectId }}
@@ -441,9 +453,9 @@ onBeforeUnmount(close);
           :message="`版本 #${compareSelected[0]?.id} → #${compareSelected[1]?.id} · 仅显示差异类别和对象 ID，不展示配置内容`"
         />
         <Alert v-if="compareError" type="error" :message="compareError" />
-        <p v-else-if="!comparing && comparison?.changes.length === 0">
+        <div v-else-if="!comparing && comparison?.changes.length === 0">
           两个不可变版本没有业务差异。
-        </p>
+        </div>
         <ul v-else-if="comparison" class="list-disc pl-5">
           <li v-for="(item, index) in comparison.changes" :key="index">
             {{ compareLabels[item.type] ?? item.type }} {{ item.objectId }}
@@ -468,22 +480,29 @@ onBeforeUnmount(close);
         type="warning"
         message="恢复节点、连线、参数、质量验收与调度配置，保留流程名称、机构和描述；不会替换当前发布版或当前调度。再次发布时将重新获取当前授权的规则和映射快照。"
       />
-      <p class="my-3">
-        来源版本 #{{ restoreTarget?.id }} · 以打开时草稿 r{{ expectedRevision }}
-        为基准执行并发校验。
-      </p>
-      <Input.TextArea
-        v-model:value="reason"
-        :rows="3"
-        :maxlength="500"
-        :disabled="restoring"
-        placeholder="恢复原因（必填）"
-      />
+      <Form
+        class="mt-4"
+        layout="horizontal"
+        :label-col="{ style: { width: '100px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="来源版本">{{ restoreTarget?.id }}</FormItem>
+        <FormItem label="基准草稿">r{{ expectedRevision }}</FormItem>
+        <FormItem label="恢复原因" required>
+          <Input.TextArea
+            v-model:value="reason"
+            :rows="3"
+            :maxlength="500"
+            :disabled="restoring"
+            placeholder="请输入恢复原因"
+          />
+        </FormItem>
+      </Form>
       <Alert
         v-if="restoreError"
         type="error"
+        show-icon
         :message="restoreError"
-        class="mt-3"
       />
     </Modal>
   </Drawer>
@@ -499,12 +518,5 @@ onBeforeUnmount(close);
   white-space: pre-wrap;
   background: hsl(var(--muted));
   border-radius: 6px;
-}
-</style>
-
-<style scoped>
-:deep(.ant-table-thead > tr > th),
-:deep(.ant-table-tbody > tr > td) {
-  font-size: 12px;
 }
 </style>

@@ -11,7 +11,7 @@ import VersionHistory from './version-history.vue';
 
 const harness = vi.hoisted(() => ({
   access: { accessToken: '1', refreshToken: undefined as string | undefined },
-  user: { userInfo: { userId: '7' } as null | { userId: string } },
+  user: { userInfo: { userId: '7' } },
   restored: vi.fn(),
 }));
 vi.mock('@vben/stores', () => ({
@@ -48,11 +48,23 @@ vi.mock('antdv-next', () => {
             ])
           : null,
   });
+  const labelled = (tag: string) =>
+    defineComponent({
+      props: ['label', 'title'],
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(tag, [props.title, props.label, slots.default?.()]),
+    });
   return {
     Alert: defineComponent({
       props: { message: { type: String, default: '' } },
       setup: (props) => () => h('p', props.message),
     }),
+    Descriptions: labelled('div'),
+    DescriptionsItem: labelled('div'),
+    Form: labelled('form'),
+    FormItem: labelled('div'),
     Button: slot('button'),
     Drawer: dialog,
     Modal: dialog,

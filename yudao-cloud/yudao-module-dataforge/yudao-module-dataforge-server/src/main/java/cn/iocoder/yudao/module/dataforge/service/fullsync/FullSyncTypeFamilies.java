@@ -19,7 +19,6 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GB
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GREENPLUM;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIGHGO;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIVE;
-import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.INFLUXDB3;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.KINGBASE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
@@ -33,7 +32,6 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQ
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLSERVER2000;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.STARROCKS;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SYBASE;
-import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TDENGINE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TIDB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.UXDB;
 
@@ -41,9 +39,11 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.UX
  * 按数据库产品把列类型归一为“种类 + 容量”，核对一列能否无损写入另一种产品的列。
  *
  * <p>每种产品只登记语义明确的常用标量类型：定宽整数、定点小数、IEEE 浮点、字符、日期、不带时区的时间戳和布尔。
- * 未登记的类型、从元数据取不到长度或精度的列一律视为不兼容。规则依据各产品的类型文档整理，尚未逐一在
- * 真实库核对；PostgreSQL、MySQL、MariaDB 之间以及它们写入 Doris 的规则由
- * {@link FullSyncColumnCompatibility} 按产品逐条维护。</p>
+ * 未登记的类型、从元数据取不到长度或精度的列一律视为不兼容。PostgreSQL、MySQL、MariaDB 之间以及它们写入
+ * Doris 的规则由 {@link FullSyncColumnCompatibility} 按产品逐条维护。</p>
+ *
+ * <p>TiDB、OceanBase、Oracle、SQL Server、SQLite、ClickHouse（目标）、Doris、StarRocks、Hive（来源）的规则已在
+ * 真实库逐列比对，注释里标“实测”的限制都来自比对结果；其余产品的规则依据类型文档整理，尚未核对。</p>
  */
 final class FullSyncTypeFamilies {
 
@@ -60,6 +60,20 @@ final class FullSyncTypeFamilies {
         }
     }
 
+    /** 登记项的附加限制。 */
+    private enum Trait {
+        /** 经驱动读出的值会失真，不能作为来源，同产品同定义也不行。 */
+        NOT_SOURCE,
+        /** 只接收同产品的列。 */
+        LOCAL_TARGET,
+        /** 带时间的类型，可以接收只含日期的来源，存为当日零点。 */
+        HOLDS_DATE,
+        /** 小数秒位数取元数据位数和显示长度推出的位数中较大的一个。 */
+        DISPLAY_SCALE,
+        /** 作为目标时须是不带 (M,D) 的浮点定义，见 {@link #plainFloat}。 */
+        PLAIN_TARGET
+    }
+
     /**
      * 一个类型名的登记项。
      *
@@ -68,7 +82,23 @@ final class FullSyncTypeFamilies {
      * @param targetScale 时间戳作为目标时能保存的小数秒位数，-1 表示取元数据
      * @param tag         只允许同产品同定义的类型的归一名称
      */
-    private record Spec(Category category, int size, Unit unit, int sourceScale, int targetScale, String tag) {
+    private record Spec(Category category, int size, Unit unit, int sourceScale, int targetScale, String tag,
+                        Set<Trait> traits) {
+
+        private Spec(Category category, int size, Unit unit, int sourceScale, int targetScale, String tag) {
+            this(category, size, unit, sourceScale, targetScale, tag, Set.of());
+        }
+
+        private Spec marked(Trait... added) {
+            var merged = EnumSet.noneOf(Trait.class);
+            merged.addAll(traits);
+            merged.addAll(List.of(added));
+            return new Spec(category, size, unit, sourceScale, targetScale, tag, Set.copyOf(merged));
+        }
+
+        private boolean is(Trait trait) {
+            return traits.contains(trait);
+        }
     }
 
     /** 核对时使用的种类与容量：整数和浮点为位数，小数为精度，字符为字符数上限。 */
@@ -152,26 +182,48 @@ final class FullSyncTypeFamilies {
                 "TIMESTAMPTZ|TIMESTAMP WITH TIME ZONE", sameOnly("TIMESTAMPTZ"));
     }
 
-    /** MySQL 及兼容其类型的产品。TINYINT、BIT 会被驱动按布尔值读取，TIMESTAMP 随会话时区变化，均不跨产品。 */
+    /**
+     * MySQL 及兼容其类型的产品。TINYINT、BIT 会被驱动按布尔值读取，TIMESTAMP 随会话时区变化，均不跨产品。
+     * FLOAT 库内值精确，但经驱动读出只有约 6 位有效数字（实测 MySQL 8.0、MariaDB 11.4、OceanBase 4.4；
+     * TiDB 8.5 的极小值也失真），只作为目标。DATETIME 的小数秒位数：实测 TiDB 的元数据位数恒为 0，显示长度是对的。
+     */
     private static final Map<String, Spec> MYSQL_LIKE = types("SMALLINT", integer(16), "MEDIUMINT", integer(24),
             "INT|INTEGER", integer(32), "BIGINT", integer(64), "DECIMAL|NUMERIC", decimal(),
-            "FLOAT", real(32), "DOUBLE|DOUBLE PRECISION", real(64),
+            "FLOAT", real(32).marked(Trait.NOT_SOURCE, Trait.PLAIN_TARGET),
+            "DOUBLE|DOUBLE PRECISION", real(64).marked(Trait.PLAIN_TARGET),
             "VARCHAR", text(Unit.CHARS), "TINYTEXT", text(Unit.BYTES, 255), "TEXT", text(Unit.BYTES, 65_535),
             "MEDIUMTEXT", text(Unit.BYTES, 16_777_215), "LONGTEXT", unbounded(),
-            "DATE", date(), "DATETIME", timestamp(),
+            "DATE", date(), "DATETIME", timestamp().marked(Trait.DISPLAY_SCALE),
             "CHAR", sameOnly("CHAR"), "TIMESTAMP", sameOnly("TIMESTAMP"));
 
-    /** Doris、StarRocks：VARCHAR 按 UTF-8 字节计长，STRING 在元数据中也显示为 TEXT。 */
-    private static final Map<String, Spec> DORIS_LIKE = types("SMALLINT", integer(16), "INT|INTEGER", integer(32),
-            "BIGINT", integer(64), "DECIMAL|DECIMALV3", decimal(), "FLOAT", real(32), "DOUBLE", real(64),
-            "VARCHAR", text(Unit.BYTES), "STRING|TEXT", unbounded(),
-            "DATE|DATEV2", date(), "DATETIME|DATETIMEV2", timestamp(), "BOOLEAN", bool(),
-            "CHAR", sameOnly("CHAR"), "TINYINT", sameOnly("TINYINT"), "LARGEINT", sameOnly("LARGEINT"));
+    /**
+     * Doris 的 FLOAT、DOUBLE 库内值精确，但经 MySQL 协议读出分别只有 7 位、16 位有效数字（实测 4.0.8），只作为目标。
+     */
+    private static final Map<String, Spec> DORIS_TYPES =
+            olap(real(32).marked(Trait.NOT_SOURCE), real(64).marked(Trait.NOT_SOURCE), timestamp());
 
-    /** Oracle 的 DATE 精确到秒并带时间；VARCHAR2 的长度可能按字节也可能按字符，元数据无法区分。 */
+    /**
+     * StarRocks 的浮点读出与库内值一致（实测 3.5）。DATETIME 固定为微秒精度，而 DB Switch 读到的小数秒位数恒为 0，
+     * 这里按 6 位处理。
+     */
+    private static final Map<String, Spec> STARROCKS_TYPES = olap(real(32), real(64), timestamp(6, 6));
+
+    /** Doris、StarRocks 共有的类型：VARCHAR 按 UTF-8 字节计长，STRING 在元数据中也显示为 TEXT。 */
+    private static Map<String, Spec> olap(Spec real32, Spec real64, Spec datetime) {
+        return types("SMALLINT", integer(16), "INT|INTEGER", integer(32),
+                "BIGINT", integer(64), "DECIMAL|DECIMALV3", decimal(), "FLOAT", real32, "DOUBLE", real64,
+                "VARCHAR", text(Unit.BYTES), "STRING|TEXT", unbounded(),
+                "DATE|DATEV2", date(), "DATETIME|DATETIMEV2", datetime, "BOOLEAN", bool(),
+                "CHAR", sameOnly("CHAR"), "TINYINT", sameOnly("TINYINT"), "LARGEINT", sameOnly("LARGEINT"));
+    }
+
+    /**
+     * Oracle 的 DATE 精确到秒并带时间，只含日期的来源写入后是当日零点（实测）；VARCHAR2 的长度可能按字节也可能
+     * 按字符，元数据无法区分。
+     */
     private static final Map<String, Spec> ORACLE_TYPES = types("NUMBER", decimal(),
             "VARCHAR2|NVARCHAR2|VARCHAR", text(Unit.BYTES), "CLOB|NCLOB", unbounded(),
-            "DATE", timestamp(0, 0), "TIMESTAMP", timestamp(),
+            "DATE", timestamp(0, 0).marked(Trait.HOLDS_DATE), "TIMESTAMP", timestamp(),
             "BINARY_FLOAT", real(32), "BINARY_DOUBLE", real(64),
             "CHAR", sameOnly("CHAR"), "NCHAR", sameOnly("NCHAR"));
 
@@ -190,22 +242,29 @@ final class FullSyncTypeFamilies {
             "DATE", sameOnly("DATE"), "CHAR|BPCHAR", sameOnly("CHAR"));
 
     /**
-     * SQL Server、Sybase。DATETIME 的精度约为 3.33 毫秒：读出最多 3 位小数秒，写入时只有整秒不会被取整。
-     * TINYINT 无符号、BIT 的布尔语义尚未核对，只允许同产品同定义。
+     * SQL Server、Sybase。以下均为 SQL Server 2022 实测：DATETIME 的精度约为 3.33 毫秒，读出最多 3 位小数秒，
+     * 写入时只有整秒不会被取整；VARCHAR、TEXT 受排序规则的代码页限制，存不下的字符被静默替换成问号，
+     * 只接收同产品的列（两边排序规则须一致），跨产品的字符列写入 NVARCHAR、NTEXT；BIT 与布尔值互转一致；
+     * 只含日期的来源写入 DATETIME2 是当日零点。TINYINT 无符号，只允许同产品同定义。
      */
     private static final Map<String, Spec> SQLSERVER_LIKE = types("SMALLINT", integer(16), "INT", integer(32),
             "BIGINT", integer(64), "DECIMAL|NUMERIC", decimal(), "REAL", real(32), "FLOAT", real(64),
-            "VARCHAR", text(Unit.BYTES), "NVARCHAR", text(Unit.UTF16), "TEXT|NTEXT", unbounded(),
-            "DATE", date(), "DATETIME2", timestamp(), "DATETIME", timestamp(3, 0),
+            "VARCHAR", text(Unit.BYTES).marked(Trait.LOCAL_TARGET), "NVARCHAR", text(Unit.UTF16),
+            "TEXT", unbounded().marked(Trait.LOCAL_TARGET), "NTEXT", unbounded(),
+            "DATE", date(), "DATETIME2", timestamp().marked(Trait.HOLDS_DATE), "DATETIME", timestamp(3, 0),
+            "BIT", bool(),
             "CHAR", sameOnly("CHAR"), "NCHAR", sameOnly("NCHAR"), "TINYINT", sameOnly("TINYINT"),
-            "BIT", sameOnly("BIT"), "SMALLDATETIME", sameOnly("SMALLDATETIME"));
+            "SMALLDATETIME", sameOnly("SMALLDATETIME"));
 
     private static final Map<String, Spec> DB2_TYPES = types("SMALLINT", integer(16), "INTEGER|INT", integer(32),
             "BIGINT", integer(64), "DECIMAL|NUMERIC", decimal(), "REAL", real(32), "DOUBLE", real(64),
             "VARCHAR|CLOB", text(Unit.BYTES), "DATE", date(), "TIMESTAMP", timestamp(),
             "CHAR|CHARACTER", sameOnly("CHAR"));
 
-    /** ClickHouse 的日期和时间类型取值范围窄且越界时静默截断，DateTime 还随时区变化，只允许同产品同定义。 */
+    /**
+     * ClickHouse 只作为目标。日期和时间类型取值范围窄，DateTime 还随时区变化，只允许同产品同定义；
+     * 因为它不能作为来源，这些类型以及无符号整数目前都无法写入。
+     */
     private static final Map<String, Spec> CLICKHOUSE_TYPES = types("INT8", integer(8), "INT16", integer(16),
             "INT32", integer(32), "INT64", integer(64), "DECIMAL", decimal(),
             "FLOAT32", real(32), "FLOAT64", real(64), "STRING", unbounded(),
@@ -214,36 +273,30 @@ final class FullSyncTypeFamilies {
             "UINT8", sameOnly("UINT8"), "UINT16", sameOnly("UINT16"), "UINT32", sameOnly("UINT32"),
             "UINT64", sameOnly("UINT64"), "FIXEDSTRING", sameOnly("FIXEDSTRING"));
 
-    /** Hive 只作为来源；TIMESTAMP 精确到纳秒。 */
+    /** Hive 只作为来源；TIMESTAMP 精确到纳秒，写入位数更少的目标会被四舍五入（实测），因此按 9 位核对。 */
     private static final Map<String, Spec> HIVE_TYPES = types("TINYINT", integer(8), "SMALLINT", integer(16),
             "INT|INTEGER", integer(32), "BIGINT", integer(64), "DECIMAL", decimal(),
             "FLOAT", real(32), "DOUBLE", real(64), "STRING", unbounded(), "VARCHAR", text(Unit.CHARS),
             "DATE", date(), "TIMESTAMP", timestamp(9, 9), "BOOLEAN", bool());
 
-    /** SQLite 不强制列类型：来源表需自行保证列值与声明一致；NUMERIC、日期类声明没有无损的存储形式。 */
-    private static final Map<String, Spec> SQLITE_TYPES = types("INTEGER|INT|BIGINT", integer(64),
-            "REAL|DOUBLE", real(64), "TEXT|VARCHAR|NVARCHAR|CLOB", unbounded());
-
-    /** TDengine 只作为来源：时间戳是时刻，按引擎进程的 UTC 时区读出；元数据给不出精度时拒绝。 */
-    private static final Map<String, Spec> TDENGINE_TYPES = types("TINYINT", integer(8), "SMALLINT", integer(16),
-            "INT", integer(32), "BIGINT", integer(64), "FLOAT", real(32), "DOUBLE", real(64),
-            "BINARY|VARCHAR", text(Unit.BYTES), "NCHAR", text(Unit.CHARS), "BOOL", bool(),
-            "TIMESTAMP", timestamp());
-
-    /** InfluxDB 3 只作为来源：time 列精确到纳秒，按 UTC 读出。 */
-    private static final Map<String, Spec> INFLUX_TYPES = types("BIGINT|INT64", integer(64),
-            "DOUBLE|FLOAT64", real(64), "VARCHAR|UTF8|STRING", unbounded(), "BOOLEAN|BOOL", bool(),
-            "TIMESTAMP", timestamp(9, 9));
+    /**
+     * SQLite 不强制列类型：来源表需自行保证列值与声明一致；NUMERIC、日期类声明没有无损的存储形式。
+     * 声明为 INTEGER、INT 的列被 SeaTunnel 按 32 位读取，超出范围的值被静默截断（实测），只作为目标；
+     * 来源的整数列须声明为 BIGINT。
+     */
+    private static final Map<String, Spec> SQLITE_TYPES = types("INTEGER|INT", integer(64).marked(Trait.NOT_SOURCE),
+            "BIGINT", integer(64), "REAL|DOUBLE", real(64), "TEXT|VARCHAR|NVARCHAR|CLOB", unbounded());
 
     /** 日期可早于公元 1 年的产品。 */
     private static final Set<ProductTypeEnum> WIDE_CALENDAR =
             EnumSet.of(POSTGRESQL, GREENPLUM, HIGHGO, UXDB, OPENGAUSS, KINGBASE, ORACLE, DM, OSCAR);
     private static final Set<ProductTypeEnum> MYSQL_FAMILY = EnumSet.of(MYSQL, MARIADB, TIDB, OCEANBASE, GBASE8A);
     /**
-     * MySQL 系目标在非严格模式下会把越界日期写成零值。MySQL、TiDB 使用的 MySQL Connector/J 实测默认给会话
-     * 加严格模式；其余产品的驱动尚未核对，不接受日期范围更大的来源。
+     * MySQL 系目标在非严格模式下会把越界日期写成零值。实测 MySQL Connector/J（MySQL、TiDB）、MariaDB Connector/J
+     * 和 OceanBase 的驱动都默认给会话加严格模式，越界的值让任务失败；GBase 8a 的驱动尚未核对，不接受日期范围
+     * 更大的来源。
      */
-    private static final Set<ProductTypeEnum> LENIENT_CALENDAR = EnumSet.of(MARIADB, OCEANBASE, GBASE8A);
+    private static final Set<ProductTypeEnum> LENIENT_CALENDAR = EnumSet.of(GBASE8A);
 
     private static final Map<ProductTypeEnum, Map<String, Spec>> FAMILIES = families();
 
@@ -255,7 +308,8 @@ final class FullSyncTypeFamilies {
         List.of(POSTGRESQL, GREENPLUM, HIGHGO, UXDB).forEach(product -> result.put(product, POSTGRES));
         List.of(OPENGAUSS, KINGBASE).forEach(product -> result.put(product, POSTGRES_COMPATIBLE));
         MYSQL_FAMILY.forEach(product -> result.put(product, MYSQL_LIKE));
-        List.of(DORIS, STARROCKS).forEach(product -> result.put(product, DORIS_LIKE));
+        result.put(DORIS, DORIS_TYPES);
+        result.put(STARROCKS, STARROCKS_TYPES);
         List.of(SQLSERVER, SQLSERVER2000, SYBASE).forEach(product -> result.put(product, SQLSERVER_LIKE));
         result.put(ORACLE, ORACLE_TYPES);
         result.put(DM, DM_TYPES);
@@ -264,8 +318,6 @@ final class FullSyncTypeFamilies {
         result.put(CLICKHOUSE, CLICKHOUSE_TYPES);
         result.put(HIVE, HIVE_TYPES);
         result.put(SQLITE3, SQLITE_TYPES);
-        result.put(TDENGINE, TDENGINE_TYPES);
-        result.put(INFLUXDB3, INFLUX_TYPES);
         return result;
     }
 
@@ -284,10 +336,13 @@ final class FullSyncTypeFamilies {
                         ProductTypeEnum source, ProductTypeEnum target, String sourceType, String targetType) {
         Spec from = FAMILIES.getOrDefault(source, Map.of()).get(sourceType);
         Spec to = FAMILIES.getOrDefault(target, Map.of()).get(targetType);
-        if (from == null || to == null) {
+        if (from == null || to == null || from.is(Trait.NOT_SOURCE)) {
             return false;
         }
         boolean sameProduct = source == target;
+        if (!sameProduct && to.is(Trait.LOCAL_TARGET)) {
+            return false;
+        }
         if (sameProduct && from.equals(to) && Objects.equals(input.getLength(), output.getLength())
                 && Objects.equals(input.getPrecision(), output.getPrecision())
                 && Objects.equals(input.getScale(), output.getScale())) {
@@ -311,7 +366,8 @@ final class FullSyncTypeFamilies {
                     || out.category() == Category.INTEGER && in.scale() == 0 && in.size() < digits(out.size());
             case FLOAT -> out.category() == Category.FLOAT && out.size() >= in.size();
             case STRING -> out.category() == Category.STRING && out.size() >= in.size();
-            case DATE -> out.category() == Category.DATE;
+            case DATE -> out.category() == Category.DATE
+                    || out.category() == Category.TIMESTAMP && to.is(Trait.HOLDS_DATE);
             case TIMESTAMP -> out.category() == Category.TIMESTAMP && out.scale() >= in.scale();
             case BOOLEAN -> out.category() == Category.BOOLEAN;
             case SAME_ONLY -> false;
@@ -320,7 +376,9 @@ final class FullSyncTypeFamilies {
 
     private static Kind kind(Spec spec, DatabaseTableColumnRespVO column, boolean target, boolean sameUnit) {
         return switch (spec.category()) {
-            case INTEGER, FLOAT -> new Kind(spec.category(), spec.size(), 0);
+            case INTEGER -> new Kind(Category.INTEGER, spec.size(), 0);
+            case FLOAT -> target && spec.is(Trait.PLAIN_TARGET) && !plainFloat(column, spec.size())
+                    ? null : new Kind(Category.FLOAT, spec.size(), 0);
             case DECIMAL -> {
                 Integer precision = column.getPrecision();
                 Integer scale = column.getScale();
@@ -342,11 +400,37 @@ final class FullSyncTypeFamilies {
             case TIMESTAMP -> {
                 int fixed = target ? spec.targetScale() : spec.sourceScale();
                 Integer scale = fixed >= 0 ? Integer.valueOf(fixed) : column.getScale();
+                Integer displayed = fixed < 0 && spec.is(Trait.DISPLAY_SCALE) ? displayScale(column.getLength()) : null;
+                if (displayed != null && (scale == null || scale < displayed)) {
+                    scale = displayed;
+                }
                 yield scale == null || scale < 0 ? null : new Kind(Category.TIMESTAMP, 0, scale);
             }
             case DATE, BOOLEAN -> new Kind(spec.category(), 0, 0);
             case SAME_ONLY -> null;
         };
+    }
+
+    /**
+     * MySQL 系的 FLOAT(M,D)、DOUBLE(M,D) 把写入的值按 D 位小数取整后保存，作为目标会改写数据。
+     * 不带 (M,D) 的定义在元数据里精度固定：FLOAT 为 12，DOUBLE 为 22（实测 MySQL 8.0、MariaDB 11.4、TiDB 8.5）
+     * 或 23（实测 OceanBase 4.4）；小数位数为 0 或 31。FLOAT(12,0)、DOUBLE(22,0) 与之无法区分。
+     */
+    static boolean plainFloat(DatabaseTableColumnRespVO column, int bits) {
+        Integer precision = column.getPrecision();
+        Integer scale = column.getScale();
+        if (precision == null || scale != null && scale != 0 && scale != 31) {
+            return false;
+        }
+        return bits == 32 ? precision == 12 : precision == 22 || precision == 23;
+    }
+
+    /** “yyyy-MM-dd HH:mm:ss[.f…]” 的显示长度对应的小数秒位数；长度不是这种形式时返回 null。 */
+    private static Integer displayScale(Integer length) {
+        if (length == null) {
+            return null;
+        }
+        return length == 19 ? Integer.valueOf(0) : length >= 21 && length <= 26 ? Integer.valueOf(length - 20) : null;
     }
 
     /** 该位数的有符号整数最多有几位十进制数字。 */

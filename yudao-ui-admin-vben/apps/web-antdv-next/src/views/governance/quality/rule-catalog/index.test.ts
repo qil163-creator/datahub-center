@@ -501,7 +501,9 @@ describe('规则目录交互', () => {
       '9007199254740997',
     );
     const detail = host.querySelector('[data-testid="catalog-detail"]')!;
-    expect(detail.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(
+      [...detail.querySelectorAll('textarea')].map((item) => item.value),
+    ).toContain('<img src=x onerror=alert(1)>');
     expect(detail.querySelector('img')).toBeNull();
     host.querySelector<HTMLButtonElement>('[data-modal] button')!.click();
     const pending = deferred<QualityCatalogApi.Rule>();

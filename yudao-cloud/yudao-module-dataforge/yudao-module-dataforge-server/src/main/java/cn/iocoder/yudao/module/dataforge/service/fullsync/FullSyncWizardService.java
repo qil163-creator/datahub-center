@@ -57,8 +57,12 @@ public class FullSyncWizardService {
     private static final int MAX_STREAM_RUN = 999_999;
     /** PostgreSQL 来源的复制槽和发布名前缀，后接任务编号；与 Worker 启动器保持一致。 */
     private static final String STREAM_NAME_PREFIX = "dh_full_sync_";
-    /** 触发后实例可能稍晚才能在 DS 查到；超过这段时间仍查不到，才认定启动没有生效。 */
-    private static final Duration STREAM_START_GRACE = Duration.ofMinutes(2);
+    /** DS 可能稍晚才反映刚收到的请求；失败后超过这段时间，远端的状态才算这次操作的最终结果。 */
+    private static final Duration OUTCOME_GRACE = Duration.ofMinutes(2);
+    /** 停在「提交中」超过这段时间，说明处理它的请求已经中断，可以按远端状态核对。 */
+    private static final Duration STALE_SUBMISSION = Duration.ofMinutes(10);
+    /** 这些操作没有生效时不影响任务的其他状态，核对时直接记下 DS 上的现状。 */
+    private static final Set<String> ADOPTS_REMOTE_STATE = Set.of("OFFLINE", "SCHEDULE_ON", "SCHEDULE_OFF");
 
     @Resource
     private FullSyncWizardMapper mapper;
@@ -272,9 +276,10 @@ public class FullSyncWizardService {
             verifyOnline(current);
             environment = plan.environmentCode();
         }
+        // 只读核对放在登记操作之前：读不到 DS 时任务保持原状，不会留下待核对的记录。
+        var existing = scheduleOf(current);
         var prepared = prepareControl(id, request, enable ? "SCHEDULE_ON" : "SCHEDULE_OFF");
         try {
-            var existing = runtime.findSchedule(prepared);
             Integer scheduleId = existing.id();
             if (enable && scheduleId == null) {
                 scheduleId = runtime.createSchedule(prepared, config, environment);
@@ -308,7 +313,7 @@ public class FullSyncWizardService {
         var plan = compile(id, config);
         requireFrozenPlan(current, config, plan);
         if (!plan.repeatable() && current.getDsInstanceId() != null) {
-            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "手动任务只做一次全量追加；再次执行前请核对原实例和目标数据");
+            requireRerunnable(current, request);
         }
         verifyOnline(current);
         var prepared = prepareControl(id, request, "RUN");
@@ -320,6 +325,31 @@ public class FullSyncWizardService {
             throw uncertain(prepared, failure);
         }
         return get(id);
+    }
+
+    /**
+     * 手动任务只做一次全量追加，执行过之后是否还能再执行取决于上一次的结局。
+     *
+     * <p>成功或还没结束时不能再执行；失败或被停止后可以整体重新执行，但上一次已经写入的数据不会被清理，
+     * 重新执行会把全部表再追加一遍，所以要求调用方明确确认。</p>
+     */
+    private void requireRerunnable(FullSyncWizardDO row, FullSyncWizardCommandReqVO request) {
+        FullSyncDsRuntime.LastRun last;
+        try {
+            last = runtime.lastRun(row, row.getDsInstanceId());
+        } catch (RuntimeException failure) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对上一次执行的实例状态");
+        }
+        if (last == FullSyncDsRuntime.LastRun.SUCCEEDED) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "手动任务只做一次全量追加，上一次执行已经成功；如需再次同步请新建任务");
+        }
+        if (last == FullSyncDsRuntime.LastRun.ACTIVE) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "上一次执行尚未结束，请在同步实例中查看进度");
+        }
+        if (!Boolean.TRUE.equals(request.getRerun())) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID,
+                    "上一次执行没有成功；重新执行会把全部表再追加一遍，请先清理目标表中已写入的数据，再确认重新执行");
+        }
     }
 
     /**
@@ -410,11 +440,11 @@ public class FullSyncWizardService {
         if (realtime && !activeInstances(current).isEmpty()) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "实时同步仍在运行或正在停止，请稍后再下线");
         }
+        if (scheduleOf(current).online()) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "DolphinScheduler 上的周期调度仍在运行，请先停用周期调度");
+        }
         var prepared = prepareControl(id, request, "OFFLINE");
         try {
-            if (runtime.findSchedule(prepared).online()) {
-                throw new IllegalStateException("DS 周期调度仍在运行");
-            }
             runtime.release(prepared, false);
             if (runtime.online(prepared)) {
                 throw new IllegalStateException("DS 尚未确认工作流下线");
@@ -456,7 +486,7 @@ public class FullSyncWizardService {
     }
 
     private void requireInactive(FullSyncWizardDO row) {
-        if (runtime.findSchedule(row).online()) {
+        if (scheduleOf(row).online()) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请先关闭该工作流的周期调度");
         }
         if (!activeInstances(row).isEmpty()) {
@@ -468,66 +498,90 @@ public class FullSyncWizardService {
     public FullSyncWizardRespVO reconcile(Long id, FullSyncWizardCommandReqVO request) {
         var row = require(id);
         checkCommandRevision(row, request.getExpectedRevision());
-        boolean staleSubmission = STATUS_SUBMITTING.equals(row.getStatus()) && row.getUpdateTime() != null
-                && row.getUpdateTime().isBefore(java.time.LocalDateTime.now().minusMinutes(10));
-        if (!STATUS_UNKNOWN.equals(row.getStatus()) && !staleSubmission) {
+        if (!reconcilable(row)) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
-        var config = parseConfig(row);
-        boolean realtime = realtime(config);
         try {
-            String action = StrUtil.subBefore(row.getSubmitRequestId(), ':', false);
-            if (row.getDsWorkflowCode() == null && "PUBLISH".equals(action)) {
-                row.setDsWorkflowCode(runtime.findCreatedWorkflow(row, config));
-            }
-            if (row.getDsWorkflowCode() == null) {
-                throw new IllegalStateException("尚未确认工作流身份");
-            }
-            if ("RUN".equals(action)) {
-                Integer instanceId = runtime.findTriggeredInstance(row);
-                if (instanceId == null) {
-                    throw new IllegalStateException("尚未确认运行实例身份");
-                }
-                row.setDsInstanceId(instanceId);
-            }
-            if ("STREAM_ON".equals(action)) {
-                Integer instanceId = runtime.findTriggeredInstance(row);
-                if (instanceId != null) {
-                    row.setDsInstanceId(instanceId);
-                } else if (row.getUpdateTime() == null
-                        || row.getUpdateTime().isAfter(LocalDateTime.now().minus(STREAM_START_GRACE))) {
-                    throw new IllegalStateException("尚未确认运行实例身份");
-                }
-                // 超过等待时间仍查不到实例，说明这次启动没有生效；下次启动换新的序号，断点链不受影响。
-            }
-            boolean online = runtime.online(row);
-            if (("UNPUBLISH".equals(action) || "REVISE".equals(action)) && !online) {
-                requireInactive(row);
-                completeAsDraft(row, config, row.getStatus());
-                return get(id);
-            }
-            if ("REVISE".equals(action) && !runtime.matchesWorkflowPlan(row, config)) {
-                throw new IllegalStateException("尚未确认已发布的是当前配置");
-            }
-            boolean active;
-            if (realtime) {
-                // 实时任务没有 DS 定时调度，是否在运行只看有没有未进入停止流程的活动实例。
-                active = runtime.activeInstances(row).stream().anyMatch(instance -> !instance.stopping());
-            } else {
-                var schedule = runtime.findSchedule(row);
-                row.setDsScheduleId(schedule.id());
-                active = schedule.online();
-            }
-            if (!knownOutcome(action, online, active)) {
-                throw new IllegalStateException("DS 尚未确认请求所对应的状态");
-            }
-            config.setTaskStatus(online ? 1 : 0);
-            config.setScheduleEnabled(active);
-            complete(row, config, row.getStatus());
+            settle(row, parseConfig(row), elapsed(row, OUTCOME_GRACE));
+        } catch (ServiceException explained) {
+            throw explained;
         } catch (RuntimeException failure) {
             throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "结果仍待核对，系统未再次提交执行");
         }
         return get(id);
+    }
+
+    /** 结果待核对，或停在「提交中」太久、处理它的请求已经中断。 */
+    private static boolean reconcilable(FullSyncWizardDO row) {
+        return STATUS_UNKNOWN.equals(row.getStatus())
+                || STATUS_SUBMITTING.equals(row.getStatus()) && elapsed(row, STALE_SUBMISSION);
+    }
+
+    private static boolean elapsed(FullSyncWizardDO row, Duration duration) {
+        return row.getUpdateTime() != null && row.getUpdateTime().isBefore(LocalDateTime.now().minus(duration));
+    }
+
+    /**
+     * 按 DS 上的真实状态落定一次结果未知的操作，不重新执行写操作。
+     *
+     * @param conclusive DS 上的状态是否已是这次操作的最终结果：DS 明确拒绝了请求，或等待期已过。
+     *                   为 false 时请求可能还在路上，只接受「已经生效」，其余情况继续等待
+     */
+    private void settle(FullSyncWizardDO row, FullSyncWizardConfigVO config, boolean conclusive) {
+        String action = StrUtil.subBefore(row.getSubmitRequestId(), ':', false);
+        if (row.getDsWorkflowCode() == null && "PUBLISH".equals(action)) {
+            row.setDsWorkflowCode(runtime.findCreatedWorkflow(row, config));
+            if (row.getDsWorkflowCode() == null && conclusive) {
+                // 工作流没有建出来，回到发布前的草稿。
+                completeAsDraft(row, config, row.getStatus());
+                return;
+            }
+        }
+        if (row.getDsWorkflowCode() == null) {
+            throw pending();
+        }
+        if ("RUN".equals(action) || "STREAM_ON".equals(action)) {
+            Integer instanceId = runtime.findTriggeredInstance(row);
+            if (instanceId != null) {
+                row.setDsInstanceId(instanceId);
+            } else if (!conclusive) {
+                // 刚触发时实例可能还查不到。
+                throw pending();
+            }
+            // 确定查不到实例，说明这次触发没有生效：批任务保留上一次的实例；
+            // 实时同步下次启动换新的序号，断点链不受影响。
+        }
+        boolean online = runtime.online(row);
+        if (!online && ("UNPUBLISH".equals(action) || "REVISE".equals(action)
+                || "PUBLISH".equals(action) && conclusive)) {
+            requireInactive(row);
+            completeAsDraft(row, config, row.getStatus());
+            return;
+        }
+        if ("REVISE".equals(action) && !runtime.matchesWorkflowPlan(row, config)) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED,
+                    "DolphinScheduler 上线的不是当前配置，请先在调度器将该工作流下线，再核对结果");
+        }
+        boolean active;
+        if (realtime(config)) {
+            // 实时任务没有 DS 定时调度，是否在运行只看有没有未进入停止流程的活动实例。
+            active = runtime.activeInstances(row).stream().anyMatch(instance -> !instance.stopping());
+        } else {
+            var schedule = runtime.findSchedule(row);
+            row.setDsScheduleId(schedule.id());
+            active = schedule.online();
+        }
+        if (!knownOutcome(action, online, active) && !(conclusive && ADOPTS_REMOTE_STATE.contains(action))) {
+            throw pending();
+        }
+        config.setTaskStatus(online ? 1 : 0);
+        config.setScheduleEnabled(active);
+        complete(row, config, row.getStatus());
+    }
+
+    private static ServiceException pending() {
+        return exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "调度器尚未确认这次操作的结果，请稍后再核对；超过 "
+                + OUTCOME_GRACE.toMinutes() + " 分钟仍未生效时，任务会按调度器的当前状态恢复");
     }
 
     private boolean knownOutcome(String action, boolean online, boolean scheduleOnline) {
@@ -570,6 +624,8 @@ public class FullSyncWizardService {
         row.setRevision(row.getRevision() + 1);
         row.setSubmitRequestId(action + ":" + UUID.randomUUID());
         row.setLastError(null);
+        // 读出的行带着旧的更新时间，自动填充不会覆盖它；等待期和「提交中」超时都以这里记下的时间为准。
+        row.setUpdateTime(LocalDateTime.now());
         return row;
     }
 
@@ -608,6 +664,14 @@ public class FullSyncWizardService {
         }
         if (!result.problems().isEmpty()) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, String.join("；", result.problems()));
+        }
+    }
+
+    private FullSyncDsRuntime.Schedule scheduleOf(FullSyncWizardDO row) {
+        try {
+            return runtime.findSchedule(row);
+        } catch (RuntimeException failure) {
+            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对 DolphinScheduler 调度状态");
         }
     }
 
@@ -787,6 +851,7 @@ public class FullSyncWizardService {
         FullSyncWizardRespVO result = BeanUtils.toBean(wizard, FullSyncWizardRespVO.class);
         var config = parseConfig(wizard);
         result.setRepeatable(config.getNativePlanRepeatable());
+        result.setReconcilable(reconcilable(wizard));
         if (realtime(config)) {
             int run = wizard.getStreamRunNo() == null ? 0 : wizard.getStreamRunNo();
             result.setStreamSlotName(STREAM_NAME_PREFIX + wizard.getId());
@@ -836,6 +901,7 @@ public class FullSyncWizardService {
             current.setDsWorkflowCode(row.getDsWorkflowCode());
             current.setDsScheduleId(row.getDsScheduleId());
             current.setDsInstanceId(row.getDsInstanceId());
+            current.setUpdateTime(LocalDateTime.now());
             mapper.updateById(current);
             mapper.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate(FullSyncWizardDO.class)
                     .eq(FullSyncWizardDO::getId, row.getId()).set(FullSyncWizardDO::getLastError, null));
@@ -843,6 +909,17 @@ public class FullSyncWizardService {
     }
 
     private RuntimeException uncertain(FullSyncWizardDO row, RuntimeException failure) {
+        Integer rejection = FullSyncDsRuntime.rejectionCode(failure);
+        if (rejection != null) {
+            // DS 明确拒绝了请求，不存在迟到生效的可能：按远端现状落定，任务不必停在待核对。
+            try {
+                settle(row, parseConfig(row), true);
+                return exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED,
+                        "DolphinScheduler 拒绝了本次操作（错误码 " + rejection + "），任务已按调度器的当前状态恢复");
+            } catch (RuntimeException unreadable) {
+                // 读不到远端状态时仍按结果未知处理。
+            }
+        }
         // 外部错误可能回显任务参数，仅保留异常类别，禁止自动重试未知操作。
         String message = "运行控制结果待核对：" + failure.getClass().getSimpleName();
         transactionTemplate.executeWithoutResult(status -> {
@@ -851,6 +928,8 @@ public class FullSyncWizardService {
             current.setStatus(STATUS_UNKNOWN);
             current.setRevision(row.getRevision() + 1);
             current.setLastError(message);
+            // 等待期从失败这一刻算起。
+            current.setUpdateTime(LocalDateTime.now());
             mapper.updateById(current);
         });
         return exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, message);

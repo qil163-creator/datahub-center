@@ -31,19 +31,21 @@ JAVA_HOME = Path("/opt/java17")
 BINDINGS_FILE = Path("/opt/datahub/seatunnel/conf/connections.json")
 
 
-def product(scheme, driver, port, quotes, form="path", scope="schema", write=True, upsert=None, options=None):
+def product(scheme, driver, port, quotes, form="path", scope="schema", read=True, write=True, upsert=None,
+            options=None):
     """登记一种数据库产品。
 
     form    JDBC 地址形态，见 parse_address。
     scope   database 表示计划里的 schema 就是地址中的库名（MySQL 系）；schema 表示库名写在地址里，
             计划里的 schema 是库内的模式或属主，由绑定的 schemas 授权。
+    read    能否经 SeaTunnel 的 Jdbc 来源读取。
     write   能否用 INSERT 语句追加写入。
     upsert  周期任务按主键写入的方式：duplicate、conflict 由本程序写语句，dialect 交给 SeaTunnel 的
             方言生成（MERGE 等），None 表示只能追加。
     options 该产品必须附带的 SeaTunnel JDBC 选项。
     """
     return {"scheme": scheme, "driver": driver, "port": port, "quotes": quotes, "form": form, "scope": scope,
-            "write": write, "upsert": upsert, "options": options or {}}
+            "read": read, "write": write, "upsert": upsert, "options": options or {}}
 
 
 # 批任务的引擎进程固定使用的时区：不带时区的时间按字面值原样读写，与 Worker 所在时区无关。
@@ -68,10 +70,11 @@ PRODUCTS = {
     # Doris 目标走 Stream Load（见 doris_sink），StarRocks 的明细表支持 JDBC 追加。
     "DORIS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database", write=False),
     "STARROCKS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database"),
-    "CLICKHOUSE": product("clickhouse", "com.clickhouse.jdbc.ClickHouseDriver", 8123, BACKTICK, scope="database"),
+    # ClickHouse 只作为目标：Jdbc 来源在执行前要取结果集结构，clickhouse-jdbc 此时返回空（实测 0.5.0），
+    # 作业启动即失败。TDengine、InfluxDB 3 的驱动同样读不了，又不能写，因此没有登记。
+    "CLICKHOUSE": product("clickhouse", "com.clickhouse.jdbc.ClickHouseDriver", 8123, BACKTICK, scope="database",
+                          read=False),
     "HIVE": product("hive2", "org.apache.hive.jdbc.HiveDriver", 10000, BACKTICK, scope="database", write=False),
-    "TDENGINE": product("taos-ws", "com.taosdata.jdbc.ws.WebSocketDriver", 6041, BACKTICK, scope="database",
-                        write=False),
     "POSTGRESQL": product("postgresql", POSTGRESQL_DRIVER, 5432, DOUBLE_QUOTE, upsert="conflict"),
     # Greenplum 的 ON CONFLICT 依赖版本和分布键，只追加。
     "GREENPLUM": product("postgresql", POSTGRESQL_DRIVER, 5432, DOUBLE_QUOTE),
@@ -89,8 +92,6 @@ PRODUCTS = {
     "SQLSERVER2000": product("sqlserver", SQLSERVER_DRIVER, 1433, BRACKETS, form="sqlserver"),
     "SYBASE": product("sybase", "com.sybase.jdbc4.jdbc.SybDriver", 5000, BRACKETS, form="sybase"),
     "SQLITE3": product("sqlite", "org.sqlite.JDBC", 0, DOUBLE_QUOTE, form="sqlite", upsert="conflict"),
-    "INFLUXDB3": product("arrow-flight-sql", "org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver", 8181,
-                         DOUBLE_QUOTE, form="flight", write=False),
 }
 # Doris 目标：数据经 FE 的 HTTP 端口 Stream Load 导入，绑定里的 JDBC 地址只用来核对库名和查询端口。
 DORIS = "DORIS"
@@ -227,6 +228,7 @@ def validate_plan(plan):
             raise InvalidPlan("同步计划的数据源编号无效")
         name = plan[side + "Product"]
         if (not isinstance(name, str) or name not in PRODUCTS
+                or side == "source" and not PRODUCTS[name]["read"]
                 or side == "target" and name != DORIS and not PRODUCTS[name]["write"]):
             raise InvalidPlan("同步计划的数据库产品无效")
         if not identifier(plan[side + "Schema"]) or not identifier(plan[side + "Table"]):
@@ -646,7 +648,6 @@ def parse_address(name, spec, url, schema):
 
     path       jdbc:<前缀>://主机[:端口]/<库>[?参数]
     dm         jdbc:dm://主机[:端口][/<库>][?参数]
-    flight     jdbc:arrow-flight-sql://主机:端口/?database=<库>
     oracle     jdbc:oracle:thin:@主机:端口:SID 或 jdbc:oracle:thin:@//主机:端口/服务名
     sqlserver  jdbc:sqlserver://主机[:端口];databaseName=<库>[;参数]
     sybase     jdbc:sybase:Tds:主机:端口/<库>[?参数]
@@ -702,12 +703,7 @@ def parse_address(name, spec, url, schema):
     if spec["scheme"] in MYSQL_PROTOCOL and keys & SESSION_KEYS:
         raise InvalidPlan("Worker JDBC 地址不能设置时区、会话变量或关闭截断检查的参数")
     database = unquote(address.path, errors="strict")[1:]
-    if form == "flight":
-        values = [value for key, value in parse_qsl(address.query) if key.lower() == "database"]
-        if address.path not in ("", "/") or len(values) != 1 or not identifier(values[0]):
-            raise mismatch
-        database = values[0]
-    elif form == "path" and (not address.path.startswith("/") or not database):
+    if form == "path" and (not address.path.startswith("/") or not database):
         raise mismatch
     if spec["scope"] == "database" and database != schema:
         raise mismatch

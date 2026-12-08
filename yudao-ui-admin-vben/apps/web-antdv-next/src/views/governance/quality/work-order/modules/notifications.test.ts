@@ -2,7 +2,7 @@ import type { App } from 'vue';
 
 import type { WorkOrderNotify } from '#/api/governance/quality/workorder-notify';
 
-import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue';
 
 import { confirm } from '@vben/common-ui';
 
@@ -32,7 +32,38 @@ vi.mock('@vben/access', () => ({
       codes.some((code) => harness.access.codes.includes(code)),
   }),
 }));
-vi.mock('@vben/common-ui', () => ({ confirm: vi.fn() }));
+vi.mock('@vben/common-ui', () => ({
+  confirm: vi.fn(),
+  useVbenModal: (options: { onOpenChange: (open: boolean) => void }) => {
+    const visible = ref(false);
+    const set = (open: boolean) => {
+      if (visible.value === open) return;
+      visible.value = open;
+      options.onOpenChange(open);
+    };
+    return [
+      defineComponent({
+        setup:
+          (_, { slots }) =>
+          () =>
+            visible.value
+              ? h('section', [
+                  slots.default?.(),
+                  slots['prepend-footer']?.(),
+                  slots['append-footer']?.(),
+                ])
+              : null,
+      }),
+      {
+        open: () => set(true),
+        close: () => set(false),
+        setState: (state: { isOpen?: boolean }) => {
+          if (state.isOpen !== undefined) set(state.isOpen);
+        },
+      },
+    ];
+  },
+}));
 vi.mock('@vben/utils', () => ({
   formatDateTime: String,
 }));
@@ -42,11 +73,14 @@ vi.mock('#/api/governance/quality/workorder-notify', () => ({
   reviewWorkOrderNotify: vi.fn(),
   authorizeWorkOrderNotifyRetry: vi.fn(),
 }));
-vi.mock('#/components/table-action', async () => ({
-  ACTION_ICON: (await import('#/components/table-action/icons')).ACTION_ICON,
-  TableAction: (await import('#/components/table-action/testing'))
-    .TableActionStub,
-}));
+vi.mock('#/components/table-action', async () => {
+  const icons = await import('#/components/table-action/icons');
+  const testing = await import('#/components/table-action/testing');
+  return {
+    ACTION_ICON: icons.ACTION_ICON,
+    TableAction: testing.TableActionStub,
+  };
+});
 vi.mock('antdv-next', () => {
   const slot = (tag: string) =>
     defineComponent({
@@ -69,21 +103,27 @@ vi.mock('antdv-next', () => {
               emit('update:value', (event.target as HTMLInputElement).value),
           }),
     });
+  const labelled = (tag: string) =>
+    defineComponent({
+      props: ['label'],
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(tag, [props.label, slots.default?.()]),
+    });
   return {
     Button: slot('button'),
     Tag: slot('span'),
+    Spin: slot('span'),
+    Descriptions: labelled('div'),
+    DescriptionsItem: labelled('div'),
+    Form: labelled('form'),
+    FormItem: labelled('div'),
     Input: input('input'),
     TextArea: input('textarea'),
     Alert: defineComponent({
       props: ['message'],
       setup: (props) => () => h('p', props.message),
-    }),
-    Modal: defineComponent({
-      props: ['open'],
-      setup:
-        (props, { slots }) =>
-        () =>
-          props.open ? h('section', slots.default?.()) : null,
     }),
     Select: defineComponent({
       props: ['value', 'options'],

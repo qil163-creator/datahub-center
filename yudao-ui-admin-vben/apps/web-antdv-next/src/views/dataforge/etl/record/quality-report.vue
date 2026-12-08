@@ -9,7 +9,18 @@ import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore } from '@vben/stores';
 
-import { Alert, Button, DatePicker, Input, Modal, Spin } from 'antdv-next';
+import {
+  Alert,
+  Button,
+  DatePicker,
+  Descriptions,
+  DescriptionsItem,
+  Form,
+  FormItem,
+  Input,
+  Modal,
+  Spin,
+} from 'antdv-next';
 
 import {
   createEtlQualityWorkOrder,
@@ -154,65 +165,75 @@ onBeforeUnmount(invalidate);
 </script>
 
 <template>
-  <section
-    v-if="canRead"
-    class="mb-4 rounded border p-3"
-    aria-label="治理报告与工单"
-  >
-    <div class="mb-2 flex items-center justify-between">
-      <strong>治理报告与整改工单</strong>
-      <Button
-        size="small"
-        :loading="loading"
-        :disabled="creating"
-        @click="loadReport"
-      >
-        <template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>
-        重新查询报告
-      </Button>
-    </div>
+  <section v-if="canRead" class="mb-4" aria-label="治理报告与工单">
     <Spin :spinning="loading">
-      <div v-if="report" class="space-y-2">
-        <p>
-          报告 #{{ report.reportId }} · 执行 {{ report.runId }} · 节点
-          {{ report.nodeId }} · 批次 {{ report.batchId }}
-        </p>
-        <p>
-          总行数 {{ report.totalCount }} · 合格 {{ report.passCount }} · 警告
-          {{ report.warnCount }} · 不合格 {{ report.rejectCount }}
-        </p>
-        <p
-          v-if="report.workOrderId !== undefined && report.workOrderId !== null"
-        >
-          整改工单 #{{ report.workOrderId }}
-          <Button
-            v-if="canOpenOrder"
-            type="link"
-            size="small"
-            @click="openWorkOrder"
-          >
-            <template #icon><IconifyIcon icon="lucide:eye" /></template>
-            查看工单详情
+      <Descriptions
+        title="治理报告与整改工单"
+        bordered
+        size="small"
+        :column="2"
+      >
+        <template #extra>
+          <Button :loading="loading" :disabled="creating" @click="loadReport">
+            <template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>
+            重新查询报告
           </Button>
-        </p>
-        <Button
-          v-else-if="canCreate"
-          size="small"
-          :disabled="loading || needsConfirmation"
-          @click="openCreate"
-        >
-          <template #icon><IconifyIcon icon="lucide:plus" /></template>
-          创建整改工单
-        </Button>
-      </div>
+        </template>
+        <template v-if="report">
+          <DescriptionsItem label="报告编号">
+            {{ report.reportId }}
+          </DescriptionsItem>
+          <DescriptionsItem label="执行编号">
+            {{ report.runId }}
+          </DescriptionsItem>
+          <DescriptionsItem label="节点">
+            {{ report.nodeId }}
+          </DescriptionsItem>
+          <DescriptionsItem label="批次">
+            {{ report.batchId }}
+          </DescriptionsItem>
+          <DescriptionsItem label="总行数">
+            {{ report.totalCount }}
+          </DescriptionsItem>
+          <DescriptionsItem label="合格 / 警告 / 不合格">
+            {{ report.passCount }} / {{ report.warnCount }} /
+            {{ report.rejectCount }}
+          </DescriptionsItem>
+          <DescriptionsItem label="整改工单" :span="2">
+            <template
+              v-if="
+                report.workOrderId !== undefined && report.workOrderId !== null
+              "
+            >
+              #{{ report.workOrderId }}
+              <Button
+                v-if="canOpenOrder"
+                type="link"
+                size="small"
+                @click="openWorkOrder"
+              >
+                <template #icon><IconifyIcon icon="lucide:eye" /></template>
+                查看工单详情
+              </Button>
+            </template>
+            <Button
+              v-else-if="canCreate"
+              size="small"
+              :disabled="loading || needsConfirmation"
+              @click="openCreate"
+            >
+              <template #icon><IconifyIcon icon="lucide:plus" /></template>
+              创建整改工单
+            </Button>
+            <template v-else>-</template>
+          </DescriptionsItem>
+        </template>
+      </Descriptions>
     </Spin>
-    <p class="mt-2 text-xs text-muted-foreground">
-      ETL 内联工单默认由创建人负责，可转派并提交源端整改说明；当前尚未接入 ETL
-      复检证据，提交后停留待复检，不能验收关闭。
-    </p>
     <Modal
       :open="formVisible"
       title="创建 ETL 整改工单"
+      :width="640"
       :confirm-loading="creating"
       :ok-button-props="{ disabled: creating || loading || needsConfirmation }"
       :cancel-button-props="{ disabled: creating }"
@@ -227,29 +248,48 @@ onBeforeUnmount(invalidate);
         class="mb-3"
         type="warning"
         :message="createError"
+        show-icon
       />
-      <div class="space-y-3">
-        <label class="block">工单名称<Input
+      <Form
+        class="mt-4"
+        layout="horizontal"
+        :label-col="{ style: { width: '130px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="工单名称" required>
+          <Input
             v-model:value="orderName"
+            placeholder="请输入工单名称"
             :maxlength="256"
             :disabled="creating"
-        /></label>
-        <label class="block">问题说明<Input.TextArea
+          />
+        </FormItem>
+        <FormItem label="问题说明">
+          <Input.TextArea
             v-model:value="description"
+            placeholder="请输入问题说明"
             :maxlength="1024"
             :rows="3"
             :disabled="creating"
-        /></label>
-        <label class="block">整改截止时间<DatePicker
+          />
+        </FormItem>
+        <FormItem label="整改截止时间">
+          <DatePicker
             v-model:value="deadline"
+            class="w-full"
             show-time
             :disabled="creating"
-        /></label>
-        <Button v-if="needsConfirmation" :loading="loading" @click="loadReport">
-          <template #icon><IconifyIcon icon="lucide:shield-check" /></template>
-          确认创建结果
-        </Button>
-      </div>
+          />
+        </FormItem>
+        <FormItem v-if="needsConfirmation" label=" " :colon="false">
+          <Button :loading="loading" @click="loadReport">
+            <template #icon>
+              <IconifyIcon icon="lucide:shield-check" />
+            </template>
+            确认创建结果
+          </Button>
+        </FormItem>
+      </Form>
     </Modal>
     <WorkOrderResolution ref="resolution" />
   </section>

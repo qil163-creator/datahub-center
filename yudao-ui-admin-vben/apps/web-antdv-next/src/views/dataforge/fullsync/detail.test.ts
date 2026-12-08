@@ -81,11 +81,14 @@ beforeEach(async () => {
     routes: [{ path: '/full-sync/detail/:id', component: Detail }],
   });
   await router.push('/full-sync/detail/20');
-  host = document.body.appendChild(document.createElement('div'));
+  host = document.createElement('div');
+  document.body.append(host);
   app = createApp(RouterView);
   app.use(router);
   app.mount(host);
-  await vi.waitFor(() => expect(host.querySelector('[aria-label="多表映射分页"]')).not.toBeNull());
+  await vi.waitFor(() => {
+    if (!host.querySelector('[aria-label="多表映射分页"]')) throw new Error('多表映射分页尚未渲染');
+  });
 });
 afterEach(() => { app.unmount(); host.remove(); });
 
@@ -97,9 +100,9 @@ function click(label: string) {
 
 async function expectPage(page: number, first: number, last: number, task = '20') {
   await vi.waitFor(() => {
-    const pager = host.querySelector('[aria-label="多表映射分页"]');
-    expect(pager?.getAttribute('data-current')).toBe(String(page));
-    expect(pager?.getAttribute('data-total')).toBe('79');
+    const pager = host.querySelector<HTMLElement>('[aria-label="多表映射分页"]');
+    expect(pager?.dataset.current).toBe(String(page));
+    expect(pager?.dataset.total).toBe('79');
     const rows = [...host.querySelectorAll('tbody tr.ant-table-row')].map((row) => [
       row.children[0]?.textContent?.trim(), row.children[1]?.textContent?.trim(),
     ]);
@@ -142,9 +145,9 @@ it('追加字段独立分页，零小数位和零默认值按原值显示，换�
   click('追加字段');
   const assertFields = async (page: number, first: number, last: number) => {
     await vi.waitFor(() => {
-      const pager = host.querySelector('[aria-label="追加字段分页"]');
-      expect(pager?.getAttribute('data-current')).toBe(String(page));
-      expect(pager?.getAttribute('data-total')).toBe('24');
+      const pager = host.querySelector<HTMLElement>('[aria-label="追加字段分页"]');
+      expect(pager?.dataset.current).toBe(String(page));
+      expect(pager?.dataset.total).toBe('24');
       const rows = [...host.querySelectorAll('tbody tr.ant-table-row')];
       expect(rows.map((r) => [...r.children].map((td) => td.textContent?.trim()))).toEqual(
         Array.from({ length: last - first + 1 }, (_, i) => {
@@ -194,20 +197,19 @@ it('在第二页查看指定映射的配置详情并关闭，保留当前页', a
   const content = () => dialog.textContent ?? '';
   expect(content()).toContain('source_20_11');
   expect(content()).toContain('ods_sample');
-  const partition = dialogButton('查看分区规则');
-  const bucket = dialogButton('查看分桶规则');
+  expect(dialogButton('查看分桶规则')).toBeDefined();
   expect(content()).not.toContain('p_first');
-  partition.click();
+  dialogButton('查看分区规则').click();
   await vi.waitFor(() => expect(content()).toContain('p_first'));
   expect(content()).toContain('sample_date');
   expect(content()).toContain('2026-01-01');
   expect(content()).not.toContain('site_id');
-  bucket.click();
+  dialogButton('查看分桶规则').click();
   await vi.waitFor(() => expect(content()).toContain('site_id'));
   expect(content()).toContain('sample_id');
   expect(content()).toContain('BUCKETS 8');
   expect(content()).toContain('p_first');
-  partition.click();
+  dialogButton('查看分区规则').click();
   await vi.waitFor(() => expect(content()).not.toContain('p_first'));
   expect(content()).toContain('site_id');
   dialog.querySelector<HTMLButtonElement>('.ant-modal-close')!.click();

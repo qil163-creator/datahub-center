@@ -20,7 +20,9 @@ const harness = vi.hoisted(() => ({
   run: vi.fn(),
   publish: vi.fn(),
   unpublish: vi.fn(),
+  reconcile: vi.fn(),
   error: vi.fn(),
+  warning: vi.fn(),
   success: vi.fn(),
   remove: vi.fn(),
   clear: vi.fn(),
@@ -44,7 +46,7 @@ vi.mock('#/api/dataforge/fullsync', async (importOriginal) => ({
   ...await importOriginal<typeof import('#/api/dataforge/fullsync')>(),
   publishWizard: harness.publish,
   unpublishWizard: harness.unpublish,
-  reconcileWizard: vi.fn(),
+  reconcileWizard: harness.reconcile,
   runWizardOnce: harness.run,
   scheduleWizard: harness.schedule,
   streamWizard: harness.stream,
@@ -80,7 +82,7 @@ vi.mock('antdv-next', () => {
   return {
     Alert: Container, Button, Dropdown: Container, Input: Container, Menu: Container,
     MenuItem: Button, Select: Container, Switch, Tooltip: Container,
-    message: { success: harness.success, error: harness.error },
+    message: { success: harness.success, error: harness.error, warning: harness.warning },
     Modal: { confirm: (options: any) => { harness.confirm = options; } },
   };
 });
@@ -319,6 +321,57 @@ describe('整库同步列表运行状态', () => {
 
     expect(harness.run).toHaveBeenCalledWith(row.id, row.revision);
     expect(harness.schedule).not.toHaveBeenCalled();
+  });
+
+  describe('执行过的手动任务', () => {
+    // 手动任务只做一次全量追加；901 是上一次执行产生的调度实例。
+    const executed = {
+      ...published,
+      dsWorkflowCode: '501',
+      dsInstanceId: 901,
+      repeatable: false,
+      config: { ...published.config, executionMethod: 'MANUAL' },
+    };
+    beforeEach(async () => {
+      harness.page.mockResolvedValue({ list: [executed], total: 1 });
+      harness.run.mockResolvedValue(executed);
+      await refresh();
+    });
+
+    it('上次失败时，确认后带确认标记重新执行，并提醒目标数据不会自动清理', async () => {
+      instanceStatus('FAILURE');
+
+      expect(menuItem('执行一次').disabled).toBe(false);
+      menuItem('执行一次').click();
+      await vi.waitFor(() => expect(harness.confirm).toBeDefined());
+      expect(harness.instance).toHaveBeenCalledWith(executed.id, 901, { silentError: true });
+      expect(harness.confirm.content).toContain('再追加一遍');
+      await harness.confirm.onOk();
+
+      expect(harness.run).toHaveBeenCalledWith(executed.id, executed.revision, true);
+    });
+
+    it('上次已成功或仍在运行时不再执行，只说明原因', async () => {
+      for (const [status, reason] of [['SUCCESS', '已经成功'], ['RUNNING', '尚未结束']] as const) {
+        instanceStatus(status);
+        menuItem('执行一次').click();
+        await vi.waitFor(() =>
+          expect(harness.warning).toHaveBeenCalledWith(expect.stringContaining(reason)));
+      }
+
+      expect(harness.confirm).toBeUndefined();
+      expect(harness.run).not.toHaveBeenCalled();
+    });
+
+    it('读不到上次实例时仍可确认重新执行，由服务端判断', async () => {
+      harness.instance.mockRejectedValue(new Error('实例已被清理'));
+
+      menuItem('执行一次').click();
+      await vi.waitFor(() => expect(harness.confirm).toBeDefined());
+      await harness.confirm.onOk();
+
+      expect(harness.run).toHaveBeenCalledWith(executed.id, executed.revision, true);
+    });
   });
 
   it('发现最新配置已改为手动执行时，刷新并禁用调度开关', async () => {
@@ -646,6 +699,25 @@ describe('整库同步列表行操作', () => {
     }
     expect(harness.confirm).toBeUndefined();
     expect(harness.remove).not.toHaveBeenCalled();
+  });
+
+  it('长时间停在提交中的任务按服务端标记提供核对结果，刚提交的不提供', async () => {
+    const stuck = { ...published, id: '4', status: 'SUBMITTING', dsWorkflowCode: '504', reconcilable: true };
+    const tasks = [stuck, { ...stuck, id: '5', reconcilable: false }];
+    harness.page.mockResolvedValue({ list: tasks, total: tasks.length });
+    harness.reconcile.mockResolvedValue({ ...stuck, status: 'SUBMITTED', reconcilable: false });
+    await refresh();
+
+    const menus = [...host.querySelectorAll('.test-row-actions')].map((group) =>
+      [...group.querySelectorAll<HTMLButtonElement>('[data-more-action]')].map((item) => item.textContent));
+    expect(menus[0]).toContain('核对结果');
+    expect(menus[1]).not.toContain('核对结果');
+
+    menuItem('核对结果').click();
+    await harness.confirm.onOk();
+
+    expect(harness.reconcile).toHaveBeenCalledWith('4', published.revision);
+    expect(harness.success).toHaveBeenCalledWith('任务状态已恢复');
   });
 
   it('删除权限撤销后已有确认框不能提交，刷新后隐藏删除操作', async () => {

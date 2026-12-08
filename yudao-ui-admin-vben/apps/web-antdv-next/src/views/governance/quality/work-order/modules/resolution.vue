@@ -22,10 +22,16 @@ import { formatDateTime } from '@vben/utils';
 import {
   Alert,
   Button,
+  Checkbox,
   DatePicker,
+  Descriptions,
+  DescriptionsItem,
+  Form,
+  FormItem,
   Input,
   Select,
   Spin,
+  Table,
   Tag,
   TextArea,
 } from 'antdv-next';
@@ -41,6 +47,10 @@ import {
   submitWorkOrderResolution,
 } from '#/api/governance/quality/workorder';
 
+import {
+  GOVERNANCE_ANTD_FORM_LABEL_COL,
+  GOVERNANCE_ANTD_FORM_WRAPPER_COL,
+} from '../../../common/form-layout';
 import { createWorkOrderRequestGuard } from '../use-work-order-request';
 import WorkOrderNotifications from './notifications.vue';
 import {
@@ -53,6 +63,8 @@ import {
   STATUS_LABELS,
   SUBMISSION_LABELS,
 } from './resolution-state';
+
+import '../../../common/custom-modal-form.css';
 
 const emit = defineEmits<{ saved: [] }>();
 const access = useAccessStore();
@@ -121,7 +133,6 @@ type Pending = Omit<QualityWorkOrderApi.Command, 'requestId'> & {
   operation: Operation;
 };
 const pending = ref<Pending>();
-const receipt = ref<QualityWorkOrderApi.Recheck>();
 const requests = createWorkOrderRequestGuard();
 let generation = 0;
 const commands = createCommandTracker(() => `${identity()}:${generation}`);
@@ -166,6 +177,36 @@ const canEtlReplay = computed(
 const conclusion = computed(() =>
   order.value ? acceptance(order.value) : undefined,
 );
+const recheckColumns = computed(() => [
+  { title: '轮次', key: 'attemptNo', width: 76 },
+  { title: '质检实例', key: 'instanceId', width: 110 },
+  { title: '复检状态', key: 'status', width: 130 },
+  { title: '可比性', key: 'comparable', width: 140 },
+  { title: '判定凭证', key: 'evidence' },
+  { title: '发起时间', key: 'requestedAt', width: 165 },
+  { title: '结束时间', key: 'finishedAt', width: 165 },
+  // 只有存在失败原因的轮次时才占用一列
+  ...(order.value?.currentSubmission?.rechecks?.some(
+    (attempt) => attempt.lastError,
+  )
+    ? [{ title: '错误信息', key: 'lastError', width: 220 }]
+    : []),
+]);
+const historyColumns = [
+  { title: '操作时间', key: 'createTime', width: 170 },
+  { title: '操作', key: 'actionType', width: 150 },
+  { title: '状态变更', key: 'status', width: 190 },
+  { title: '原因', key: 'reason' },
+];
+function asRecheck(record: object) {
+  return record as QualityWorkOrderApi.Recheck;
+}
+function asAction(record: object) {
+  return record as QualityWorkOrderApi.Action;
+}
+function statusLabel(status?: string) {
+  return STATUS_LABELS[status ?? '']?.[0] ?? status ?? '-';
+}
 const typeOptions = computed(() =>
   Object.entries(SUBMISSION_LABELS).map(([value, label]) => ({
     value,
@@ -183,7 +224,6 @@ function reset() {
   order.value = undefined;
   orderId.value = undefined;
   pending.value = undefined;
-  receipt.value = undefined;
   error.value = '';
   note.value = '';
   loading.value = false;
@@ -210,9 +250,7 @@ function reset() {
 }
 const [Modal, modalApi] = useVbenModal({
   title: '工单处理与复检记录',
-  class: 'w-[880px]',
-  contentClass: 'bg-muted/40 p-4 sm:p-5',
-  footerClass: 'px-4 sm:px-5',
+  class: 'w-[960px]',
   cancelText: '关闭',
   showConfirmButton: false,
   onOpenChange(isOpen: boolean) {
@@ -480,7 +518,6 @@ async function send(
     if (!current() || !result) return;
     pending.value = undefined;
     order.value = result;
-    receipt.value = result.recheckAttempt;
     if (command.operation === 'reopen') {
       note.value = '工单已重新打开，责任人可继续办理。';
     } else if (command.operation === 'extend') {
@@ -488,7 +525,10 @@ async function send(
       deadlineBasis.value = '';
       note.value = '整改截止时间已更新。';
     } else if (command.operation === 'recheck') {
-      note.value = '复检已提交，运行完成和可比性判定前不视为通过。';
+      const attempt = result.recheckAttempt;
+      note.value = attempt
+        ? `复检已提交，本次命令回执：第 ${attempt.attemptNo} 轮 · 实例 ${attempt.instanceId ?? '-'}。运行完成和可比性判定前不视为通过。`
+        : '复检已提交，运行完成和可比性判定前不视为通过。';
     } else if (command.confirmAction === 'RETURN') {
       note.value = '已退回整改，原因已记录。';
     } else if (result.closeType) {
@@ -535,21 +575,22 @@ onBeforeUnmount(() => {
 
 <template>
   <Modal>
-    <div class="space-y-4" aria-label="工单处理">
-      <div v-if="loading" class="loading-state" role="status">
-        <Spin size="small" />
-        正在读取最新工单
+    <div class="mx-4" aria-label="工单处理">
+      <div v-if="loading" class="flex justify-center py-8" role="status">
+        <Spin aria-label="正在读取最新工单" />
       </div>
       <Alert
         v-if="error"
+        class="mb-3"
         role="alert"
         type="warning"
         :title="error"
         show-icon
       />
-      <Alert v-if="note" type="info" :title="note" show-icon />
+      <Alert v-if="note" class="mb-3" type="info" :title="note" show-icon />
       <Button
         v-if="pending"
+        class="mb-3"
         data-action="retry"
         :loading="busy"
         :disabled="busy || loading"
@@ -560,19 +601,11 @@ onBeforeUnmount(() => {
       </Button>
 
       <template v-if="order">
-        <section class="resolution-panel" aria-label="工单概况">
-          <div class="summary-header">
-            <span class="summary-icon">
-              <IconifyIcon icon="lucide:clipboard-list" aria-hidden="true" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <p class="muted text-xs">
-                工单 {{ order.orderCode || `#${order.id}` }}
-              </p>
-              <h3 class="summary-title">
-                {{ order.orderName || '未命名工单' }}
-              </h3>
-            </div>
+        <Descriptions bordered size="small" :column="2">
+          <DescriptionsItem label="工单编号">
+            {{ order.orderCode || order.id }}
+          </DescriptionsItem>
+          <DescriptionsItem label="工单状态">
             <Tag
               class="m-0!"
               :color="STATUS_LABELS[order.orderStatus ?? '']?.[1]"
@@ -583,157 +616,181 @@ onBeforeUnmount(() => {
                 '状态未知'
               }}
             </Tag>
-          </div>
-          <dl class="summary-meta">
-            <div>
-              <dt>工单版本</dt>
-              <dd>{{ order.lockVersion }}</dd>
-            </div>
-            <div v-if="order.deadline">
-              <dt>整改截止时间</dt>
-              <dd class="tabular-nums">{{ formatDateTime(order.deadline) }}</dd>
-            </div>
-            <div v-if="order.closeType">
-              <dt>关闭结论</dt>
-              <dd>{{ CLOSE_LABELS[order.closeType] ?? order.closeType }}</dd>
-            </div>
-          </dl>
-        </section>
+          </DescriptionsItem>
+          <DescriptionsItem label="工单名称" :span="2">
+            {{ order.orderName || '未命名工单' }}
+          </DescriptionsItem>
+          <DescriptionsItem label="整改截止时间">
+            {{ order.deadline ? formatDateTime(order.deadline) : '-' }}
+          </DescriptionsItem>
+          <DescriptionsItem label="工单版本">
+            {{ order.lockVersion }}
+          </DescriptionsItem>
+          <DescriptionsItem v-if="order.closeType" label="关闭结论" :span="2">
+            {{ CLOSE_LABELS[order.closeType] ?? order.closeType }}
+          </DescriptionsItem>
+        </Descriptions>
 
         <Alert
           v-if="order.lastError"
+          class="mt-3"
           type="warning"
           :title="order.lastError"
           show-icon
         />
         <Alert
           v-if="isEtlInline"
+          class="mt-3"
           type="info"
           title="ETL 工单通过受控回放完成复检：回放会覆盖原目标批次并保留历史证据，治理服务核验原始全量身份、每个目标批次和真实质检实例后才允许验收。"
           show-icon
         />
-        <section
-          v-if="isEtlInline && order.etlReport"
-          class="resolution-panel space-y-2"
-        >
-          <h4 class="section-title">
-            ETL 治理报告 #{{ order.etlReport.reportId }}
-          </h4>
-          <p class="muted">
-            执行 {{ order.etlReport.runId }} · 节点
-            {{ order.etlReport.nodeId }} · 批次 {{ order.etlReport.batchId }}
-          </p>
-          <p>
-            总行数 {{ order.etlReport.totalCount }} · 合格
-            {{ order.etlReport.passCount }} · 警告
-            {{ order.etlReport.warnCount }} · 不合格
-            {{ order.etlReport.rejectCount }}
-          </p>
-          <p class="muted">执行计划 {{ order.etlReport.planHash }}</p>
-          <p v-if="order.etlReport.identityHash" class="muted">
-            原始全量身份摘要 {{ order.etlReport.identityHash }}
-          </p>
-        </section>
         <Alert
           v-if="!hasBaseline && !isEtlInline"
+          class="mt-3"
           type="info"
           title="本工单无检测基线，可提交说明或申请例外；这两类结论不代表质量通过。"
           show-icon
         />
 
-        <section
-          v-if="canSubmit"
-          class="resolution-panel space-y-4"
-          aria-label="提交整改"
-        >
-          <h4 class="section-title">提交整改</h4>
-          <div class="form-grid">
-            <label class="field">整改类型<Select
-                v-model:value="form.type"
-                aria-label="整改类型"
-                class="w-full"
-                :options="typeOptions"
-                :disabled="busy || !!pending"
-            /></label>
-            <label class="field">证据引用（选填）<Input
-                v-model:value="form.evidenceRef"
-                aria-label="证据引用"
-                :maxlength="512"
-                :disabled="busy || !!pending"
-            /></label>
-            <label class="field form-full">{{
-                form.type === 'EXCEPTION'
-                  ? '例外依据（必填）'
-                  : '整改或说明内容（必填）'
-              }}<TextArea
+        <template v-if="isEtlInline && order.etlReport">
+          <div class="governance-modal-section">ETL 治理报告</div>
+          <Descriptions bordered size="small" :column="2">
+            <DescriptionsItem label="报告编号">
+              {{ order.etlReport.reportId }}
+            </DescriptionsItem>
+            <DescriptionsItem label="执行编号">
+              {{ order.etlReport.runId }}
+            </DescriptionsItem>
+            <DescriptionsItem label="节点">
+              {{ order.etlReport.nodeId }}
+            </DescriptionsItem>
+            <DescriptionsItem label="批次">
+              {{ order.etlReport.batchId }}
+            </DescriptionsItem>
+            <DescriptionsItem label="总行数">
+              {{ order.etlReport.totalCount }}
+            </DescriptionsItem>
+            <DescriptionsItem label="合格 / 警告 / 不合格">
+              {{ order.etlReport.passCount }} /
+              {{ order.etlReport.warnCount }} /
+              {{ order.etlReport.rejectCount }}
+            </DescriptionsItem>
+            <DescriptionsItem label="执行计划" :span="2">
+              <span class="break-all">{{ order.etlReport.planHash }}</span>
+            </DescriptionsItem>
+            <DescriptionsItem
+              v-if="order.etlReport.identityHash"
+              label="原始全量身份摘要"
+              :span="2"
+            >
+              <span class="break-all">{{ order.etlReport.identityHash }}</span>
+            </DescriptionsItem>
+          </Descriptions>
+        </template>
+
+        <template v-if="canSubmit">
+          <div class="governance-modal-section">提交整改</div>
+          <Form
+            aria-label="提交整改"
+            layout="horizontal"
+            :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+            :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
+          >
+            <div class="grid grid-cols-2 gap-x-4">
+              <FormItem label="整改类型" required>
+                <Select
+                  v-model:value="form.type"
+                  aria-label="整改类型"
+                  class="w-full"
+                  :options="typeOptions"
+                  :disabled="busy || !!pending"
+                />
+              </FormItem>
+              <FormItem label="证据引用">
+                <Input
+                  v-model:value="form.evidenceRef"
+                  aria-label="证据引用"
+                  placeholder="请输入证据引用"
+                  :maxlength="512"
+                  :disabled="busy || !!pending"
+                />
+              </FormItem>
+            </div>
+            <FormItem
+              :label="form.type === 'EXCEPTION' ? '例外依据' : '整改内容'"
+              required
+            >
+              <TextArea
                 v-model:value="form.content"
                 aria-label="整改内容"
+                :placeholder="
+                  form.type === 'EXCEPTION'
+                    ? '请输入例外依据'
+                    : '请输入整改或说明内容'
+                "
                 :rows="3"
                 :maxlength="2000"
                 :disabled="busy || !!pending"
-            /></label>
-            <template v-if="form.type === 'PLATFORM_REPAIR'">
-              <label class="field">成功修复单编号<Input
-                  v-model:value="form.repairOrderId"
-                  aria-label="修复单编号"
-                  :maxlength="19"
-                  :disabled="busy || !!pending"
-              /></label>
-              <p class="muted form-full text-xs">
-                从修复工单页面复制编号。服务端核对本工单问题对象、审批通过且执行成功；绑定后仍须复检。
-              </p>
-            </template>
-            <template v-if="form.type === 'EXCEPTION'">
-              <label class="field">例外范围（必填）<TextArea
+              />
+            </FormItem>
+            <FormItem
+              v-if="form.type === 'PLATFORM_REPAIR'"
+              label="修复单编号"
+              required
+            >
+              <Input
+                v-model:value="form.repairOrderId"
+                aria-label="修复单编号"
+                placeholder="请输入已执行成功的修复工单编号"
+                :maxlength="19"
+                :disabled="busy || !!pending"
+              />
+            </FormItem>
+            <div v-if="form.type === 'EXCEPTION'" class="grid grid-cols-2 gap-x-4">
+              <FormItem label="例外范围" required>
+                <TextArea
                   v-model:value="form.exceptionScope"
                   aria-label="例外范围"
+                  placeholder="请输入例外范围"
+                  :auto-size="{ minRows: 1, maxRows: 4 }"
                   :maxlength="512"
                   :disabled="busy || !!pending"
-              /></label>
-              <label class="field">例外到期时间（必填）<DatePicker
+                />
+              </FormItem>
+              <FormItem label="例外到期时间" required>
+                <DatePicker
                   v-model:value="expiry"
                   aria-label="例外到期时间"
                   show-time
                   class="w-full"
                   :disabled="busy || !!pending"
-              /></label>
-            </template>
-          </div>
-          <div class="flex justify-end">
-            <Button
-              data-action="submit"
-              type="primary"
-              :disabled="busy || !!pending"
-              @click="send('submit')"
-            >
-              <template #icon><IconifyIcon icon="lucide:send" /></template>
-              提交整改
-            </Button>
-          </div>
-        </section>
+                />
+              </FormItem>
+            </div>
+            <div class="flex justify-end">
+              <Button
+                data-action="submit"
+                type="primary"
+                :disabled="busy || !!pending"
+                @click="send('submit')"
+              >
+                <template #icon><IconifyIcon icon="lucide:send" /></template>
+                提交整改
+              </Button>
+            </div>
+          </Form>
+        </template>
 
-        <section
-          v-if="order.currentSubmission"
-          class="resolution-panel space-y-4"
-          aria-label="当前整改提交"
-        >
-          <div class="section-header">
-            <h4 class="section-title">当前整改提交</h4>
-            <Tag
-              class="m-0!"
-              :color="
-                RECHECK_COLORS[order.currentSubmission.recheckStatus ?? '']
-              "
-            >
-              {{
-                RECHECK_LABELS[order.currentSubmission.recheckStatus ?? ''] ??
-                order.currentSubmission.recheckStatus ??
-                '复检不适用'
-              }}
-            </Tag>
-          </div>
-          <div class="space-y-2">
-            <p class="font-medium">
+        <template v-if="order.currentSubmission">
+          <div class="governance-modal-section">当前整改提交</div>
+          <Descriptions
+            aria-label="当前整改提交"
+            bordered
+            size="small"
+            :column="2"
+          >
+            <DescriptionsItem label="整改类型">
               {{
                 SUBMISSION_LABELS[
                   order.currentSubmission
@@ -742,320 +799,380 @@ onBeforeUnmount(() => {
                 order.currentSubmission.submissionType ??
                 '整改提交'
               }}
-              <span
-                v-if="order.currentSubmission.revision !== undefined"
-                class="muted ml-2 text-xs"
+            </DescriptionsItem>
+            <DescriptionsItem label="复检状态">
+              <Tag
+                class="m-0!"
+                :color="
+                  RECHECK_COLORS[order.currentSubmission.recheckStatus ?? '']
+                "
               >
-                第 {{ order.currentSubmission.revision }} 版
-              </span>
-            </p>
-            <p
-              v-if="order.currentSubmission.content"
-              class="whitespace-pre-wrap"
+                {{
+                  RECHECK_LABELS[order.currentSubmission.recheckStatus ?? ''] ??
+                  order.currentSubmission.recheckStatus ??
+                  '复检不适用'
+                }}
+              </Tag>
+            </DescriptionsItem>
+            <DescriptionsItem label="提交版本">
+              {{
+                order.currentSubmission.revision === undefined
+                  ? '-'
+                  : `第 ${order.currentSubmission.revision} 版`
+              }}
+            </DescriptionsItem>
+            <DescriptionsItem label="提交时间">
+              {{
+                order.currentSubmission.submittedAt
+                  ? formatDateTime(order.currentSubmission.submittedAt)
+                  : '-'
+              }}
+            </DescriptionsItem>
+            <DescriptionsItem label="整改内容" :span="2">
+              <span class="whitespace-pre-wrap break-all">{{
+                order.currentSubmission.content || '-'
+              }}</span>
+            </DescriptionsItem>
+            <DescriptionsItem
+              v-if="order.currentSubmission.evidenceRef"
+              label="证据引用"
+              :span="2"
             >
-              {{ order.currentSubmission.content }}
-            </p>
-            <p v-if="order.currentSubmission.evidenceRef" class="muted">
-              证据引用 {{ order.currentSubmission.evidenceRef }}
-            </p>
-            <p v-if="order.currentSubmission.repairOrderId" class="muted">
-              修复单 #{{ order.currentSubmission.repairOrderId }}
-            </p>
-            <p v-if="order.currentSubmission.exceptionScope" class="muted">
-              例外范围 {{ order.currentSubmission.exceptionScope }} · 到期
-              {{ formatDateTime(order.currentSubmission.exceptionExpireAt) }}
-            </p>
-            <Alert
-              v-if="order.currentSubmission.lastError"
-              type="warning"
-              :title="order.currentSubmission.lastError"
-              show-icon
-            />
-          </div>
-
-          <section
-            class="space-y-3 border-t pt-4"
-            aria-label="当前提交的复检轮次"
-          >
-            <div class="section-header">
-              <h5 class="font-medium">当前提交的复检轮次</h5>
-              <Button
-                v-if="canRecheck"
-                data-action="recheck"
-                :disabled="busy || !!pending"
-                @click="send('recheck')"
-              >
-                <template #icon><IconifyIcon icon="lucide:play" /></template>
-                启动新一轮复检
-              </Button>
-            </div>
-            <p v-if="receipt" class="muted text-xs">
-              本次命令回执：第 {{ receipt.attemptNo }} 轮 · 实例
-              {{ receipt.instanceId ?? '—' }}
-            </p>
-            <p
-              v-if="!order.currentSubmission.rechecks?.length"
-              class="empty-state"
+              <span class="break-all">{{
+                order.currentSubmission.evidenceRef
+              }}</span>
+            </DescriptionsItem>
+            <DescriptionsItem
+              v-if="order.currentSubmission.repairOrderId"
+              label="修复单编号"
+              :span="2"
             >
-              暂无复检轮次记录
-            </p>
-            <template v-else>
-              <p class="muted text-xs">复检结论以本轮结果为准。</p>
-              <article
-                v-for="attempt in order.currentSubmission.rechecks"
-                :key="String(attempt.id)"
-                class="detail-card space-y-2"
-              >
-                <div class="section-header">
-                  <p class="font-medium">
-                    第 {{ attempt.attemptNo }} 轮
-                    <span class="muted ml-2 text-xs">实例 {{ attempt.instanceId ?? '—' }}</span>
-                  </p>
-                  <Tag class="m-0!" :color="RECHECK_COLORS[attempt.status]">
-                    {{ RECHECK_LABELS[attempt.status] ?? attempt.status }}
-                  </Tag>
-                </div>
-                <p class="muted text-xs">
-                  {{
-                    attempt.comparableFlag === 1 ? '可比' : '尚不可比 / 未证明'
-                  }}
-                  · {{ evidenceReasons(attempt.evidenceJson) }}
-                </p>
-                <dl class="attempt-times">
-                  <div>
-                    <dt>发起时间</dt>
-                    <dd>{{ formatDateTime(attempt.requestedAt) || '—' }}</dd>
-                  </div>
-                  <div>
-                    <dt>结束时间</dt>
-                    <dd>
-                      {{
-                        attempt.finishedAt
-                          ? formatDateTime(attempt.finishedAt)
-                          : '未结束'
-                      }}
-                    </dd>
-                  </div>
-                </dl>
-                <p
-                  v-if="attempt.lastError"
-                  class="text-xs text-destructive whitespace-pre-wrap"
-                >
-                  {{ attempt.lastError }}
-                </p>
-              </article>
+              {{ order.currentSubmission.repairOrderId }}
+            </DescriptionsItem>
+            <template v-if="order.currentSubmission.exceptionScope">
+              <DescriptionsItem label="例外范围">
+                {{ order.currentSubmission.exceptionScope }}
+              </DescriptionsItem>
+              <DescriptionsItem label="例外到期时间">
+                {{ formatDateTime(order.currentSubmission.exceptionExpireAt) }}
+              </DescriptionsItem>
             </template>
-          </section>
+          </Descriptions>
+          <Alert
+            v-if="
+              order.currentSubmission.lastError &&
+              order.currentSubmission.lastError !== order.lastError
+            "
+            class="mt-3"
+            type="warning"
+            :title="order.currentSubmission.lastError"
+            show-icon
+          />
 
-          <section
-            v-if="canEtlReplay"
-            class="detail-card space-y-3"
-            aria-label="ETL 受控回放复检"
-          >
-            <h5 class="font-medium">ETL 受控回放复检</h5>
-            <p class="muted text-xs">
-              仅在本次源端整改后使用。回放会对原目标批次执行受控替换，保持原物理批次范围，逐个目标绑定新的治理质检实例；原始报告与旧实例仍保留供审计。
-            </p>
-            <label class="field">回放配置<Select
-                v-model:value="replayForm.snapshotMode"
-                aria-label="回放配置"
-                class="w-full"
-                :options="[
-                  { value: 'ORIGINAL', label: '复用原运行冻结配置' },
-                  {
-                    value: 'LATEST_PUBLISHED',
-                    label: '使用当前最新已发布配置',
-                  },
-                ]"
-                :disabled="busy || replayPending"
-            /></label>
-            <label class="field">回放原因<TextArea
-                v-model:value="replayForm.reason"
-                aria-label="回放原因"
-                :maxlength="1000"
-                :rows="2"
-                :disabled="busy || replayPending"
-            /></label>
-            <label class="flex items-start gap-2">
-              <input
-                v-model="replayForm.confirmed"
-                aria-label="确认替换原目标批次"
-                class="mt-1"
-                type="checkbox"
-                :disabled="busy || replayPending"
-              />
-              <span>我确认本次回放将受控替换原目标批次，并保留原批次审计证据。</span>
-            </label>
+          <div class="governance-modal-section">
+            复检轮次
             <Button
-              data-action="etl-replay"
-              type="primary"
-              :loading="busy"
-              :disabled="busy || (replayPending && !replayPayload)"
-              @click="startEtlReplay"
+              v-if="canRecheck"
+              class="ml-auto"
+              data-action="recheck"
+              :disabled="busy || !!pending"
+              @click="send('recheck')"
             >
               <template #icon><IconifyIcon icon="lucide:play" /></template>
-              {{
-                replayPending ? '原样重试未确认的回放请求' : '启动 ETL 回放复检'
-              }}
+              启动新一轮复检
             </Button>
-          </section>
+          </div>
+          <Table
+            aria-label="当前提交的复检轮次"
+            size="small"
+            :columns="recheckColumns"
+            :data-source="order.currentSubmission.rechecks ?? []"
+            :pagination="false"
+            :row-key="(record: object) => String(asRecheck(record).id)"
+            :scroll="{ x: 'max-content' }"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'attemptNo'">
+                第 {{ asRecheck(record).attemptNo }} 轮
+              </template>
+              <template v-else-if="column.key === 'instanceId'">
+                {{ asRecheck(record).instanceId ?? '-' }}
+              </template>
+              <Tag
+                v-else-if="column.key === 'status'"
+                class="m-0!"
+                :color="RECHECK_COLORS[asRecheck(record).status]"
+              >
+                {{
+                  RECHECK_LABELS[asRecheck(record).status] ??
+                  asRecheck(record).status
+                }}
+              </Tag>
+              <template v-else-if="column.key === 'comparable'">
+                {{
+                  asRecheck(record).comparableFlag === 1
+                    ? '可比'
+                    : '尚不可比 / 未证明'
+                }}
+              </template>
+              <template v-else-if="column.key === 'evidence'">
+                {{ evidenceReasons(asRecheck(record).evidenceJson) }}
+              </template>
+              <template v-else-if="column.key === 'requestedAt'">
+                {{ formatDateTime(asRecheck(record).requestedAt) || '-' }}
+              </template>
+              <template v-else-if="column.key === 'finishedAt'">
+                {{
+                  asRecheck(record).finishedAt
+                    ? formatDateTime(asRecheck(record).finishedAt)
+                    : '未结束'
+                }}
+              </template>
+              <template v-else-if="column.key === 'lastError'">
+                <span class="whitespace-pre-wrap text-destructive">{{
+                  asRecheck(record).lastError || '-'
+                }}</span>
+              </template>
+            </template>
+          </Table>
 
-          <div v-if="canConfirm" class="detail-card space-y-3">
-            <h5 class="font-medium">验收整改</h5>
-            <label class="field">验收意见 / 退回原因<TextArea
+          <template v-if="canEtlReplay">
+            <div class="governance-modal-section">ETL 受控回放复检</div>
+            <Form
+              aria-label="ETL 受控回放复检"
+              layout="horizontal"
+              :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+              :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
+            >
+              <FormItem label="回放配置" required>
+                <Select
+                  v-model:value="replayForm.snapshotMode"
+                  aria-label="回放配置"
+                  class="w-full"
+                  :options="[
+                    { value: 'ORIGINAL', label: '复用原运行冻结配置' },
+                    {
+                      value: 'LATEST_PUBLISHED',
+                      label: '使用当前最新已发布配置',
+                    },
+                  ]"
+                  :disabled="busy || replayPending"
+                />
+              </FormItem>
+              <FormItem label="回放原因" required>
+                <TextArea
+                  v-model:value="replayForm.reason"
+                  aria-label="回放原因"
+                  placeholder="请输入回放原因"
+                  :maxlength="1000"
+                  :rows="2"
+                  :disabled="busy || replayPending"
+                />
+              </FormItem>
+              <FormItem label=" " :colon="false">
+                <Checkbox
+                  v-model:checked="replayForm.confirmed"
+                  aria-label="确认替换原目标批次"
+                  :disabled="busy || replayPending"
+                >
+                  我确认本次回放将受控替换原目标批次，并保留原批次审计证据。
+                </Checkbox>
+              </FormItem>
+              <div class="flex justify-end">
+                <Button
+                  data-action="etl-replay"
+                  type="primary"
+                  :loading="busy"
+                  :disabled="busy || (replayPending && !replayPayload)"
+                  @click="startEtlReplay"
+                >
+                  <template #icon><IconifyIcon icon="lucide:play" /></template>
+                  {{
+                    replayPending
+                      ? '原样重试未确认的回放请求'
+                      : '启动 ETL 回放复检'
+                  }}
+                </Button>
+              </div>
+            </Form>
+          </template>
+
+          <template v-if="canConfirm">
+            <div class="governance-modal-section">验收整改</div>
+            <Form
+              aria-label="验收整改"
+              layout="horizontal"
+              :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+              :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
+            >
+              <FormItem label="验收意见">
+                <TextArea
+                  v-model:value="form.reason"
+                  aria-label="验收意见"
+                  placeholder="退回整改时必须填写原因"
+                  :rows="2"
+                  :maxlength="1024"
+                  :disabled="busy || !!pending"
+                />
+              </FormItem>
+              <div class="flex flex-wrap justify-end gap-2">
+                <Button
+                  data-action="return"
+                  danger
+                  :disabled="busy || !!pending"
+                  @click="send('confirm', 'RETURN')"
+                >
+                  <template #icon>
+                    <IconifyIcon icon="lucide:undo-2" />
+                  </template>
+                  退回整改
+                </Button>
+                <Button
+                  v-if="conclusion"
+                  data-action="accept"
+                  type="primary"
+                  :disabled="busy || !!pending"
+                  @click="send('confirm', conclusion.action)"
+                >
+                  <template #icon>
+                    <IconifyIcon icon="lucide:clipboard-check" />
+                  </template>
+                  {{ conclusion.label }}
+                </Button>
+              </div>
+            </Form>
+          </template>
+          <Alert
+            v-else-if="order.orderStatus === 'PENDING_CONFIRMATION'"
+            class="mt-3"
+            type="info"
+            title="等待有验收权限的非提交人确认；指定验收人时仅该人员可办理。"
+            show-icon
+          />
+        </template>
+
+        <template v-if="allowed('REOPEN', 'reopen')">
+          <div class="governance-modal-section">重开工单</div>
+          <Form
+            aria-label="重开工单"
+            layout="horizontal"
+            :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+            :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
+          >
+            <FormItem label="重开原因">
+              <TextArea
                 v-model:value="form.reason"
-                aria-label="验收意见"
+                aria-label="重开原因"
+                placeholder="请输入重开原因"
                 :rows="2"
                 :maxlength="1024"
                 :disabled="busy || !!pending"
-            /></label>
-            <p v-if="!conclusion" class="muted text-xs">
-              当前凭证不满足接受条件，可退回补充。
-            </p>
-            <div class="flex flex-wrap justify-end gap-2">
+              />
+            </FormItem>
+            <div class="flex justify-end">
               <Button
-                data-action="return"
-                danger
+                data-action="reopen"
                 :disabled="busy || !!pending"
-                @click="send('confirm', 'RETURN')"
-              >
-                <template #icon><IconifyIcon icon="lucide:undo-2" /></template>
-                退回整改
-              </Button>
-              <Button
-                v-if="conclusion"
-                data-action="accept"
-                type="primary"
-                :disabled="busy || !!pending"
-                @click="send('confirm', conclusion.action)"
+                @click="send('reopen')"
               >
                 <template #icon>
-<IconifyIcon icon="lucide:clipboard-check" />
-</template>
-                {{ conclusion.label }}
+                  <IconifyIcon icon="lucide:rotate-ccw" />
+                </template>
+                重新打开工单
               </Button>
             </div>
-          </div>
-          <p
-            v-else-if="order.orderStatus === 'PENDING_CONFIRMATION'"
-            class="muted text-xs"
+          </Form>
+        </template>
+
+        <template v-if="allowed('EXTEND', 'process')">
+          <div class="governance-modal-section">整改延期</div>
+          <Form
+            aria-label="延长截止时间"
+            layout="horizontal"
+            :label-col="GOVERNANCE_ANTD_FORM_LABEL_COL"
+            :wrapper-col="GOVERNANCE_ANTD_FORM_WRAPPER_COL"
           >
-            等待有验收权限的非提交人确认；指定验收人时仅该人员可办理。
-          </p>
-        </section>
-
-        <section
-          v-if="allowed('REOPEN', 'reopen')"
-          class="resolution-panel space-y-3"
-          aria-label="重开工单"
-        >
-          <h4 class="section-title">重开工单</h4>
-          <div class="flex flex-wrap items-end gap-3">
-            <label class="field grow basis-64">重开原因（选填）<TextArea
-                v-model:value="form.reason"
-                aria-label="重开原因"
-                :auto-size="{ minRows: 1, maxRows: 4 }"
-                :maxlength="1024"
+            <div class="grid grid-cols-2 gap-x-4">
+              <FormItem label="新截止时间" required>
+                <DatePicker
+                  v-model:value="newDeadline"
+                  aria-label="新的整改截止时间"
+                  show-time
+                  class="w-full"
+                  :disabled="busy || !!pending"
+                />
+              </FormItem>
+              <FormItem label="延期依据">
+                <Input
+                  v-model:value="deadlineBasis"
+                  aria-label="延期依据"
+                  placeholder="请输入延期依据"
+                  :maxlength="256"
+                  :disabled="busy || !!pending"
+                />
+              </FormItem>
+            </div>
+            <div class="flex justify-end">
+              <Button
+                data-action="extend"
                 :disabled="busy || !!pending"
-            /></label>
-            <Button
-              data-action="reopen"
-              class="ml-auto"
-              :disabled="busy || !!pending"
-              @click="send('reopen')"
-            >
-              <template #icon>
-<IconifyIcon icon="lucide:rotate-ccw" />
-</template>
-              重新打开工单
-            </Button>
-          </div>
-        </section>
-        <section
-          v-if="allowed('EXTEND', 'process')"
-          class="resolution-panel space-y-3"
-          aria-label="延长截止时间"
-        >
-          <h4 class="section-title">整改延期</h4>
-          <div class="form-grid">
-            <label class="field">新的整改截止时间<DatePicker
-                v-model:value="newDeadline"
-                aria-label="新的整改截止时间"
-                show-time
-                class="w-full"
-                :disabled="busy || !!pending"
-            /></label>
-            <label class="field">延期依据（选填）<Input
-                v-model:value="deadlineBasis"
-                aria-label="延期依据"
-                :maxlength="256"
-                :disabled="busy || !!pending"
-            /></label>
-          </div>
-          <div class="flex justify-end">
-            <Button
-              data-action="extend"
-              :disabled="busy || !!pending"
-              @click="send('extend')"
+                @click="send('extend')"
               >
-延长截止时间
-</Button>
-          </div>
-        </section>
+                <template #icon>
+                  <IconifyIcon icon="lucide:calendar-clock" />
+                </template>
+                延长截止时间
+              </Button>
+            </div>
+          </Form>
+        </template>
 
-        <section class="resolution-panel space-y-3" aria-label="操作记录">
-          <div class="section-header">
-            <h4 class="section-title">操作记录</h4>
-            <span v-if="order.history?.length" class="muted text-xs">{{ order.history.length }} 条</span>
-          </div>
-          <ol v-if="order.history?.length" class="history-list">
-            <li
-              v-for="action in order.history"
-              :key="String(action.id)"
-              class="history-item"
-            >
-              <div class="section-header">
-                <p class="font-medium">
-                  {{
-                    ACTION_LABELS[action.actionType ?? ''] ??
-                    action.actionType ??
-                    '工单操作'
-                  }}
-                </p>
-                <span class="muted text-xs tabular-nums">{{
-                  formatDateTime(action.createTime) || '—'
-                }}</span>
-              </div>
-              <div
-                v-if="action.fromStatus || action.toStatus"
-                class="history-status"
+        <div class="governance-modal-section">操作记录</div>
+        <Table
+          aria-label="操作记录"
+          size="small"
+          :columns="historyColumns"
+          :data-source="order.history ?? []"
+          :pagination="false"
+          :row-key="(record: object) => String(asAction(record).id)"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'createTime'">
+              {{ formatDateTime(asAction(record).createTime) || '-' }}
+            </template>
+            <template v-else-if="column.key === 'actionType'">
+              {{
+                ACTION_LABELS[asAction(record).actionType ?? ''] ??
+                asAction(record).actionType ??
+                '工单操作'
+              }}
+            </template>
+            <template v-else-if="column.key === 'status'">
+              <template
+                v-if="asAction(record).fromStatus || asAction(record).toStatus"
               >
-                <span>{{
-                  STATUS_LABELS[action.fromStatus ?? '']?.[0] ??
-                  action.fromStatus ??
-                  '—'
-                }}</span>
+                {{ statusLabel(asAction(record).fromStatus) }}
                 <IconifyIcon
-                  class="size-3.5"
+                  class="mx-1 inline-block size-3.5 align-[-2px]"
                   icon="lucide:arrow-right"
                   aria-label="变为"
                 />
-                <span>{{
-                  STATUS_LABELS[action.toStatus ?? '']?.[0] ??
-                  action.toStatus ??
-                  '—'
-                }}</span>
-              </div>
-              <p v-if="action.reason" class="history-reason">
-                {{ action.reason }}
-              </p>
-            </li>
-          </ol>
-          <p v-else class="empty-state">暂无操作记录</p>
-        </section>
-        <div v-if="shown && order.id" class="resolution-panel">
-          <WorkOrderNotifications :work-order-id="order.id" />
-        </div>
+                {{ statusLabel(asAction(record).toStatus) }}
+              </template>
+              <template v-else>-</template>
+            </template>
+            <template v-else-if="column.key === 'reason'">
+              <span class="whitespace-pre-wrap break-all">{{
+                asAction(record).reason || '-'
+              }}</span>
+            </template>
+          </template>
+        </Table>
+
+        <WorkOrderNotifications
+          v-if="shown && order.id"
+          :work-order-id="order.id"
+        />
       </template>
     </div>
 
@@ -1072,179 +1189,3 @@ onBeforeUnmount(() => {
     </template>
   </Modal>
 </template>
-
-<style scoped>
-.resolution-panel {
-  padding: 16px;
-  font-size: 14px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  background: hsl(var(--card));
-  border: 1px solid hsl(var(--border));
-  border-radius: 10px;
-}
-
-.summary-header {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: flex-start;
-}
-
-.summary-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  font-size: 20px;
-  color: hsl(var(--primary));
-  background: hsl(var(--primary) / 9%);
-  border-radius: 10px;
-}
-
-.summary-title {
-  margin-top: 3px;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.summary-meta,
-.attempt-times {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 28px;
-}
-
-.summary-meta {
-  padding-top: 12px;
-  margin-top: 14px;
-  border-top: 1px solid hsl(var(--border));
-}
-
-.summary-meta dt,
-.attempt-times dt,
-.muted {
-  color: hsl(var(--muted-foreground));
-}
-
-.summary-meta dt {
-  margin-bottom: 3px;
-  font-size: 12px;
-}
-
-.summary-meta dd {
-  font-weight: 500;
-}
-
-.section-title {
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.section-header {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.detail-card {
-  padding: 12px;
-  background: hsl(var(--muted) / 50%);
-  border: 1px solid hsl(var(--border));
-  border-radius: 8px;
-}
-
-.attempt-times {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.attempt-times dd {
-  margin-top: 2px;
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
-  gap: 12px;
-}
-
-.form-full {
-  grid-column: 1 / -1;
-}
-
-.field {
-  display: grid;
-  gap: 5px;
-  align-content: start;
-  min-width: 0;
-  font-size: 13px;
-}
-
-.loading-state {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: center;
-  min-height: 120px;
-  color: hsl(var(--muted-foreground));
-}
-
-.empty-state {
-  padding: 12px;
-  font-size: 13px;
-  color: hsl(var(--muted-foreground));
-  text-align: center;
-  background: hsl(var(--muted) / 50%);
-  border-radius: 6px;
-}
-
-.history-list {
-  padding-left: 5px;
-}
-
-.history-item {
-  position: relative;
-  padding: 0 0 14px 15px;
-  border-left: 1px solid hsl(var(--border));
-}
-
-.history-item:last-child {
-  padding-bottom: 0;
-  border-color: transparent;
-}
-
-.history-item::before {
-  position: absolute;
-  top: 5px;
-  left: -5px;
-  width: 9px;
-  height: 9px;
-  content: '';
-  background: hsl(var(--card));
-  border: 2px solid hsl(var(--primary) / 65%);
-  border-radius: 50%;
-}
-
-.history-status {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin-top: 3px;
-  font-size: 12px;
-  color: hsl(var(--muted-foreground));
-}
-
-.history-reason {
-  padding: 6px 9px;
-  margin-top: 6px;
-  font-size: 13px;
-  white-space: pre-wrap;
-  background: hsl(var(--muted) / 50%);
-  border-radius: 6px;
-}
-</style>

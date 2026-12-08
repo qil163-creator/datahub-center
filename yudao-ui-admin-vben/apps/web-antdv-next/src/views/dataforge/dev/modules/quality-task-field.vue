@@ -8,6 +8,8 @@ import { Select } from 'antdv-next';
 import { getQualityTaskSimpleList } from '#/api/governance/quality/task';
 
 /** 成果质量验收任务选择（选填），研发任务与 ETL 流程共用。 */
+// bare：只渲染选择框，标签由外层表单项提供。
+defineProps<{ bare?: boolean }>();
 const qualityTaskId = defineModel<DataforgeDevApi.Id>('qualityTaskId');
 const qualityTasks = ref<{ label: string; value: string }[]>([]);
 const loading = ref(false);
@@ -38,24 +40,26 @@ async function loadQualityTasks() {
 </script>
 
 <template>
-  <div class="mb-3 grid grid-cols-1 gap-3">
-    <label class="flex flex-col gap-1">
-      <span>质量验收任务（选填）</span>
-      <Select
-        :value="
-          qualityTaskId === null || qualityTaskId === undefined
-            ? undefined
-            : String(qualityTaskId)
-        "
-        :options="qualityTasks"
-        :loading="loading"
-        allow-clear
-        show-search
-        option-filter-prop="label"
-        placeholder="选择质量任务，运行后进行质量验收"
-        @focus="loadQualityTasks"
-        @change="(id?: string) => (qualityTaskId = id)"
-      />
-    </label>
-  </div>
+  <component
+    :is="bare ? 'div' : 'label'"
+    :class="bare ? undefined : 'mb-3 flex flex-col gap-1'"
+  >
+    <span v-if="!bare">质量验收任务（选填）</span>
+    <Select
+      :value="
+        qualityTaskId === null || qualityTaskId === undefined
+          ? undefined
+          : String(qualityTaskId)
+      "
+      :options="qualityTasks"
+      :loading="loading"
+      allow-clear
+      class="w-full"
+      show-search
+      option-filter-prop="label"
+      placeholder="选择质量任务，运行后进行质量验收"
+      @focus="loadQualityTasks"
+      @change="(id?: string) => (qualityTaskId = id)"
+    />
+  </component>
 </template>

@@ -19,9 +19,15 @@ import { useAccessStore, useUserStore } from '@vben/stores';
 import { downloadFileFromBlobPart, formatDateTime } from '@vben/utils';
 
 import {
+  Alert,
   Button,
+  Descriptions,
+  DescriptionsItem,
   Drawer,
   Dropdown,
+  Empty,
+  Form,
+  FormItem,
   Input,
   Menu,
   MenuItem,
@@ -31,6 +37,7 @@ import {
   RadioGroup,
   Select,
   Space,
+  Table,
   Tag,
 } from 'antdv-next';
 
@@ -446,6 +453,20 @@ function focusIssue(issue: DataforgeFillApi.ValidationIssue) {
     editorRef.value?.getAdapter()?.focusCell(issue.rowId, issue.fieldCode);
   }
 }
+const issueColumns = [
+  { title: '级别', key: 'severity', width: 72 },
+  { title: '规则', dataIndex: 'ruleCode', key: 'ruleCode', width: 140 },
+  { title: '位置', key: 'position', width: 150 },
+  { title: '问题', dataIndex: 'message', key: 'message' },
+];
+const issueRows = computed(() =>
+  issues.value.map((issue, index) => ({ ...issue, key: index })),
+);
+const asIssue = (record: unknown) => record as DataforgeFillApi.ValidationIssue;
+const issueRow = (record: unknown) => ({
+  class: 'cursor-pointer',
+  onClick: () => focusIssue(asIssue(record)),
+});
 
 // ---------------------------------------------------------------- 零上报
 const emptyReportOpen = ref(false);
@@ -611,6 +632,12 @@ async function onAttachmentFileChange(event: Event) {
   }
 }
 
+const attachmentColumns = [
+  { title: '附件名称', dataIndex: 'name', key: 'name', ellipsis: true },
+  { title: '操作', key: 'actions', width: 130 },
+];
+const asAttachment = (record: unknown) => record as { id: string; name: string };
+
 function removeAttachment(id: string) {
   const field = selectedAttachmentField.value;
   const cell = selectedCell.value;
@@ -661,6 +688,20 @@ const mappingConflicts = computed(() => {
   );
   return duplicateTargets(importMapping.value).map((code) => names.get(code) ?? code);
 });
+
+const mappingColumns = [
+  { title: 'Excel 表头', dataIndex: 'header', key: 'header', ellipsis: true },
+  { title: '对应模板列', key: 'field', width: '50%' },
+];
+const importIssueColumns = [
+  { title: '规则', key: 'ruleCode', width: 160 },
+  { title: '问题', dataIndex: 'message', key: 'message' },
+];
+const importIssueRows = computed(() =>
+  (importPreview.value?.issues ?? [])
+    .slice(0, 100)
+    .map((issue, index) => ({ ...issue, key: index })),
+);
 
 function downloadImportIssueReport() {
   if (!importPreview.value) return;
@@ -1205,40 +1246,40 @@ function handleOperation(op: DomainOperation) {
     <Drawer
       v-model:open="attachmentListOpen"
       :title="`附件列表：${selectedAttachmentField?.name ?? ''}`"
-      :size="420"
+      :size="480"
     >
-      <p v-if="selectedAttachments.length === 0" class="text-muted-foreground text-sm">
-        当前单元格还没有附件
-      </p>
-      <div
-        v-for="item in selectedAttachments"
-        :key="item.id"
-        class="mb-2 flex items-center justify-between gap-2 rounded border px-3 py-2 text-sm"
+      <Table
+        :columns="attachmentColumns"
+        :data-source="selectedAttachments"
+        :locale="{ emptyText: '当前单元格还没有附件' }"
+        :pagination="false"
+        row-key="id"
+        size="small"
       >
-        <span class="min-w-0 truncate" :title="item.name">{{ item.name }}</span>
-        <Space>
-          <Button size="small" type="link" @click="downloadAttachment(item)">下载</Button>
-          <Button
-            v-if="!readonly"
-            danger
-            size="small"
-            type="link"
-            @click="removeAttachment(item.id)"
-          >
-            移除
-          </Button>
-        </Space>
-      </div>
-      <p class="text-muted-foreground mt-3 text-xs">
-        移除只解除单元格引用；未提交且不再引用的附件 7 天后自动清理。
-      </p>
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'actions'">
+            <Button
+              size="small"
+              type="link"
+              @click="downloadAttachment(asAttachment(record))"
+            >
+              下载
+            </Button>
+            <Button
+              v-if="!readonly"
+              danger
+              size="small"
+              type="link"
+              @click="removeAttachment(asAttachment(record).id)"
+            >
+              移除
+            </Button>
+          </template>
+        </template>
+      </Table>
     </Drawer>
 
     <Drawer v-model:open="logOpen" :size="560" title="领域操作日志（最近 200 条）">
-      <p class="text-muted-foreground mb-2 text-xs">
-        所有编辑路径（输入/粘贴/删除/插行/删行）都转为 rowId + fieldCode 领域操作；
-        真实模式下按批（400ms 合并）提交到服务端并推进 serverVersion。
-      </p>
       <div class="flex flex-col gap-1 font-mono text-xs">
         <div v-for="(line, index) in opsLog" :key="index" class="border-b pb-1">
           {{ line }}
@@ -1247,83 +1288,107 @@ function handleOperation(op: DomainOperation) {
       </div>
     </Drawer>
 
-    <Drawer v-model:open="issuesOpen" :size="520" title="提交校验问题">
-      <p class="text-muted-foreground mb-2 text-xs">
-        点击问题条目可定位到对应单元格；错误必须全部修正后才能提交，警告不阻断提交。
-      </p>
-      <div class="flex flex-col gap-2">
-        <div
-          v-for="(issue, index) in issues"
-          :key="index"
-          class="cursor-pointer rounded-md border p-2 text-sm"
-          :class="isWarning(issue) ? 'hover:border-yellow-400' : 'hover:border-red-400'"
-          @click="focusIssue(issue)"
-        >
-          <Space>
-            <Tag :color="isWarning(issue) ? 'warning' : 'error'">
-              {{ isWarning(issue) ? '警告' : '错误' }} · {{ issue.ruleCode }}
+    <Drawer v-model:open="issuesOpen" :size="640" title="提交校验问题">
+      <Table
+        :columns="issueColumns"
+        :custom-row="issueRow"
+        :data-source="issueRows"
+        :locale="{ emptyText: '暂无问题' }"
+        :pagination="false"
+        size="small"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'severity'">
+            <Tag :color="isWarning(asIssue(record)) ? 'warning' : 'error'">
+              {{ isWarning(asIssue(record)) ? '警告' : '错误' }}
             </Tag>
-            <span v-if="issue.displayRowNo">第 {{ issue.displayRowNo }} 行</span>
-            <span v-if="issue.fieldCode" class="font-mono text-xs">{{ issue.fieldCode }}</span>
-          </Space>
-          <div class="mt-1">{{ issue.message }}</div>
-        </div>
-        <div v-if="issues.length === 0" class="text-muted-foreground">暂无问题</div>
-      </div>
+          </template>
+          <template v-else-if="column.key === 'position'">
+            <span v-if="record.displayRowNo">第 {{ record.displayRowNo }} 行</span>
+            <span v-if="record.fieldCode" class="ml-1 font-mono">
+              {{ record.fieldCode }}
+            </span>
+          </template>
+        </template>
+      </Table>
     </Drawer>
 
-    <Drawer v-model:open="submissionsOpen" :size="560" title="提交历史">
-      <div class="flex flex-col gap-3">
-        <div v-for="submission in submissions" :key="submission.id" class="rounded-md border p-3">
-          <div class="flex items-center justify-between">
-            <Space>
-              <span class="font-medium">第 {{ submission.attemptNo }} 次提交</span>
-              <Tag :color="APPROVAL_STATUS_TEXT[submission.approvalStatus]?.color">
-                {{ APPROVAL_STATUS_TEXT[submission.approvalStatus]?.text }}
-              </Tag>
-              <Tag v-if="submission.submissionType === 2" color="warning">零上报</Tag>
-            </Space>
+    <Drawer v-model:open="submissionsOpen" :size="640" title="提交历史">
+      <Descriptions
+        v-for="submission in submissions"
+        :key="submission.id"
+        bordered
+        class="mb-4"
+        size="small"
+        :column="2"
+      >
+        <template #title>
+          <Space>
+            <span>第 {{ submission.attemptNo }} 次提交</span>
+            <Tag :color="APPROVAL_STATUS_TEXT[submission.approvalStatus]?.color">
+              {{ APPROVAL_STATUS_TEXT[submission.approvalStatus]?.text }}
+            </Tag>
+            <Tag v-if="submission.submissionType === 2" color="warning">零上报</Tag>
+          </Space>
+        </template>
+        <template #extra>
+          <Button
+            v-if="canWithdraw(submission)"
+            danger
+            size="small"
+            @click="handleWithdraw(submission)"
+          >
+            <template #icon><IconifyIcon icon="lucide:undo-2" /></template>
+            撤回
+          </Button>
+        </template>
+        <DescriptionsItem label="提交行数">
+          {{ submission.rowCount }}
+        </DescriptionsItem>
+        <DescriptionsItem label="提交人">
+          {{ submission.submitterUserId }}
+        </DescriptionsItem>
+        <DescriptionsItem label="提交时间" :span="2">
+          {{ formatDateTime(submission.submitTime) }}
+        </DescriptionsItem>
+        <DescriptionsItem
+          v-if="submission.approvalStatus === 0"
+          label="审批启动"
+          :span="2"
+        >
+          <template v-if="submission.startDeliveryStatus === 3">
+            <div>{{ submission.startFailureReason }}</div>
+            <span v-if="submission.startNextRetryTime">
+              下次重试 {{ formatDateTime(submission.startNextRetryTime) }}
+            </span>
             <Button
-              v-if="canWithdraw(submission)"
-              danger
+              v-if="String(submission.submitterUserId) === myUserId"
+              type="link"
               size="small"
-              @click="handleWithdraw(submission)"
+              @click="handleRetryApprovalStart(submission)"
             >
-<template #icon><IconifyIcon icon="lucide:undo-2" /></template>
-              撤回
+              重试启动审批
             </Button>
-          </div>
-          <div class="text-muted-foreground mt-1 text-xs">
-            {{ submission.rowCount }} 行 · 提交人 {{ submission.submitterUserId }} ·
-            {{ formatDateTime(submission.submitTime) }}
-          </div>
-          <div v-if="submission.approvalStatus === 0" class="mt-1 text-sm">
-            <template v-if="submission.startDeliveryStatus === 3">
-              <div>{{ submission.startFailureReason }}</div>
-              <span v-if="submission.startNextRetryTime">
-                下次重试 {{ formatDateTime(submission.startNextRetryTime) }}
-              </span>
-              <Button
-                v-if="String(submission.submitterUserId) === myUserId"
-                type="link"
-                size="small"
-                @click="handleRetryApprovalStart(submission)"
-              >
-                重试启动审批
-              </Button>
-            </template>
-            <span v-else-if="submission.startDeliveryStatus === 1">正在启动审批</span>
-            <span v-else>等待投递审批请求</span>
-          </div>
-          <div v-if="submission.emptyReason" class="mt-1 text-sm">
-            零上报说明：{{ submission.emptyReason }}
-          </div>
-          <div v-if="submission.approvalReason" class="mt-1 text-sm">
-            审批意见：{{ submission.approvalReason }}
-          </div>
-        </div>
-        <div v-if="submissions.length === 0" class="text-muted-foreground">暂无提交记录</div>
-      </div>
+          </template>
+          <span v-else-if="submission.startDeliveryStatus === 1">正在启动审批</span>
+          <span v-else>等待投递审批请求</span>
+        </DescriptionsItem>
+        <DescriptionsItem
+          v-if="submission.emptyReason"
+          label="零上报说明"
+          :span="2"
+        >
+          {{ submission.emptyReason }}
+        </DescriptionsItem>
+        <DescriptionsItem
+          v-if="submission.approvalReason"
+          label="审批意见"
+          :span="2"
+        >
+          {{ submission.approvalReason }}
+        </DescriptionsItem>
+      </Descriptions>
+      <Empty v-if="submissions.length === 0" description="暂无提交记录" />
     </Drawer>
 
     <Modal
@@ -1335,101 +1400,123 @@ function handleOperation(op: DomainOperation) {
           mappingConflicts.length > 0 ||
           importRemapping,
       }"
-      :width="720"
+      :width="760"
       ok-text="确认导入"
       title="Excel 导入预检"
       @ok="handleImportConfirm"
     >
-      <div v-if="importPreview" class="flex flex-col gap-3 py-2">
-        <Space>
+      <div v-if="importPreview" class="py-2">
+        <Space class="mb-3">
           <Tag color="processing">共 {{ importPreview.totalCount }} 行</Tag>
           <Tag :color="importPreview.errorCount > 0 ? 'error' : 'success'">
             {{ importPreview.errorCount > 0 ? `${importPreview.errorCount} 个错误` : '校验通过' }}
           </Tag>
           <Tag>匹配 {{ importPreview.matchedColumns.length }} 列</Tag>
         </Space>
-        <div v-if="(importPreview.headers ?? []).length > 0">
-          <div class="mb-1 text-sm font-medium">
-            列映射
-            <span class="text-muted-foreground text-xs font-normal">表头对不上时，手工选择对应的模板列，修改后自动重新预检</span>
-          </div>
-          <div class="max-h-56 overflow-auto rounded-md border">
-            <div
-              v-for="item in importPreview.headers"
-              :key="item.header"
-              class="flex items-center gap-2 border-b px-2 py-1 last:border-b-0"
-            >
-              <span class="w-1/2 truncate text-sm" :title="item.header">{{ item.header }}</span>
+        <Alert
+          v-if="importPreview.errorCount > 0"
+          class="mb-3"
+          type="error"
+          show-icon
+          message="存在校验错误时不允许导入，请修正 Excel 后重新上传。"
+        />
+        <template v-if="(importPreview.headers ?? []).length > 0">
+          <Table
+            class="mb-3"
+            :columns="mappingColumns"
+            :data-source="importPreview.headers"
+            :pagination="false"
+            :scroll="{ y: 224 }"
+            row-key="header"
+            size="small"
+          >
+            <template #bodyCell="{ column, record }">
               <Select
+                v-if="column.key === 'field'"
                 :disabled="importRemapping"
                 :options="importFieldOptions"
-                :value="importMapping[item.header] ?? ''"
-                class="w-1/2"
-                size="small"
-                @change="(value: unknown) => onMappingChange(item.header, String(value ?? ''))"
+                :value="importMapping[record.header] ?? ''"
+                class="w-full"
+                @change="(value: unknown) => onMappingChange(record.header, String(value ?? ''))"
               />
-            </div>
-          </div>
-          <p v-if="mappingConflicts.length > 0" class="mt-1 text-xs text-red-500">
-            {{ mappingConflicts.join('、') }} 被多个表头同时映射，请只保留一个。
-          </p>
-        </div>
-        <div v-else-if="importPreview.ignoredHeaders.length > 0" class="text-muted-foreground text-xs">
-          以下表头未匹配模板输入列，已忽略：{{ importPreview.ignoredHeaders.join('、') }}
-        </div>
-        <div>
-          <RadioGroup v-model:value="importMode">
-            <Radio :value="1">追加到现有草稿</Radio>
-            <Radio :value="2">替换全部草稿行</Radio>
-          </RadioGroup>
-          <p v-if="importMode === 2" class="mt-1 text-xs text-red-500">
-            替换将删除当前全部草稿行（操作日志保留，可追溯）；其他在线填报人会实时收到变更。
-          </p>
-        </div>
-        <div v-if="importMode === 1" class="flex flex-col gap-2">
-          <div class="flex items-center gap-2">
-            <span class="shrink-0 text-sm">唯一标识</span>
-            <Select
-              v-model:value="duplicateKeys"
-              :max-count="5"
-              :options="duplicateKeyOptions"
-              allow-clear
-              class="flex-1"
-              mode="multiple"
-              placeholder="不选则全部追加；选择后按这些列判断重复"
-              size="small"
-            />
-          </div>
-          <RadioGroup v-if="duplicateKeys.length > 0" v-model:value="duplicateMode">
-            <Radio value="SKIP">重复时跳过（保留现有数据）</Radio>
-            <Radio value="OVERWRITE">重复时覆盖（以 Excel 为准）</Radio>
-          </RadioGroup>
-        </div>
-        <div
-          v-if="importPreview.issues.length > 0"
-          class="max-h-64 overflow-auto rounded-md border p-2"
+            </template>
+          </Table>
+          <Alert
+            v-if="mappingConflicts.length > 0"
+            class="mb-3"
+            type="error"
+            show-icon
+            :message="`${mappingConflicts.join('、')} 被多个表头同时映射，请只保留一个。`"
+          />
+        </template>
+        <Alert
+          v-else-if="importPreview.ignoredHeaders.length > 0"
+          class="mb-3"
+          type="warning"
+          show-icon
+          :message="`以下表头未匹配模板输入列，已忽略：${importPreview.ignoredHeaders.join('、')}`"
+        />
+        <Form
+          layout="horizontal"
+        :label-col="{ style: { width: '100px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
         >
-          <div
-            v-for="(issue, index) in importPreview.issues.slice(0, 100)"
-            :key="index"
-            class="py-0.5 text-sm"
+          <FormItem label="导入方式">
+            <RadioGroup v-model:value="importMode">
+              <Radio :value="1">追加到现有草稿</Radio>
+              <Radio :value="2">替换全部草稿行</Radio>
+            </RadioGroup>
+          </FormItem>
+          <template v-if="importMode === 1">
+            <FormItem label="唯一标识">
+              <Select
+                v-model:value="duplicateKeys"
+                :max-count="5"
+                :options="duplicateKeyOptions"
+                allow-clear
+                mode="multiple"
+                placeholder="不选则全部追加；选择后按这些列判断重复"
+              />
+            </FormItem>
+            <FormItem v-if="duplicateKeys.length > 0" label="重复处理">
+              <RadioGroup v-model:value="duplicateMode">
+                <Radio value="SKIP">重复时跳过（保留现有数据）</Radio>
+                <Radio value="OVERWRITE">重复时覆盖（以 Excel 为准）</Radio>
+              </RadioGroup>
+            </FormItem>
+          </template>
+        </Form>
+        <Alert
+          v-if="importMode === 2"
+          class="mb-3"
+          type="warning"
+          show-icon
+          message="替换将删除当前全部草稿行（操作日志保留，可追溯）；其他在线填报人会实时收到变更。"
+        />
+        <template v-if="importPreview.issues.length > 0">
+          <Table
+            :columns="importIssueColumns"
+            :data-source="importIssueRows"
+            :pagination="false"
+            :scroll="{ y: 256 }"
+            size="small"
           >
-            <Tag :color="issue.severity === 2 ? 'warning' : 'error'">{{ issue.ruleCode }}</Tag>
-            {{ issue.message }}
-          </div>
-          <div
-            v-if="importPreview.issues.length > 100"
-            class="text-muted-foreground pt-1 text-xs"
-          >
-            仅显示前 100 条，共 {{ importPreview.issues.length }} 条
-          </div>
-        </div>
-        <div v-if="importPreview.issues.length > 0">
-          <Button size="small" @click="downloadImportIssueReport">下载完整错误报告（CSV）</Button>
-        </div>
-        <p v-if="importPreview.errorCount > 0" class="text-xs text-red-500">
-          存在校验错误时不允许导入，请修正 Excel 后重新上传。
-        </p>
+            <template #bodyCell="{ column, record }">
+              <Tag
+                v-if="column.key === 'ruleCode'"
+                :color="record.severity === 2 ? 'warning' : 'error'"
+              >
+                {{ record.ruleCode }}
+              </Tag>
+            </template>
+            <template v-if="importPreview.issues.length > 100" #footer>
+              仅显示前 100 条，共 {{ importPreview.issues.length }} 条
+            </template>
+          </Table>
+          <Button class="mt-3" @click="downloadImportIssueReport">
+            下载完整错误报告（CSV）
+          </Button>
+        </template>
       </div>
     </Modal>
 
@@ -1449,86 +1536,107 @@ function handleOperation(op: DomainOperation) {
       v-model:open="reuseOpen"
       :confirm-loading="reuseSaving"
       :ok-button-props="{ disabled: !reuseSubmissionId }"
+      :width="560"
       ok-text="带入"
       title="复用历史数据"
       @ok="handleReuse"
     >
-      <div class="flex flex-col gap-3 py-2">
-        <p class="text-muted-foreground text-xs">
-          可选择本组织更早期次审批通过的数据（最近 24 期），只带入可编辑的输入列，公式列会重新计算。
-        </p>
-        <Select
-          v-model:value="reuseSubmissionId"
-          :loading="reuseLoading"
-          :not-found-content="reuseLoading ? '加载中…' : '没有可复用的历史期次'"
-          :options="reuseOptions"
-          placeholder="选择期次"
-        />
-        <RadioGroup v-model:value="reuseMode">
-          <Radio :value="1">追加到现有草稿</Radio>
-          <Radio :value="2">替换全部草稿行</Radio>
-        </RadioGroup>
-        <p v-if="reuseMode === 2" class="text-xs text-red-500">
-          替换将删除当前全部草稿行（操作日志保留，可追溯）；其他在线填报人会实时收到变更。
-        </p>
-      </div>
+      <Form
+        class="pt-2"
+        layout="horizontal"
+        :label-col="{ style: { width: '100px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="历史期次" required>
+          <Select
+            v-model:value="reuseSubmissionId"
+            :loading="reuseLoading"
+            :not-found-content="reuseLoading ? '加载中…' : '没有可复用的历史期次'"
+            :options="reuseOptions"
+            placeholder="选择审批通过的历史期次（最近 24 期）"
+          />
+        </FormItem>
+        <FormItem label="带入方式">
+          <RadioGroup v-model:value="reuseMode">
+            <Radio :value="1">追加到现有草稿</Radio>
+            <Radio :value="2">替换全部草稿行</Radio>
+          </RadioGroup>
+        </FormItem>
+      </Form>
+      <Alert
+        v-if="reuseMode === 2"
+        type="warning"
+        show-icon
+        message="替换将删除当前全部草稿行（操作日志保留，可追溯）；其他在线填报人会实时收到变更。"
+      />
     </Modal>
 
     <Modal
       v-model:open="emptyReportOpen"
       :confirm-loading="emptyReportSaving"
       :ok-text="emptyReportRowCount ? '确认清空并零上报' : '确认零上报'"
+      :width="560"
       title="零上报（本期无数据）"
       @ok="handleEmptyReport"
     >
-      <div class="flex flex-col gap-3 py-2">
-        <p class="text-muted-foreground text-xs">
-          零上报表示本组织本期确实没有需要报送的数据。提交后同样进入审批，
-          审批通过即视为按期完成报送，不会被标记为逾期未报。
-        </p>
-        <p v-if="emptyReportRowCount > 0" class="text-sm text-red-500">
-          确认零上报后将清空当前草稿的 {{ emptyReportRowCount }} 行数据。提交失败时将保留草稿。
-        </p>
-        <div>
-          <div class="mb-1 text-sm font-medium">零上报说明（必填）</div>
+      <Alert
+        v-if="emptyReportRowCount > 0"
+        class="mt-2"
+        type="warning"
+        show-icon
+        :message="`确认零上报后将清空当前草稿的 ${emptyReportRowCount} 行数据。提交失败时将保留草稿。`"
+      />
+      <Form
+        class="pt-4"
+        layout="horizontal"
+        :label-col="{ style: { width: '100px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="零上报说明" required>
           <Input
             v-model:value="emptyReportReason"
             :maxlength="200"
             placeholder="如：本期无新增项目 / 本季度无涉改事项"
           />
-        </div>
-      </div>
+        </FormItem>
+      </Form>
     </Modal>
 
     <Modal
       v-model:open="transferOpen"
       :confirm-loading="transferSaving"
+      :width="560"
       title="填报职责转派"
       @ok="handleTransfer"
     >
-      <div class="flex flex-col gap-3 py-2">
-        <div>
-          <div class="mb-1 text-sm font-medium">转派给</div>
+      <Alert
+        class="mt-2"
+        type="warning"
+        show-icon
+        message="转派后您将失去本实例的编辑与提交权限，历史记录完整保留。"
+      />
+      <Form
+        class="pt-4"
+        layout="horizontal"
+        :label-col="{ style: { width: '100px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="转派给" required>
           <Select
             v-model:value="transferTargetId"
             :options="transferUserOptions"
-            class="w-full"
             option-filter-prop="label"
-            placeholder="选择接收人（须为同组织内人员，服务端校验）"
+            placeholder="选择同组织内的接收人"
             show-search
           />
-        </div>
-        <div>
-          <div class="mb-1 text-sm font-medium">转派原因</div>
+        </FormItem>
+        <FormItem label="转派原因">
           <Input
             v-model:value="transferReason"
             placeholder="如：工作调整、休假交接"
           />
-        </div>
-        <p class="text-muted-foreground text-xs">
-          转派后您将失去本实例的编辑与提交权限；数据仍属于同一组织实例，历史记录完整保留。
-        </p>
-      </div>
+        </FormItem>
+      </Form>
     </Modal>
   </Page>
 </template>

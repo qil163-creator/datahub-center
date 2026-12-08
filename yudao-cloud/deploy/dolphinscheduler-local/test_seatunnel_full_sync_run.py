@@ -299,7 +299,6 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         "STARROCKS": ("jdbc:mysql://sr-fe:9030/ods", "ods"),
         "CLICKHOUSE": ("jdbc:clickhouse://ch.internal:8123/ods", "ods"),
         "HIVE": ("jdbc:hive2://hive.internal:10000/ods", "ods"),
-        "TDENGINE": ("jdbc:TAOS-WS://td.internal:6041/ods", "ods"),
         "POSTGRESQL": ("jdbc:postgresql://pg.internal:5432/warehouse", "public"),
         "GREENPLUM": ("jdbc:postgresql://gp.internal:5432/warehouse", "public"),
         "KINGBASE": ("jdbc:kingbase8://kb.internal:54321/warehouse", "public"),
@@ -314,7 +313,6 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         "SQLSERVER2000": ("jdbc:sqlserver://mssql2000.internal;databaseName=sales", "dbo"),
         "SYBASE": ("jdbc:sybase:Tds:ase.internal:5000/sales?charset=utf8", "dbo"),
         "SQLITE3": ("jdbc:sqlite:/data/sqlite/sales.db", "main"),
-        "INFLUXDB3": ("jdbc:arrow-flight-sql://influx.internal:8181/?useEncryption=0&database=metrics", "iox"),
     }
 
     def use_product(self, side, product, url=None):
@@ -324,11 +322,17 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         self.bindings[database_id] = {"product": product, "schemas": [schema], "jdbcUrl": url or address,
                                       "username": "fixture", "password": "fixture"}
 
-    def test_every_structured_product_reads_with_its_own_driver_and_quoting(self):
+    def test_every_readable_product_reads_with_its_own_driver_and_quoting(self):
         self.assertEqual(set(self.ADDRESSES), set(runner.PRODUCTS))
+        # 实测 clickhouse-jdbc 在执行前给不出结果集结构，Jdbc 来源无法启动；ClickHouse 只作为目标。
+        self.assertEqual({"CLICKHOUSE"}, {name for name, spec in runner.PRODUCTS.items() if not spec["read"]})
         for product, (address, schema) in self.ADDRESSES.items():
             with self.subTest(product=product):
                 self.use_product("source", product)
+                if not runner.PRODUCTS[product]["read"]:
+                    with self.assertRaises(runner.InvalidPlan):
+                        runner.validate_plan(self.plan)
+                    continue
                 runner.validate_plan(self.plan)
                 source = runner.make_job(self.plan, self.bindings)["source"][0]
                 opening, closing = runner.PRODUCTS[product]["quotes"]
@@ -347,7 +351,7 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         return {self.plan["sourceDatabaseId"]: self.bindings[self.plan["sourceDatabaseId"]]}
 
     def test_append_targets_use_plain_insert_and_read_only_products_are_rejected(self):
-        read_only = {"HIVE", "TDENGINE", "INFLUXDB3"}
+        read_only = {"HIVE"}
         for product in runner.PRODUCTS:
             with self.subTest(product=product):
                 self.use_product("target", product)
@@ -364,7 +368,8 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
                 self.assertEqual(f"INSERT INTO {opening}{schema}{closing}.{opening}TargetTable{closing} "
                                  f"({opening}id{closing}, {opening}label{closing}) VALUES (?, ?)", sink["query"])
                 self.assertNotIn("generate_sink_sql", sink)
-        for unknown in ("MONGODB", "ELASTICSEARCH", "mysql"):
+        # TDengine、InfluxDB 3 的驱动经 Jdbc 来源读不了，也不能写，没有登记。
+        for unknown in ("MONGODB", "ELASTICSEARCH", "TDENGINE", "INFLUXDB3", "mysql"):
             for side in ("source", "target"):
                 with self.assertRaises(runner.InvalidPlan):
                     runner.validate_plan({**self.plan, "targetProduct": "POSTGRESQL", side + "Product": unknown})
@@ -431,9 +436,6 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
                           "jdbc:sqlserver://mssql.internal;databaseName=sales;password=x"],
             "SYBASE": ["jdbc:sybase:Tds:ase.internal/sales", "jdbc:sybase:Tds:ase.internal:5000/sales?PASSWORD=x"],
             "SQLITE3": ["jdbc:sqlite:sales.db", "jdbc:sqlite:/data/../etc/passwd", "jdbc:sqlite::memory:"],
-            "INFLUXDB3": ["jdbc:arrow-flight-sql://influx.internal:8181/?useEncryption=0",
-                          "jdbc:arrow-flight-sql://influx.internal:8181/?database=metrics&token=secret",
-                          "jdbc:arrow-flight-sql://influx.internal:8181/db?database=metrics"],
             "CLICKHOUSE": ["jdbc:clickhouse://ch.internal:8123/other", "jdbc:ch://ch.internal:8123/ods",
                            "jdbc:clickhouse://reader@ch.internal:8123/ods"],
             "DM": ["jdbc:dm://dm.internal:5236?user=SYSDBA", "jdbc:dameng://dm.internal:5236"],
@@ -445,9 +447,11 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
                     self.use_product("source", product, url)
                     runner.make_job(self.plan, self.bindings)
         for product, urls in rejected.items():
+            side = "source" if runner.PRODUCTS[product]["read"] else "target"
             for url in urls:
                 with self.subTest(product=product, url=url):
-                    self.use_product("source", product, url)
+                    self.use_product("source", "POSTGRESQL")
+                    self.use_product(side, product, url)
                     with self.assertRaises(runner.InvalidPlan):
                         runner.make_job(self.plan, self.bindings)
 

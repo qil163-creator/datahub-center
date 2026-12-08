@@ -436,7 +436,7 @@ async function confirm(
   if (grant && (!sameResourceId(grantMatchId.value, match.id)
     || !grantOptions.value.some((option) => sameResourceId(option.applyId, grant.applyId)))) return;
   const requiredColumns = grant ? grantColumns.value[resourceIdKey(grant.applyId)] ?? [] : [];
-  if (grant && (!requiredColumns.length
+  if (grant && (requiredColumns.length === 0
     || new Set(requiredColumns).size !== requiredColumns.length
     || !requiredColumns.every((field) => grant.approvedColumns.includes(field)))) return;
   const demandId = detail.value.id;
@@ -496,7 +496,7 @@ async function accept() {
       </Button>
     </div>
 
-    <div class="mx-4 mt-4 text-base font-medium">推荐资产</div>
+    <div class="governance-modal-section mx-4">推荐资产</div>
     <div v-if="suggestions.length" class="mx-4 mt-2 flex flex-wrap gap-2">
       <Tag
         v-for="item in suggestions"
@@ -513,7 +513,7 @@ async function accept() {
       v-if="canMatch"
       class="governance-modal-form governance-form-item-horizontal mx-4 mt-4"
     >
-      <div class="text-base font-medium">匹配已有资产</div>
+      <div class="governance-modal-section !my-0">匹配已有资产</div>
       <div class="form-item">
         <label class="form-item__label">已发布资产</label>
         <Select
@@ -540,7 +540,7 @@ async function accept() {
         <template #icon><IconifyIcon icon="lucide:link" /></template>
         提交匹配
       </Button>
-      <div class="text-base font-medium">响应需求</div>
+      <div class="governance-modal-section !my-0">响应需求</div>
       <div class="form-item">
         <label class="form-item__label">响应类型</label>
         <Select
@@ -559,7 +559,7 @@ async function accept() {
       </Button>
     </div>
 
-    <div class="mx-4 mt-4 text-base font-medium">匹配记录</div>
+    <div class="governance-modal-section mx-4">匹配记录</div>
     <div v-if="detail.matches?.length" class="mx-4 mt-2 flex flex-col gap-2">
       <div
         v-for="item in detail.matches"
@@ -569,11 +569,11 @@ async function accept() {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div>{{ item.assetName }}</div>
-            <div class="text-muted-foreground text-xs">
+            <div class="text-muted-foreground text-sm">
               {{ item.matchNote || '无说明' }} · {{ item.matcherName }} ·
               {{ formatMarketTime(item.createTime) }}
             </div>
-            <div v-if="item.applyId" class="text-muted-foreground text-xs">
+            <div v-if="item.applyId" class="text-muted-foreground text-sm">
               关联申请记录 ID：{{ item.applyId }}
             </div>
             <div v-if="item.linkedGrantColumns?.length" class="text-sm">
@@ -652,12 +652,12 @@ async function accept() {
     </div>
     <Empty v-else class="mx-4" description="还没有匹配" />
 
-    <div class="mx-4 mt-4 text-base font-medium">响应记录</div>
+    <div class="governance-modal-section mx-4">响应记录</div>
     <div v-if="detail.replies?.length" class="mx-4 mt-2 flex flex-col gap-2">
       <div v-for="item in detail.replies" :key="item.id" class="text-sm">
         <Tag>{{ optionLabel(REPLY_TYPE_OPTIONS, item.replyType) }}</Tag>
         {{ item.replyUserName }}：{{ item.content }}
-        <span class="text-muted-foreground ml-2 text-xs">{{
+        <span class="text-muted-foreground ml-2">{{
           formatMarketTime(item.createTime)
         }}</span>
       </div>

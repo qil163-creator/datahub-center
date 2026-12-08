@@ -51,3 +51,24 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px 16px;
 }
+
+/* 弹窗内分节标题：与质量任务、元数据弹窗一致的左侧主色竖条 */
+.governance-modal-section {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 20px 0 12px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+  color: hsl(var(--foreground));
+}
+
+.governance-modal-section::before {
+  flex: none;
+  width: 4px;
+  height: 16px;
+  content: '';
+  background: hsl(var(--primary));
+  border-radius: 2px;
+}

@@ -49,7 +49,7 @@ vi.mock('@vben/access', () => ({
 }));
 vi.mock('@vben/icons', () => ({ IconifyIcon: 'span' }));
 vi.mock('@vben/utils', () => ({
-  formatDateTime: (value: unknown) => String(value ?? '-'),
+  formatDateTime: (value?: number | string) => String(value ?? '-'),
 }));
 vi.mock('#/api/request', () => ({ requestClient: {} }));
 vi.mock('./expiry-failures.vue', () => ({ default: defineComponent({ setup: () => () => null }) }));
@@ -106,6 +106,14 @@ vi.mock('antdv-next', () => {
               ),
           }),
     });
+  const labelled = (tag: string) =>
+    defineComponent({
+      props: ['label'],
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(tag, [props.label, slots.default?.()]),
+    });
   return {
     Input: input('input'),
     TextArea: input('textarea'),
@@ -113,6 +121,46 @@ vi.mock('antdv-next', () => {
     Tag: 'span',
     message: {},
     Modal: {},
+    Descriptions: labelled('div'),
+    DescriptionsItem: labelled('div'),
+    Form: labelled('form'),
+    FormItem: labelled('div'),
+    Checkbox: defineComponent({
+      inheritAttrs: false,
+      props: ['checked', 'disabled'],
+      emits: ['update:checked'],
+      setup:
+        (props, { attrs, emit, slots }) =>
+        () =>
+          h('label', [
+            h('input', {
+              ...attrs,
+              type: 'checkbox',
+              checked: props.checked,
+              disabled: props.disabled,
+              onChange: (e: Event) =>
+                emit('update:checked', (e.target as HTMLInputElement).checked),
+            }),
+            slots.default?.(),
+          ]),
+    }),
+    Table: defineComponent({
+      props: ['columns', 'dataSource'],
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(
+            'table',
+            (props.dataSource ?? []).map((record: object, index: number) =>
+              h(
+                'tr',
+                (props.columns ?? []).map((column: { key: string }) =>
+                  h('td', slots.bodyCell?.({ column, record, index })),
+                ),
+              ),
+            ),
+          ),
+    }),
     Button: defineComponent({
       setup:
         (_, { slots }) =>
@@ -757,7 +805,7 @@ describe('真实工单处理组件', () => {
 
     expect(getWorkOrderRawIssues).toHaveBeenNthCalledWith(2, ID);
     const details = node('[aria-label="已授权明细"]');
-    expect(details.querySelectorAll('li')).toHaveLength(2);
+    expect(details.querySelectorAll('tr')).toHaveLength(2);
     expect(details.textContent).toContain(ID);
     expect(details.textContent).toContain('2026-11-16 22:21:28');
     expect(host.textContent).toContain('实时回源须单独授权查询');

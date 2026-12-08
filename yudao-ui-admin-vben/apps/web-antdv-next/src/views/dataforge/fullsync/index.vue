@@ -111,12 +111,13 @@ const canSchedule = (row: Wizard) => can('schedule') && isPublishedFullSync(row)
 const canStream = (row: Wizard) => can('run') && isPublishedFullSync(row) && isRealtimeFullSync(row);
 const pending = computed(() => !!pendingSchedule.value || !!pendingOperation.value);
 const canRun = (row: Wizard) =>
-  can('run') && isPublishedFullSync(row) && !isRealtimeFullSync(row) &&
-  (row.dsInstanceId == null || row.repeatable === true);
+  can('run') && isPublishedFullSync(row) && !isRealtimeFullSync(row);
 const isOffline = (row: Wizard) =>
   row.status === 'SUBMITTED' && row.config.taskStatus === 0 && row.dsWorkflowCode != null;
 const canPublish = (row: Wizard) => can('release') && (row.status === 'DRAFT' || isOffline(row));
-const canReconcile = (row: Wizard) => can('release') && row.status === 'UNKNOWN';
+// 待核对的任务，以及停在提交中太久、由服务端标记为可核对的任务。
+const canReconcile = (row: Wizard) =>
+  can('release') && (row.status === 'UNKNOWN' || row.reconcilable === true);
 const streamStatus = (row: Wizard) => streamInstances.value[String(row.id)];
 const streamEnded = (row: Wizard) => ['FAILURE', 'STOPPED', 'SUCCESS'].includes(streamStatus(row) ?? '');
 /** 实例还在运行、启动或停止过程中；读不到实例状态时按期望状态判断。 */
@@ -307,9 +308,39 @@ async function toggle(
     if (pendingSchedule.value === attempt) pendingSchedule.value = undefined;
   }
 }
+/**
+ * 手动任务只做一次全量追加：执行过以后，只有上一次没有成功才能再次执行。
+ * 读不到上次实例时仍让用户确认，是否允许由服务端判断。
+ */
+async function runOnce(row: Wizard) {
+  if (row.repeatable === true || row.dsInstanceId == null) {
+    performRuntimeAction(row, 'run');
+    return;
+  }
+  if (pending.value || !canRun(row)) return;
+  const current = actionRequest.begin();
+  const attempt = { id: row.id };
+  pendingOperation.value = attempt;
+  let last: FullSyncInstance['status'] | undefined;
+  try {
+    last = (await getWizardInstance(row.id, row.dsInstanceId, { silentError: true })).status;
+  } catch {
+    // 实例可能已被调度器清理。
+  } finally {
+    if (pendingOperation.value === attempt) pendingOperation.value = undefined;
+  }
+  if (!current()) return;
+  if (last === 'SUCCESS') {
+    message.warning('上一次执行已经成功，手动任务只做一次全量追加；如需再次同步请新建任务');
+  } else if (last === 'RUNNING' || last === 'WAITING' || last === 'STOP_REQUESTED') {
+    message.warning('上一次执行尚未结束，请在同步实例中查看进度');
+  } else {
+    performRuntimeAction(row, 'rerun');
+  }
+}
 function performRuntimeAction(
   row: Wizard,
-  action: 'publish' | 'reconcile' | 'resume' | 'resync' | 'run' | 'unpublish',
+  action: 'publish' | 'reconcile' | 'rerun' | 'resume' | 'resync' | 'run' | 'unpublish',
 ) {
   const operation = {
     unpublish: {
@@ -340,6 +371,12 @@ function performRuntimeAction(
     run: {
       allowed: canRun, label: '执行一次', request: runWizardOnce,
       detail: '将使用当前发布配置写入已配置的目标表。', success: '已提交执行，请在同步实例中查看进度',
+    },
+    rerun: {
+      allowed: canRun, label: '重新执行',
+      request: (id: Id, revision: Id) => runWizardOnce(id, revision, true),
+      detail: '上一次执行没有成功。重新执行会把全部表再追加一遍，已写入目标表的数据不会自动清理，请先清理后再执行。',
+      success: '已提交执行，请在同步实例中查看进度',
     },
   }[action];
   if (pending.value || !operation.allowed(row)) return;
@@ -699,7 +736,7 @@ watch(
                       icon: 'lucide:play',
                       ifShow: can('run') && isPublishedFullSync(row) && !isRealtimeFullSync(row),
                       disabled: pending || !canRun(row),
-                      onClick: () => performRuntimeAction(row, 'run'),
+                      onClick: () => runOnce(row),
                     },
                     {
                       label: '恢复运行',

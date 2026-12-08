@@ -323,8 +323,7 @@ onBeforeUnmount(() => {
     @ok="handleOk"
   >
     <Spin :spinning="loading">
-
-      <Form
+<Form
         v-if="!loadFailed"
         ref="formRef"
         :label-col="{ style: { width: '132px' } }"
@@ -450,11 +449,12 @@ onBeforeUnmount(() => {
             show-icon
             message="该 SQL 在实时任务列表管理，每次运行执行一次，并按设置的超时结束。"
           />
-          <div class="dev-task-form-full">
+          <FormItem label="质量验收任务" class="dev-task-form-full">
             <QualityTaskField
               v-model:quality-task-id="formData.qualityTaskId"
+              bare
             />
-          </div>
+          </FormItem>
           <FormItem label="依赖任务" class="dev-task-form-full">
             <Select
               v-model:value="formData.dependencyTaskIds"

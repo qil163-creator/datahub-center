@@ -12,7 +12,18 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Alert, Button, InputNumber, Modal, Select, Tag } from 'antdv-next';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  DescriptionsItem,
+  Form,
+  FormItem,
+  InputNumber,
+  Modal,
+  Select,
+  Tag,
+} from 'antdv-next';
 
 import {
   cancelEtlPreviewSession,
@@ -454,76 +465,84 @@ function displayValue(value: unknown) {
     @cancel="cancelSession(true)"
   >
     <Alert
-      class="datahub-popup-help-alert mb-3"
+      class="mb-3"
       type="info"
-      message="仅执行所选节点及其上游快照。支持生成记录、生成随机数和 PostgreSQL 整表采样（含环境逻辑连接），再执行受控字典、质量节点和纯内存转换（常量、值映射、扁平化、排序、字段映射/拆分/派生、过滤、清洗、脱敏、条件分流、计算、ID 生成、数值范围、列转多行、行列转换、合并、排序合并、多 JOIN、笛卡尔积）。自定义 SQL、HTTP、文件、脚本、加解密和目标写入不参与预览。最多 32 个节点、展示 100 行；查询和引擎执行预算 30 秒，请求总耗时可能包含额外连接检查时间。"
+      show-icon
+      message="仅执行所选节点及其上游快照（最多 32 个节点、展示 100 行，执行预算 30 秒）：支持生成记录、生成随机数和 PostgreSQL 整表采样，自定义 SQL、HTTP、文件、脚本、加解密和目标写入不参与预览。计数与检测结果仅代表本次样本，不是全表总数，也不能证明全表唯一性等跨行规则成立；输入与输出共享响应字节预算。"
     />
-    <p class="datahub-popup-help mb-3 text-muted-foreground">
-      每个来源最多读取“展示行数 +
-      1”行用于判断截断；权限过滤后可能少于请求行数，不继续补扫。输入、输出计数仅代表本次样本，不是全表总数；排序等转换也只处理这批样本，不代表全表结果；样本检测结果也不能证明全表唯一性等跨行规则成立。目标各输入端口合计最多展示指定行数，输出也最多展示指定行数，两侧共享响应字节预算。
-    </p>
-    <Alert
-      class="datahub-popup-help-alert mb-3"
-      type="info"
-      message="预览会话仅保存在当前服务实例，样本短时保留；不支持跨实例迁移或重启恢复。关闭时会请求取消，只有执行线程和数据库资源均确认退出后才显示已取消。切换身份或离开页面后仍由服务端期限触发清理。"
-    />
-    <div class="mb-3 flex items-center gap-3">
-      <label for="etl-preview-target">预览至</label>
-      <Select
-        id="etl-preview-target"
-        v-model:value="targetNodeId"
-        class="min-w-56 flex-1"
-        :options="options"
-        placeholder="选择目标节点"
-      />
-      <label for="etl-preview-limit">行数</label>
-      <InputNumber
-        id="etl-preview-limit"
-        v-model:value="limit"
-        :min="1"
-        :max="100"
-        :precision="0"
-      />
-      <Button
-        type="primary"
-        :loading="loading"
-        :disabled="
-          !targetNodeId ||
-          (!!sessionKey && session?.cleanupStatus !== 'CONFIRMED')
-        "
-        @click="runPreview"
-      >
-        <template #icon><IconifyIcon icon="lucide:play" /></template>
-        执行预览
-      </Button>
-      <Button
-        v-if="sessionKey && session?.cleanupStatus !== 'CONFIRMED'"
-        @click="cancelSession()"
-      >
-        <template #icon><IconifyIcon icon="lucide:circle-x" /></template>
-        取消服务端预览
-      </Button>
-    </div>
-    <Alert v-if="error" class="mb-3" type="error" :message="error" />
-    <div v-if="sessionKey" class="mb-3 space-y-2 text-sm">
-      <p class="break-all">
-        会话编号：{{ sessionKey.requestId }} · 所属实例：{{
-          sessionKey.instanceId
-        }}
-      </p>
-      <p v-if="session">
-        {{ statuses[session.status] }} · 资源退出：{{
-          session.cleanupStatus === 'CONFIRMED' ? '已确认' : '尚未确认'
-        }}
-      </p>
+    <Form class="mb-3" layout="inline">
+      <FormItem class="min-w-72 flex-1" label="预览至">
+        <Select
+          id="etl-preview-target"
+          v-model:value="targetNodeId"
+          :options="options"
+          placeholder="选择目标节点"
+        />
+      </FormItem>
+      <FormItem label="行数">
+        <InputNumber
+          id="etl-preview-limit"
+          v-model:value="limit"
+          :min="1"
+          :max="100"
+          :precision="0"
+        />
+      </FormItem>
+      <FormItem>
+        <div class="flex gap-2">
+          <Button
+            type="primary"
+            :loading="loading"
+            :disabled="
+              !targetNodeId ||
+              (!!sessionKey && session?.cleanupStatus !== 'CONFIRMED')
+            "
+            @click="runPreview"
+          >
+            <template #icon><IconifyIcon icon="lucide:play" /></template>
+            执行预览
+          </Button>
+          <Button
+            v-if="sessionKey && session?.cleanupStatus !== 'CONFIRMED'"
+            @click="cancelSession()"
+          >
+            <template #icon><IconifyIcon icon="lucide:circle-x" /></template>
+            取消服务端预览
+          </Button>
+        </div>
+      </FormItem>
+    </Form>
+    <Alert v-if="error" class="mb-3" type="error" show-icon :message="error" />
+    <div v-if="sessionKey" class="mb-3">
+      <Descriptions bordered class="mb-3" size="small" :column="2">
+        <DescriptionsItem label="会话编号">
+          <span class="break-all">{{ sessionKey.requestId }}</span>
+        </DescriptionsItem>
+        <DescriptionsItem label="所属实例">
+          <span class="break-all">{{ sessionKey.instanceId }}</span>
+        </DescriptionsItem>
+        <DescriptionsItem v-if="session" label="会话状态">
+          {{ statuses[session.status] }}
+        </DescriptionsItem>
+        <DescriptionsItem v-if="session" label="资源退出">
+          <Tag
+            :color="session.cleanupStatus === 'CONFIRMED' ? 'success' : 'warning'"
+          >
+            {{ session.cleanupStatus === 'CONFIRMED' ? '已确认' : '尚未确认' }}
+          </Tag>
+        </DescriptionsItem>
+      </Descriptions>
       <Alert
         v-if="session?.message"
+        class="mb-3"
         type="warning"
+        show-icon
         :message="session.message"
       />
       <div class="flex gap-2">
         <Button @click="refreshSession()">
-          <template #icon><IconifyIcon icon="lucide:shield-check" /></template>核查会话状态
+          <template #icon><IconifyIcon icon="lucide:shield-check" /></template>
+          核查会话状态
         </Button>
         <Button
           v-if="error && pendingRequest && !cancelling"
@@ -552,16 +571,29 @@ function displayValue(value: unknown) {
           来源采样或结果已截断，仅展示样本
         </Tag>
       </div>
-      <p v-if="result.previewId" class="mb-2 text-sm text-muted-foreground">
-        预览编号：{{ result.previewId }}
-      </p>
-      <p v-if="result.budget" class="mb-3 text-sm text-muted-foreground">
-        累计传输 {{ result.budget.usedRows }} /
-        {{ result.budget.maxRows }} 行（含各层转换）· 估算传输
-        {{ result.budget.usedBytes }} / {{ result.budget.maxBytes }} 字节 ·
-        中间缓存峰值 {{ result.budget.peakBufferedBytes }} 字节 · 展示数据与诊断
-        {{ result.budget.responseBytes }} 字节
-      </p>
+      <Descriptions
+        v-if="result.previewId || result.budget"
+        bordered
+        class="mb-3"
+        size="small"
+        :column="2"
+      >
+        <DescriptionsItem v-if="result.previewId" label="预览编号" :span="2">
+          <span class="break-all">{{ result.previewId }}</span>
+        </DescriptionsItem>
+        <DescriptionsItem v-if="result.budget" label="累计传输行数">
+          {{ result.budget.usedRows }} / {{ result.budget.maxRows }} 行
+        </DescriptionsItem>
+        <DescriptionsItem v-if="result.budget" label="估算传输字节">
+          {{ result.budget.usedBytes }} / {{ result.budget.maxBytes }} 字节
+        </DescriptionsItem>
+        <DescriptionsItem v-if="result.budget" label="中间缓存峰值">
+          {{ result.budget.peakBufferedBytes }} 字节
+        </DescriptionsItem>
+        <DescriptionsItem v-if="result.budget" label="展示数据与诊断">
+          {{ result.budget.responseBytes }} 字节
+        </DescriptionsItem>
+      </Descriptions>
       <Alert
         v-for="(issue, index) in result.issues"
         :key="index"
@@ -571,9 +603,10 @@ function displayValue(value: unknown) {
       />
       <Alert
         v-if="result.success"
-        class="datahub-popup-help-alert mb-3"
+        class="mb-3"
         type="info"
-        message="输入与输出是独立样本，不能按行号一一对应。过滤、排序、展开和 JOIN 会改变行数、顺序或关联关系；两侧行的位置不代表同一条记录。"
+        show-icon
+        message="输入与输出是独立样本，不能按行号一一对应。"
       />
       <div
         v-if="result.success"

@@ -17,8 +17,8 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.PO
 /**
  * 核对来源列能否经 SeaTunnel 无损写入对应的目标列（JDBC 目标或 Doris Stream Load）；无法确认的类型一律拒绝。
  *
- * <p>PostgreSQL、MySQL、MariaDB 之间以及它们写入 Doris 的规则按产品逐条维护，其中 PostgreSQL 与 MySQL 互写
- * 已在真实库逐列比对，MariaDB 沿用 MySQL 的规则；其余产品组合按 {@link FullSyncTypeFamilies} 登记的类型种类和容量核对。</p>
+ * <p>PostgreSQL、MySQL、MariaDB 之间以及它们写入 Doris 的规则按产品逐条维护，均已在真实库逐列比对；
+ * 其余产品组合按 {@link FullSyncTypeFamilies} 登记的类型种类和容量核对。</p>
  */
 final class FullSyncColumnCompatibility {
 
@@ -43,12 +43,15 @@ final class FullSyncColumnCompatibility {
             Map.entry("TIMESTAMP", "TIMESTAMP"), Map.entry("TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMP"),
             Map.entry("TIMESTAMPTZ", "TIMESTAMPTZ"), Map.entry("TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ"));
 
-    /** TINYINT 和 BIT 会被驱动按布尔值读取，时间、JSON、二进制等类型尚未核对，均不在此列。 */
+    /**
+     * TINYINT 和 BIT 会被驱动按布尔值读取，时间、JSON、二进制等类型尚未核对，均不在此列。
+     * FLOAT 经驱动读出只有约 6 位有效数字（实测 MySQL 8.0、MariaDB 11.4），同产品同定义也会失真，同样不在此列。
+     */
     private static final Map<String, String> MYSQL_SCALARS = Map.ofEntries(
             Map.entry("SMALLINT", "SMALLINT"), Map.entry("MEDIUMINT", "MEDIUMINT"),
             Map.entry("INT", "INT"), Map.entry("INTEGER", "INT"), Map.entry("BIGINT", "BIGINT"),
             Map.entry("DECIMAL", "DECIMAL"), Map.entry("NUMERIC", "DECIMAL"),
-            Map.entry("FLOAT", "FLOAT"), Map.entry("DOUBLE", "DOUBLE"), Map.entry("DOUBLE PRECISION", "DOUBLE"),
+            Map.entry("DOUBLE", "DOUBLE"), Map.entry("DOUBLE PRECISION", "DOUBLE"),
             Map.entry("VARCHAR", "VARCHAR"), Map.entry("CHAR", "CHAR"),
             Map.entry("TINYTEXT", "TINYTEXT"), Map.entry("TEXT", "TEXT"),
             Map.entry("MEDIUMTEXT", "MEDIUMTEXT"), Map.entry("LONGTEXT", "LONGTEXT"),
@@ -89,24 +92,46 @@ final class FullSyncColumnCompatibility {
         if (decimal(sourceType) && decimal(targetType)) {
             return decimalFits(input, output);
         }
+        int sourceFloat = floatBits(source, sourceType, null);
+        int targetFloat = floatBits(target, targetType, output);
+        if (sourceFloat > 0 || targetFloat > 0) {
+            // 实测 float8 与 DOUBLE 互写逐位一致，real 写入 FLOAT 后库内值精确；不同位数之间不放宽。
+            return sourceFloat == targetFloat;
+        }
+        // PostgreSQL 的日期范围大于 MySQL、MariaDB。实测 MySQL Connector/J 和 MariaDB Connector/J 都默认给会话
+        // 加严格模式，越界的日期和时间让任务失败，不会被改写成零值。
         if ("DATE".equals(sourceType) && "DATE".equals(targetType)) {
-            return acceptsCalendarOf(source, target);
+            return true;
         }
         if (unzonedTimestamp(source, sourceType) && unzonedTimestamp(target, targetType)) {
-            // 实测 PostgreSQL TIMESTAMP 与 MySQL DATETIME 互写不偏移（Worker 地址不带时区参数时）。
+            // 实测 PostgreSQL TIMESTAMP 与 MySQL、MariaDB 的 DATETIME 互写不偏移（Worker 地址不带时区参数时）。
             // 目标的小数秒位数不足会被取整；元数据缺少位数时无法确认，一并拒绝。
-            return acceptsCalendarOf(source, target) && input.getScale() != null && output.getScale() != null
+            return input.getScale() != null && output.getScale() != null
                     && input.getScale() >= 0 && output.getScale() >= input.getScale();
         }
         return compatibleText(input, output, source, target, sourceType, targetType);
     }
 
     /**
-     * PostgreSQL 的日期范围大于 MySQL 系产品。实测 MySQL Connector/J 默认给会话加严格模式，越界的日期会让任务失败
-     * 而不是被改写；MariaDB 驱动的这一行为尚未核对，仍不接受范围更大的来源。
+     * IEEE 浮点列的位数，0 表示不是可用的浮点列。
+     *
+     * @param output 作为目标核对时传入该列；MySQL、MariaDB 的目标列须是不带 (M,D) 的定义。作为来源核对时传 null，
+     *               此时 MySQL、MariaDB 的 FLOAT 因读出失真不可用
      */
-    private static boolean acceptsCalendarOf(ProductTypeEnum source, ProductTypeEnum target) {
-        return source == target || target == POSTGRESQL || target == MYSQL;
+    private static int floatBits(ProductTypeEnum product, String type, DatabaseTableColumnRespVO output) {
+        if (product == POSTGRESQL) {
+            return switch (type) {
+                case "FLOAT4", "REAL" -> 32;
+                case "FLOAT8", "DOUBLE PRECISION" -> 64;
+                default -> 0;
+            };
+        }
+        int bits = switch (type) {
+            case "FLOAT" -> output == null ? 0 : 32;
+            case "DOUBLE", "DOUBLE PRECISION" -> 64;
+            default -> 0;
+        };
+        return bits == 0 || output == null || FullSyncTypeFamilies.plainFloat(output, bits) ? bits : 0;
     }
 
     private static boolean sameScalar(DatabaseTableColumnRespVO input, DatabaseTableColumnRespVO output,
@@ -159,6 +184,11 @@ final class FullSyncColumnCompatibility {
         }
         if (source == POSTGRESQL && ("BOOL".equals(sourceType) || "BOOLEAN".equals(sourceType))) {
             return "BOOLEAN".equals(targetType);
+        }
+        int sourceFloat = floatBits(source, sourceType, null);
+        if (sourceFloat > 0) {
+            // 实测 float8 写入 Doris DOUBLE 后库内值精确；32 位写入 FLOAT 尚未核对。
+            return sourceFloat == 64 && "DOUBLE".equals(targetType);
         }
         if (unzonedTimestamp(source, sourceType)) {
             // Doris 按目标列的小数秒位数取整，位数不足会丢精度；元数据缺少位数时无法确认，一并拒绝。
@@ -218,9 +248,10 @@ final class FullSyncColumnCompatibility {
         if (!text(source, sourceType) || !text(target, targetType)) {
             return false;
         }
-        // MySQL 系产品的普通字符列还受连接字符集约束，跨产品时只允许写入 PostgreSQL。
         if (source != target && target != POSTGRESQL) {
-            return false;
+            // 写入 MySQL、MariaDB：VARCHAR 按字符计长，TEXT 系列按字节计长（每个字符按最多 4 字节估算）。
+            // 实测两种驱动都给会话加严格模式，超长的值、目标列字符集存不下的字符都让任务失败，不会被截断或替换。
+            return FullSyncTypeFamilies.fits(input, output, source, target, sourceType, targetType);
         }
         if (target == POSTGRESQL && "TEXT".equals(targetType)) {
             return true;

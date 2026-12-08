@@ -57,6 +57,11 @@ vi.mock('antdv-next', () => {
   return {
     Button: slot('button'),
     Checkbox: slot('span'),
+    Descriptions: slot('div'),
+    DescriptionsItem: slot('div'),
+    Form: slot('div'),
+    FormItem: slot('div'),
+    Spin: slot('div'),
     Alert: defineComponent({
       props: ['message'],
       setup: (props) => () => h('p', props.message),
@@ -159,7 +164,7 @@ beforeEach(() => {
   harness.access = reactive({ accessToken: '1', refreshToken: '', denied: '' });
   vi.mocked(database.getDatabaseSimpleList).mockResolvedValue([
     { id: '9007199254740993', databaseSchema: 'public' },
-  ] as any);
+  ]);
   vi.mocked(environment.getEtlEnvironmentBindings).mockResolvedValue([
     {
       databaseId: '9007199254740993',
@@ -188,7 +193,7 @@ beforeEach(() => {
   vi.mocked(tasks.getQualityTask).mockResolvedValue({
     id: '9007199254740997',
     taskStatus: 1,
-  } as any);
+  });
 });
 afterEach(() => {
   app?.unmount();

@@ -49,6 +49,16 @@ vi.mock('antdv-next', () => {
       setup: (props) => () => h('p', props.message),
     }),
     Button: slot('button'),
+    Descriptions: slot('div'),
+    DescriptionsItem: defineComponent({
+      props: ['label'],
+      setup:
+        (props, { slots }) =>
+        () =>
+          h('div', [props.label, slots.default?.()]),
+    }),
+    Form: slot('div'),
+    FormItem: slot('div'),
     InputNumber: slot('input'),
     Select: defineComponent({
       props: ['value', 'options'],
@@ -355,7 +365,7 @@ describe('etl 有界预览', () => {
     identity.access.refreshToken = '2';
     await flush();
     expect(cancelEtlPreviewSession).not.toHaveBeenCalled();
-    expect(host.textContent).not.toContain('会话编号：');
+    expect(host.textContent).not.toContain('会话编号');
   });
   it('整表采样携带环境，不将权限过滤后的短页显示为全表总数', async () => {
     vi.mocked(runSample).mockResolvedValue({
@@ -584,8 +594,8 @@ describe('etl 有界预览', () => {
         row.querySelector('td')?.textContent?.trim(),
       ),
     ).toEqual(['合格', '不合格', '合格']);
-    expect(host.textContent).toContain('预览编号：preview-regression');
-    expect(host.textContent).toContain('累计传输 6 / 10000 行');
+    expect(host.textContent).toContain('preview-regression');
+    expect(host.textContent).toContain('6 / 10000 行');
     expect(
       [...host.querySelectorAll('.preview-output tbody tr')].map((row) =>
         row.querySelectorAll('td')[1]?.textContent?.trim(),

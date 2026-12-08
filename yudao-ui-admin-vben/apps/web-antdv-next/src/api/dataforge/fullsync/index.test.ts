@@ -122,6 +122,20 @@ describe('整库同步配置契约', () => {
     ]);
   });
 
+  it('手动任务确认重新执行时才带上确认标记', async () => {
+    const id = '9007199254740993';
+    const revision = '9007199254740995';
+    const path = `/dataforge/full-sync/wizard/${id}/run`;
+
+    await runWizardOnce(id, revision);
+    await runWizardOnce(id, revision, true);
+
+    expect(request.post.mock.calls).toEqual([
+      [path, { expectedRevision: revision }],
+      [path, { expectedRevision: revision, rerun: true }],
+    ]);
+  });
+
   it('预检结果区分阻止发布的问题和只需人工确认的提示', async () => {
     const checked = { valid: true, messages: [], notices: ['平台账号无法确认复制权限，请人工确认'] };
     request.post.mockResolvedValueOnce(checked);

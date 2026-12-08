@@ -11,7 +11,19 @@ import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { Alert, Button, Checkbox, Input, Modal, Select } from 'antdv-next';
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Descriptions,
+  DescriptionsItem,
+  Form,
+  FormItem,
+  Input,
+  Modal,
+  Select,
+  Spin,
+} from 'antdv-next';
 
 import { getDatabaseSimpleList } from '#/api/dataforge/database';
 import { getEtlEnvironmentBindings } from '#/api/dataforge/etl/environment';
@@ -356,72 +368,109 @@ onBeforeUnmount(close);
   >
     <Alert
       type="info"
-      class="datahub-popup-help-alert mb-3"
-      message="当前仅支持 PostgreSQL 连接默认 Schema、物理表名为普通小写标识符的目标；含大写、点号或其他特殊字符的物理表暂不支持自动生成。创建检查对象和独立 SQL 质量任务，不根据内联结果虚构检测通过。上线仅允许任务供 ETL 使用，不立即执行全表检测；实际运行仍绑定精确目标批次。"
+      show-icon
+      class="mb-3"
+      message="仅支持 PostgreSQL 连接默认 Schema、物理表名为普通小写标识符的目标；任务上线后不会立即执行全表检测。"
     />
     <Alert
       v-if="errorMessage"
       type="error"
+      show-icon
       :message="errorMessage"
       class="mb-3"
     />
-    <Alert v-if="note" type="info" :message="note" class="mb-3" />
-    <p v-if="loading">正在解析目标连接和可用策略…</p>
+    <Alert v-if="note" type="info" show-icon :message="note" class="mb-3" />
+    <Spin v-if="loading" spinning description="正在解析目标连接和可用策略…">
+      <div class="h-24"></div>
+    </Spin>
     <template v-if="target">
-      <p class="mb-3 break-all">
-        目标：{{ target.databaseId }} / {{ target.schemaName }} /
-        {{ target.tableName }}
-      </p>
-      <label class="mb-2 block">任务名称<Input
-          v-model:value="form.taskName"
-          aria-label="独立质量任务名称"
-          :maxlength="100"
-          :disabled="busy || !!pending || !!receipt"
-      /></label>
-      <label class="mb-2 block">规则（1–100 条）<Select
-          v-model:value="form.ruleIds"
-          aria-label="独立 SQL 检测规则"
-          mode="multiple"
-          class="w-full"
-          :options="rules"
-          :loading="ruleLoading"
-          :disabled="busy || !!pending || !!receipt"
-          show-search
-          option-filter-prop="label"
-      /></label>
-      <div v-if="!pending && !receipt" class="mb-3 flex gap-2">
-        <Input
-          v-model:value="search"
-          aria-label="SQL 规则名称筛选"
-          placeholder="按名称搜索已启用规则"
-        />
-        <Button :disabled="ruleLoading" @click="loadRules(false)">
-          搜索规则
-        </Button>
-        <Button v-if="hasMore" :disabled="ruleLoading" @click="loadRules(true)">
-          更多规则
-        </Button>
-      </div>
-      <Checkbox
-        v-model:checked="form.activate"
-        :disabled="busy || !!pending || !!receipt"
+      <Descriptions bordered class="mb-4" size="small" :column="3">
+        <DescriptionsItem label="目标连接">
+          {{ target.databaseId }}
+        </DescriptionsItem>
+        <DescriptionsItem label="Schema">
+          {{ target.schemaName }}
+        </DescriptionsItem>
+        <DescriptionsItem label="物理表">
+          <span class="break-all">{{ target.tableName }}</span>
+        </DescriptionsItem>
+        <DescriptionsItem v-if="receipt" label="质量任务">
+          #{{ receipt.taskId }}
+        </DescriptionsItem>
+        <DescriptionsItem v-if="receipt" label="检查对象">
+          #{{ receipt.checkObjectId }}
+        </DescriptionsItem>
+        <DescriptionsItem v-if="receipt" label="创建结果">
+          {{ receipt.replayed ? '读取已有创建回执' : '创建完成' }}
+        </DescriptionsItem>
+      </Descriptions>
+      <Alert
+        v-if="pending"
+        type="warning"
+        show-icon
+        class="mb-4"
+        :message="`未确认请求编号：${pending.requestId}。关闭本弹窗后重新打开可继续核查同一请求；离开节点编辑前请保存该编号。`"
+      />
+      <Form
+        layout="horizontal"
+        :label-col="{ style: { width: '100px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
       >
-        创建后上线，供 ETL 批次验收使用（不会立即执行）
-      </Checkbox>
-      <p class="datahub-popup-help my-2 text-gray-500">
-        仅列出已启用且具有可用策略的规则；提交时服务端还会检查规则配置和目标 SQL
-        是否兼容。
-      </p>
-      <p v-if="pending" class="break-all">
-        未确认请求编号：{{
-          pending.requestId
-        }}。关闭本弹窗后重新打开可继续核查同一请求；离开节点编辑前请保存该编号。
-      </p>
-      <p v-if="receipt">
-        任务 #{{ receipt.taskId }} · 检查对象 #{{ receipt.checkObjectId }} ·
-        {{ receipt.replayed ? '读取已有创建回执' : '创建完成' }}
-      </p>
-      <div class="mt-3 flex gap-2">
+        <FormItem label="任务名称" required>
+          <Input
+            v-model:value="form.taskName"
+            aria-label="独立质量任务名称"
+            :maxlength="100"
+            :disabled="busy || !!pending || !!receipt"
+          />
+        </FormItem>
+        <FormItem v-if="!pending && !receipt" label="规则筛选">
+          <div class="flex gap-2">
+            <Input
+              v-model:value="search"
+              aria-label="SQL 规则名称筛选"
+              placeholder="按名称搜索已启用规则"
+            />
+            <Button :disabled="ruleLoading" @click="loadRules(false)">
+              搜索规则
+            </Button>
+            <Button
+              v-if="hasMore"
+              :disabled="ruleLoading"
+              @click="loadRules(true)"
+            >
+              更多规则
+            </Button>
+          </div>
+        </FormItem>
+        <FormItem label="检测规则" required>
+          <Select
+            v-model:value="form.ruleIds"
+            aria-label="独立 SQL 检测规则"
+            mode="multiple"
+            placeholder="选择 1–100 条规则"
+            :options="rules"
+            :loading="ruleLoading"
+            :disabled="busy || !!pending || !!receipt"
+            show-search
+            option-filter-prop="label"
+          />
+        </FormItem>
+        <FormItem label="上线设置">
+          <Checkbox
+            v-model:checked="form.activate"
+            :disabled="busy || !!pending || !!receipt"
+          >
+            创建后上线，供 ETL 批次验收使用（不会立即执行）
+          </Checkbox>
+        </FormItem>
+      </Form>
+      <div class="flex justify-end gap-2">
+        <Button @click="close">关闭</Button>
+        <Button v-if="pending" :disabled="busy" @click="lookup">
+          <template #icon><IconifyIcon icon="lucide:shield-check" /></template>
+          核查创建结果
+        </Button>
         <Button
           v-if="!receipt"
           type="primary"
@@ -429,13 +478,13 @@ onBeforeUnmount(close);
           :disabled="loading || ruleLoading || !!ruleError"
           @click="submit"
         >
-          <template #icon><IconifyIcon :icon="pending ? 'lucide:refresh-cw' : 'lucide:file-plus-2'" /></template>{{ pending ? '原样重试创建' : '创建并回填任务' }}
+          <template #icon>
+            <IconifyIcon
+              :icon="pending ? 'lucide:refresh-cw' : 'lucide:file-plus-2'"
+            />
+          </template>
+          {{ pending ? '原样重试创建' : '创建并回填任务' }}
         </Button>
-        <Button v-if="pending" :disabled="busy" @click="lookup">
-<template #icon><IconifyIcon icon="lucide:shield-check" /></template>
-          核查创建结果
-        </Button>
-        <Button @click="close">关闭</Button>
       </div>
     </template>
     <Button v-else-if="!loading" @click="show"><template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>重新读取目标</Button>

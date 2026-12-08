@@ -25,7 +25,6 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GB
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GREENPLUM;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIGHGO;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIVE;
-import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.INFLUXDB3;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.KINGBASE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
@@ -39,7 +38,6 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQ
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLSERVER2000;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.STARROCKS;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SYBASE;
-import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TDENGINE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TIDB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.UXDB;
 
@@ -52,17 +50,17 @@ public class FullSyncProductCatalog {
 
     private static final Set<String> TABLE_CATEGORIES = Set.of("RELATIONAL", "ANALYTICAL", "TIME_SERIES");
     /**
-     * 可作为来源的产品：受管启动器已登记驱动、JDBC 地址形态和标识符引用符，经 SeaTunnel JDBC 连接器读取。
-     * 覆盖 DB Switch 登记的 27 种产品中全部按表存储的 25 种；MongoDB、Elasticsearch 是文档存储，不在其列。
+     * 受管启动器已登记驱动、JDBC 地址形态和标识符引用符的产品，经 SeaTunnel JDBC 连接器读写。
+     * DB Switch 登记的 27 种产品中，MongoDB、Elasticsearch 是文档存储；TDengine、InfluxDB 3 的 JDBC 驱动
+     * 经 SeaTunnel 的 Jdbc 来源读取失败（实测），又没有适合逐行 INSERT 的写入方式，暂不提供。
      */
-    private static final Set<ProductTypeEnum> SEATUNNEL_SOURCE = EnumSet.of(MYSQL, MARIADB, TIDB, OCEANBASE,
-            GBASE8A, DORIS, STARROCKS, CLICKHOUSE, HIVE, TDENGINE, POSTGRESQL, GREENPLUM, KINGBASE, HIGHGO, UXDB,
-            OPENGAUSS, OSCAR, DB2, DM, ORACLE, SQLSERVER, SQLSERVER2000, SYBASE, SQLITE3, INFLUXDB3);
-    /**
-     * 只能读取的产品：Hive、TDengine、InfluxDB 3 没有适合逐行 INSERT 的写入方式；
-     * StarRocks 手动写入须核对目标为明细模型。
-     */
-    private static final Set<ProductTypeEnum> SEATUNNEL_READ_ONLY = EnumSet.of(HIVE, TDENGINE, INFLUXDB3);
+    private static final Set<ProductTypeEnum> SEATUNNEL_PRODUCTS = EnumSet.of(MYSQL, MARIADB, TIDB, OCEANBASE,
+            GBASE8A, DORIS, STARROCKS, CLICKHOUSE, HIVE, POSTGRESQL, GREENPLUM, KINGBASE, HIGHGO, UXDB,
+            OPENGAUSS, OSCAR, DB2, DM, ORACLE, SQLSERVER, SQLSERVER2000, SYBASE, SQLITE3);
+    /** 只能读取的产品：Hive 没有适合逐行 INSERT 的写入方式。 */
+    private static final Set<ProductTypeEnum> SEATUNNEL_READ_ONLY = EnumSet.of(HIVE);
+    /** 只能写入的产品：ClickHouse 的 JDBC 驱动在执行前给不出结果集结构，SeaTunnel 的 Jdbc 来源无法启动（实测）。 */
+    private static final Set<ProductTypeEnum> SEATUNNEL_WRITE_ONLY = EnumSet.of(CLICKHOUSE);
     static final Set<ProductTypeEnum> CREATE_TARGETS = Set.of(DORIS, STARROCKS, CLICKHOUSE);
     /**
      * 周期任务可按主键写入的目标。MySQL 系和 PostgreSQL 系由启动器写 ON DUPLICATE KEY、ON CONFLICT 语句；
@@ -134,9 +132,11 @@ public class FullSyncProductCatalog {
                 .map(type -> registry.resolve(type.getTypeCode()))
                 .flatMap(Optional::stream)
                 .distinct().sorted().toList();
-        var sources = enabled.stream().filter(SEATUNNEL_SOURCE::contains).map(Enum::name).toList();
+        var sources = enabled.stream()
+                .filter(product -> SEATUNNEL_PRODUCTS.contains(product) && !SEATUNNEL_WRITE_ONLY.contains(product))
+                .map(Enum::name).toList();
         var targets = enabled.stream()
-                .filter(product -> SEATUNNEL_SOURCE.contains(product) && !SEATUNNEL_READ_ONLY.contains(product))
+                .filter(product -> SEATUNNEL_PRODUCTS.contains(product) && !SEATUNNEL_READ_ONLY.contains(product))
                 .map(Enum::name).toList();
         // 具体表能否周期写入还要由编译器按主键和表模型核对。
         var periodicTargets = enabled.stream().filter(SEATUNNEL_PERIODIC_TARGET::contains).map(Enum::name).toList();

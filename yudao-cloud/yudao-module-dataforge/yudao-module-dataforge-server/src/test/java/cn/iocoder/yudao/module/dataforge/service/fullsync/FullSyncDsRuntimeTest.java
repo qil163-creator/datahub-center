@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerClient;
+import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerException;
 import cn.iocoder.yudao.framework.dolphinscheduler.api.ScheduleApi;
 import cn.iocoder.yudao.framework.dolphinscheduler.api.TaskDefinitionApi;
 import cn.iocoder.yudao.framework.dolphinscheduler.api.WorkflowDefinitionApi;
@@ -134,6 +135,67 @@ class FullSyncDsRuntimeTest {
     void rejectsAnIncompleteHistoryInsteadOfTreatingTheWorkflowAsInactive() {
         when(http.get(INSTANCES, page(1))).thenReturn(ok(Map.of("total", 101, "totalList", List.of(instance(1, "STOP")))));
         assertThatIllegalStateException().isThrownBy(() -> runtime.activeInstances(row));
+    }
+
+    @Test
+    void tellsAnExplicitRejectionByDsApartFromAMissingOrIncompleteReceipt() {
+        String path = "/projects/21/schedules/18";
+        when(http.putForm(eq(path), anyMap())).thenReturn(new JSONObject().set("code", 501), new JSONObject(), null);
+
+        var rejected = catchThrowableOfType(IllegalStateException.class, () -> runtime.updateSchedule(row, 18, config, 17L));
+        assertThat(FullSyncDsRuntime.rejectionCode(rejected)).isEqualTo(501);
+        // 回执不完整或没有回执时，请求可能已经执行，不能当作被拒绝。
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var unknown = catchThrowableOfType(IllegalStateException.class,
+                    () -> runtime.updateSchedule(row, 18, config, 17L));
+            assertThat(unknown).isNotNull();
+            assertThat(FullSyncDsRuntime.rejectionCode(unknown)).isNull();
+        }
+        // 客户端默认在业务失败时直接抛出，异常带着 DS 的错误码；网络或网关错误没有错误码。
+        assertThat(FullSyncDsRuntime.rejectionCode(new DolphinSchedulerException("business failed", 50004, null)))
+                .isEqualTo(50004);
+        assertThat(FullSyncDsRuntime.rejectionCode(new DolphinSchedulerException("HTTP 502"))).isNull();
+        assertThat(FullSyncDsRuntime.rejectionCode(new IllegalStateException("read timed out"))).isNull();
+    }
+
+    @Test
+    void looksUpTheCreatedWorkflowByItsPlanNameAndReportsAbsenceOnlyWhenTheListingIsComplete() {
+        String listing = "/projects/21/workflow-definition";
+        var search = Map.<String, Object>of("searchVal", PLAN_NAME, "pageNo", 1, "pageSize", 2);
+        when(http.get(listing, search)).thenReturn(
+                ok(Map.of("totalList", List.of(Map.of("name", PLAN_NAME, "code", 88L)))),
+                ok(Map.of("totalList", List.of())),
+                ok(Map.of("totalList", List.of(Map.of("name", PLAN_NAME, "code", 88L),
+                        Map.of("name", PLAN_NAME, "code", 89L)))),
+                ok(Map.of("totalList", List.of(Map.of("name", PLAN_NAME + "_a", "code", 90L),
+                        Map.of("name", PLAN_NAME + "_b", "code", 91L)))));
+
+        assertThat(runtime.findCreatedWorkflow(row, config)).isEqualTo(88L);
+        assertThat(runtime.findCreatedWorkflow(row, config)).isNull();
+        // 重名，或一页被别的名字占满而看不全时，都不能下结论。
+        assertThatIllegalStateException().isThrownBy(() -> runtime.findCreatedWorkflow(row, config));
+        assertThatIllegalStateException().isThrownBy(() -> runtime.findCreatedWorkflow(row, config));
+    }
+
+    @Test
+    void classifiesTheLastRunOfAManualTaskFromTheInstanceListedForItsWorkflow() {
+        when(http.get(INSTANCES, page(1))).thenReturn(ok(Map.of("total", 7, "totalList", List.of(
+                instance(1, "SUCCESS"), instance(2, "FAILURE"), instance(3, "STOP"), instance(4, "KILL"),
+                instance(5, "RUNNING_EXECUTION"), instance(6, "PAUSE"),
+                instance(7, "SUCCESS").set("workflowDefinitionCode", WORKFLOW_CODE + 1)))));
+
+        assertThat(runtime.lastRun(row, 1)).isEqualTo(FullSyncDsRuntime.LastRun.SUCCEEDED);
+        for (int unsuccessful : List.of(2, 3, 4)) {
+            assertThat(runtime.lastRun(row, unsuccessful)).isEqualTo(FullSyncDsRuntime.LastRun.UNSUCCESSFUL);
+        }
+        // 暂停中的实例还能恢复，不算结束。
+        for (int active : List.of(5, 6)) {
+            assertThat(runtime.lastRun(row, active)).isEqualTo(FullSyncDsRuntime.LastRun.ACTIVE);
+        }
+        // 别的工作流的实例和已被清理的实例，都不能当作本任务的执行结果。
+        for (int missing : List.of(7, 8)) {
+            assertThat(runtime.lastRun(row, missing)).isEqualTo(FullSyncDsRuntime.LastRun.MISSING);
+        }
     }
 
     private static JSONObject ok(Object data) {

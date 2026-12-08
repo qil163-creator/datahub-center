@@ -8,6 +8,8 @@ import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWi
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerException;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -722,6 +724,299 @@ class FullSyncWizardServiceTest {
         assertEquals("SUBMITTED", recovered.getStatus());
         assertEquals(456, recovered.getDsInstanceId());
         verify(runtime, never()).trigger(any(), any(), any());
+    }
+
+    @Test
+    void runThatNeverReachedDsIsSettledOnlyAfterTheGracePeriodAndKeepsThePreviousInstance() {
+        var row = published(cronConfig());
+        row.setDsInstanceId(11);
+        // 行上的更新时间停在很久以前的最后一次保存；等待期必须从这次操作算起。
+        row.setUpdateTime(LocalDateTime.now().minusDays(1));
+        var stored = store(row);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(true));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.trigger(any(), any(), any())).thenThrow(new IllegalStateException("read timed out"));
+        when(runtime.findTriggeredInstance(any())).thenReturn(null);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+
+        assertThrows(RuntimeException.class, () -> service.run(9L, command(2L, null)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        // 请求可能还在路上：刚失败时查不到实例，不能就此认定没有生效。
+        assertThrows(RuntimeException.class, () -> service.reconcile(9L, command(stored.get().getRevision(), null)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+
+        stored.get().setUpdateTime(LocalDateTime.now().minusMinutes(3));
+        var settled = service.reconcile(9L, command(stored.get().getRevision(), null));
+
+        assertEquals("SUBMITTED", settled.getStatus());
+        assertEquals(1, settled.getConfig().getTaskStatus());
+        assertEquals(11, settled.getDsInstanceId());
+        verify(runtime, times(1)).trigger(any(), any(), any());
+    }
+
+    @Test
+    void publishThatNeverCreatedAWorkflowReturnsToAnEditableDraftAfterTheGracePeriod() {
+        var stored = store(draft());
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(false));
+        when(runtime.createWorkflow(any(), any(), any(), any())).thenThrow(new IllegalStateException("read timed out"));
+        when(runtime.findCreatedWorkflow(any(), any())).thenReturn(null);
+        var publish = new FullSyncWizardSubmitReqVO();
+        publish.setExpectedRevision(2L);
+
+        assertThrows(RuntimeException.class, () -> service.submit(9L, publish));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        assertThrows(RuntimeException.class, () -> service.reconcile(9L, command(stored.get().getRevision(), null)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+
+        stored.get().setUpdateTime(LocalDateTime.now().minusMinutes(3));
+        var draft = service.reconcile(9L, command(stored.get().getRevision(), null));
+
+        assertEquals("DRAFT", draft.getStatus());
+        assertNull(draft.getDsWorkflowCode());
+        service.delete(9L, draft.getRevision());
+        verify(mapper).deleteById(9L);
+        verify(runtime, never()).release(any(), anyBoolean());
+    }
+
+    @Test
+    void publishThatLeftTheWorkflowOfflineReturnsToADraftThatKeepsTheWorkflow() {
+        var stored = store(draft());
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(false));
+        when(runtime.createWorkflow(any(), any(), any(), any())).thenReturn(333L);
+        doThrow(new IllegalStateException("read timed out")).when(runtime).release(any(), eq(true));
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        var publish = new FullSyncWizardSubmitReqVO();
+        publish.setExpectedRevision(2L);
+
+        assertThrows(RuntimeException.class, () -> service.submit(9L, publish));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        stored.get().setUpdateTime(LocalDateTime.now().minusMinutes(3));
+        var draft = service.reconcile(9L, command(stored.get().getRevision(), null));
+
+        assertEquals("DRAFT", draft.getStatus());
+        assertEquals(333L, draft.getDsWorkflowCode());
+        verify(runtime, times(1)).release(any(), anyBoolean());
+    }
+
+    @Test
+    void turningTheScheduleOnWithoutEffectIsRecordedAsTheStateDsReports() {
+        var stored = store(published(cronConfig()));
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(true));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.createSchedule(any(), any(), any())).thenThrow(new IllegalStateException("read timed out"));
+
+        assertThrows(RuntimeException.class, () -> service.schedule(9L, command(2L, true)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        stored.get().setUpdateTime(LocalDateTime.now().minusMinutes(3));
+        var settled = service.reconcile(9L, command(stored.get().getRevision(), null));
+
+        assertEquals("SUBMITTED", settled.getStatus());
+        assertEquals(1, settled.getConfig().getTaskStatus());
+        assertFalse(settled.getConfig().getScheduleEnabled());
+    }
+
+    @Test
+    void turningTheScheduleOffWithoutEffectKeepsTheScheduleRecordedAsRunning() {
+        var config = cronConfig();
+        config.setScheduleEnabled(true);
+        var row = published(config);
+        row.setDsScheduleId(8);
+        var stored = store(row);
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(8, true));
+        doThrow(new IllegalStateException("read timed out")).when(runtime).setSchedule(any(), eq(8), eq(false));
+
+        assertThrows(RuntimeException.class, () -> service.schedule(9L, command(2L, false)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        stored.get().setUpdateTime(LocalDateTime.now().minusMinutes(3));
+        var settled = service.reconcile(9L, command(stored.get().getRevision(), null));
+
+        assertEquals("SUBMITTED", settled.getStatus());
+        assertTrue(settled.getConfig().getScheduleEnabled());
+        assertEquals(8, settled.getDsScheduleId());
+    }
+
+    @Test
+    void takingTheWorkflowOfflineWithoutEffectKeepsTheTaskPublished() {
+        var stored = store(published(config()));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        doThrow(new IllegalStateException("read timed out")).when(runtime).release(any(), eq(false));
+
+        assertThrows(RuntimeException.class, () -> service.offline(9L, command(2L, null)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        stored.get().setUpdateTime(LocalDateTime.now().minusMinutes(3));
+        var settled = service.reconcile(9L, command(stored.get().getRevision(), null));
+
+        assertEquals("SUBMITTED", settled.getStatus());
+        assertEquals(1, settled.getConfig().getTaskStatus());
+    }
+
+    @Test
+    void requestRejectedByDsRestoresTheTaskAtOnceAndReportsTheDsErrorCode() {
+        var row = published(cronConfig());
+        row.setDsInstanceId(11);
+        var stored = store(row);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(true));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.trigger(any(), any(), any()))
+                .thenThrow(new DolphinSchedulerException("business failed", 50004, null)).thenReturn(456);
+        when(runtime.findTriggeredInstance(any())).thenReturn(null);
+
+        var failure = assertThrows(ServiceException.class, () -> service.run(9L, command(2L, null)));
+
+        assertTrue(failure.getMessage().contains("50004"));
+        assertEquals("SUBMITTED", stored.get().getStatus());
+        assertEquals(11, stored.get().getDsInstanceId());
+        // 任务没有停在待核对，可以立即再次执行。
+        assertEquals(456, service.run(9L, command(stored.get().getRevision(), null)).getDsInstanceId());
+    }
+
+    @Test
+    void rejectedRequestStaysUnknownWhileTheStateInDsCannotBeRead() {
+        var stored = store(published(cronConfig()));
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(true));
+        when(runtime.online(any())).thenReturn(true).thenThrow(new IllegalStateException("DS unreachable"));
+        when(runtime.trigger(any(), any(), any()))
+                .thenThrow(new DolphinSchedulerException("business failed", 50004, null));
+
+        assertThrows(RuntimeException.class, () -> service.run(9L, command(2L, null)));
+
+        assertEquals("UNKNOWN", stored.get().getStatus());
+    }
+
+    @Test
+    void scheduleAndOfflineLeaveTheTaskUntouchedWhenDsCannotBeReadBeforeAnythingIsWritten() {
+        var scheduled = cronConfig();
+        scheduled.setScheduleEnabled(true);
+        when(mapper.selectById(9L)).thenReturn(published(scheduled), published(cronConfig()));
+        when(runtime.findSchedule(any())).thenThrow(new IllegalStateException("DS unreachable"));
+
+        assertThrows(ServiceException.class, () -> service.schedule(9L, command(2L, false)));
+        assertThrows(ServiceException.class, () -> service.offline(9L, command(2L, null)));
+
+        verifyNoInteractions(transactionTemplate);
+        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
+        verify(runtime, never()).release(any(), anyBoolean());
+        verify(runtime, never()).setSchedule(any(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void responseMarksUnknownAndLongStuckSubmittingTasksAsReconcilable() {
+        var row = published(config());
+        when(mapper.selectById(9L)).thenReturn(row);
+
+        assertFalse(service.get(9L).getReconcilable());
+        row.setStatus("UNKNOWN");
+        assertTrue(service.get(9L).getReconcilable());
+        row.setStatus("SUBMITTING");
+        row.setUpdateTime(LocalDateTime.now().minusMinutes(9));
+        assertFalse(service.get(9L).getReconcilable());
+        row.setUpdateTime(LocalDateTime.now().minusMinutes(11));
+        assertTrue(service.get(9L).getReconcilable());
+    }
+
+    @Test
+    void taskLeftInSubmittingByAnInterruptedRequestIsReconciledOnceThatRequestMustHaveEnded() {
+        var row = published(cronConfig());
+        // 行上的更新时间停在很久以前的最后一次保存；「提交中」多久必须从这次操作算起。
+        row.setUpdateTime(LocalDateTime.now().minusDays(1));
+        var stored = store(row);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(true));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.findTriggeredInstance(any())).thenReturn(456);
+        // 处理请求的进程在调用 DS 时被终止，任务停在「提交中」。
+        var reconcilableWhileRunning = new AtomicReference<Boolean>();
+        var reconcileWhileRunning = new AtomicReference<RuntimeException>();
+        when(runtime.trigger(any(), any(), any())).thenAnswer(call -> {
+            reconcilableWhileRunning.set(service.get(9L).getReconcilable());
+            try {
+                service.reconcile(9L, command(stored.get().getRevision(), null));
+            } catch (RuntimeException refused) {
+                reconcileWhileRunning.set(refused);
+            }
+            throw new ProcessKilled();
+        });
+        assertThrows(ProcessKilled.class, () -> service.run(9L, command(2L, null)));
+        assertEquals("SUBMITTING", stored.get().getStatus());
+        // 请求还在处理时，不能被别人当作中断的请求核对掉。
+        assertEquals(Boolean.FALSE, reconcilableWhileRunning.get());
+        assertNotNull(reconcileWhileRunning.get());
+
+        stored.get().setUpdateTime(LocalDateTime.now().minusMinutes(11));
+        var settled = service.reconcile(9L, command(stored.get().getRevision(), null));
+
+        assertEquals("SUBMITTED", settled.getStatus());
+        assertEquals(456, settled.getDsInstanceId());
+        assertFalse(settled.getReconcilable());
+        verify(runtime, times(1)).trigger(any(), any(), any());
+    }
+
+    @Test
+    void manualTaskRunsAgainOnlyAfterAnUnsuccessfulRunAndWithExplicitConfirmation() {
+        var row = published(config());
+        row.setDsInstanceId(11);
+        var stored = store(row);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(false));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.lastRun(any(), eq(11))).thenReturn(FullSyncDsRuntime.LastRun.SUCCEEDED,
+                FullSyncDsRuntime.LastRun.ACTIVE, FullSyncDsRuntime.LastRun.UNSUCCESSFUL,
+                FullSyncDsRuntime.LastRun.UNSUCCESSFUL);
+        when(runtime.trigger(any(), any(), any())).thenReturn(12);
+        var confirmed = command(2L, null);
+        confirmed.setRerun(true);
+
+        // 已经成功或还没结束时，确认了也不能再执行；失败后没有确认同样不执行。
+        assertThrows(ServiceException.class, () -> service.run(9L, confirmed));
+        assertThrows(ServiceException.class, () -> service.run(9L, confirmed));
+        assertThrows(ServiceException.class, () -> service.run(9L, command(2L, null)));
+        verify(runtime, never()).trigger(any(), any(), any());
+        assertEquals(2L, stored.get().getRevision());
+
+        var rerun = service.run(9L, confirmed);
+
+        assertEquals("SUBMITTED", rerun.getStatus());
+        assertEquals(12, rerun.getDsInstanceId());
+    }
+
+    @Test
+    void manualTaskWhoseLastInstanceIsGoneCanBeConfirmedButAnUnreadableOneIsNotRunBlindly() {
+        var row = published(config());
+        row.setDsInstanceId(11);
+        var stored = store(row);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(false));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.lastRun(any(), eq(11))).thenThrow(new IllegalStateException("DS unreachable"))
+                .thenReturn(FullSyncDsRuntime.LastRun.MISSING);
+        when(runtime.trigger(any(), any(), any())).thenReturn(12);
+        var confirmed = command(2L, null);
+        confirmed.setRerun(true);
+
+        assertThrows(ServiceException.class, () -> service.run(9L, confirmed));
+        verify(runtime, never()).trigger(any(), any(), any());
+        assertEquals("SUBMITTED", stored.get().getStatus());
+
+        assertEquals(12, service.run(9L, confirmed).getDsInstanceId());
+    }
+
+    /** 模拟后端进程在请求处理中途被终止：不是业务代码会捕获的异常。 */
+    private static final class ProcessKilled extends Error {
+    }
+
+    private static FullSyncWizardConfigVO cronConfig() {
+        var config = config();
+        config.setTaskType(3);
+        config.setExecutionMethod("CRON");
+        config.setCron("0 0 3 * * ?");
+        return config;
+    }
+
+    /** 与 published 夹具冻结的计划一致的批任务计划。 */
+    private static FullSyncPlanCompiler.Plan batchPlan(boolean repeatable) {
+        return new FullSyncPlanCompiler.Plan(100L, "default", "datahub", -1L, List.of(), "verified", repeatable);
     }
 
     private AtomicReference<FullSyncWizardDO> store(FullSyncWizardDO row) {

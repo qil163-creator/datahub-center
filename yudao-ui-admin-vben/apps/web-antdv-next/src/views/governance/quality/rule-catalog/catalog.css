@@ -96,43 +96,9 @@
   border-radius: 0 0 var(--radius) var(--radius);
 }
 
-.rule-catalog-detail {
-  display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
-  gap: 16px 14px;
-  align-items: start;
-  margin: 0;
-  font-size: 14px;
-}
-
-.rule-catalog-detail dt {
-  padding-top: 6px;
-  font-weight: 400;
-  text-align: right;
-}
-
-.rule-catalog-detail dd {
-  min-height: 32px;
-  padding: 5px 10px;
-  margin: 0;
-  overflow-wrap: anywhere;
-  background: #fafafa;
-  border: 1px solid #f3f3f5;
-  border-radius: var(--radius);
-}
-
-.rule-catalog-detail .rule-catalog-long-text {
-  min-height: 76px;
-  white-space: pre-wrap;
-}
-
 @media (width <= 768px) {
   .rule-catalog-dialog-content {
     padding: 16px;
-  }
-
-  .rule-catalog-detail {
-    grid-template-columns: 76px minmax(0, 1fr);
   }
 }
 

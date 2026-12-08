@@ -30,7 +30,7 @@ vi.mock('@vben/access', () => ({
   }),
 }));
 vi.mock('@vben/utils', () => ({
-  formatDateTime: (value: unknown) => String(value ?? ''),
+  formatDateTime: (value?: number | string) => String(value ?? ''),
 }));
 vi.mock('@vben/common-ui', () => ({
   useVbenModal: (options: typeof harness.options) => {
@@ -49,10 +49,19 @@ vi.mock('antdv-next', () => {
     (tag: string) =>
     (_: unknown, { slots, attrs }: SetupContext) =>
       h(tag, attrs, slots.default?.());
+  const labelled =
+    (tag: string) =>
+    (props: { label?: string }, { slots }: SetupContext) =>
+      h(tag, [props.label, slots.default?.()]);
   return {
     Button: slot('button'),
     Tag: slot('span'),
     Alert: slot('div'),
+    Spin: slot('span'),
+    Descriptions: labelled('div'),
+    DescriptionsItem: labelled('div'),
+    Form: labelled('form'),
+    FormItem: labelled('div'),
     Checkbox: (
       props: { checked?: boolean; disabled?: boolean },
       { emit, slots }: SetupContext,
