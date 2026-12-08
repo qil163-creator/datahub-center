@@ -291,7 +291,7 @@ export function useGridColumns(
     },
     {
       title: '操作',
-      width: 208,
+      width: 216,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

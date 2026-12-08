@@ -167,7 +167,7 @@ describe('发布模型列表查询与身份边界', () => {
     expect(host.querySelector('[data-column-key="publisher"]')).toBeNull();
     expect(host.querySelector<HTMLElement>('[data-column-key="id"]')!.style.left).toBe('0px');
     expect(host.querySelector<HTMLElement>('[data-column-key="model"]')!.style.left).toBe('60px');
-    expect(host.querySelector<HTMLElement>('[data-column-key="release"]')!.style.right).toBe('175px');
+    expect(host.querySelector<HTMLElement>('[data-column-key="release"]')!.style.right).toBe('164px');
     expect(host.querySelector<HTMLElement>('[data-column-key="action"]')!.style.right).toBe('0px');
     Object.defineProperty(host.querySelector('[data-column-key="id"]')!, 'getBoundingClientRect', {
       value: () => ({ width: 85 }),
@@ -190,7 +190,7 @@ describe('发布模型列表查询与身份边界', () => {
     await mount();
     expect(host.querySelector('[data-column-key="publisher"]')).toBeNull();
     expect(host.querySelector<HTMLElement>('[data-column-key="id"]')!.style.left).toBe('0px');
-    expect(host.querySelector<HTMLElement>('[data-column-key="release"]')!.style.right).toBe('175px');
+    expect(host.querySelector<HTMLElement>('[data-column-key="release"]')!.style.right).toBe('164px');
   });
   it('横向滚动时固定操作列，并在未到最右侧时显示阴影', async () => {
     await mount();

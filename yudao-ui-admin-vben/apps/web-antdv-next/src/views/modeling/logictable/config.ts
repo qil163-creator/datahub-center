@@ -93,7 +93,7 @@ const OWNER_COLUMN: LogicColumn = {
 const ACTION_COLUMN: LogicColumn = {
   key: 'action',
   label: '操作',
-  width: 240,
+  width: 212,
   align: 'center',
   fixedRight: true,
 };

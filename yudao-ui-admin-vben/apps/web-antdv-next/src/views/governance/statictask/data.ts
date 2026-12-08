@@ -112,7 +112,7 @@ export function useGridColumns(): VxeTableGridOptions<SafetyStaticTaskApi.Task>[
     },
     {
       title: '操作',
-      width: 300,
+      width: 208,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

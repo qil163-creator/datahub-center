@@ -110,12 +110,16 @@ const defaultColumns: Array<{ align?: 'center' | 'left' | 'right'; fixed?: 'left
   { key: 'release', label: '发布信息', width: 200 },
   { key: 'publisher', label: '发布人', width: 150 },
   { key: 'publishTime', label: '发布时间', width: 160 },
-  { key: 'action', label: '操作', width: 175, align: 'center', fixed: 'right' },
+  { key: 'action', label: '操作', width: 164, align: 'center', fixed: 'right' },
 ];
 const { columns, visibleColumns: shownColumns, open: customizationOpen, apply: applyCustomization, reset: resetCustomization } =
   useTableCustomization('modeling-model-materialized', () => defaultColumns);
 const tableWidth = computed(() =>
   shownColumns.value.reduce((sum, column) => sum + column.width, 0),
+);
+const flexibleColumn = computed(() =>
+  shownColumns.value.find((column) => column.key === 'model' && !column.fixed)
+  ?? shownColumns.value.find((column) => !column.fixed && column.key !== 'selection' && column.key !== 'action'),
 );
 const firstRightColumn = computed(() =>
   shownColumns.value.find((column) => column.fixed === 'right')?.key,
@@ -518,7 +522,7 @@ const themeConfig = computed(() => ({
                     <col
                       v-for="column in shownColumns"
                       :key="column.key"
-                      :style="{ width: `${column.width}px` }"
+                      :style="{ width: column === flexibleColumn ? undefined : `${column.width}px` }"
                     />
                   </colgroup>
                   <thead>

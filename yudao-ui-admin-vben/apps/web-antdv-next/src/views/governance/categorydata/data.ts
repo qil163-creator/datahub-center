@@ -8,6 +8,7 @@ import { handleTree } from '@vben/utils';
 
 import { getCategoryDataList } from '#/api/governance/categorydata';
 import { resourceIdKey } from '#/utils/resource-id';
+import { getCategoryActionColumnWidth } from '#/views/governance/common/category-action-column-width';
 
 /** 新增/修改的表单 */
 export function useFormSchema(): VbenFormSchema[] {
@@ -168,7 +169,7 @@ export function useGridColumns(
     },
     {
       title: '操作',
-      width: 290,
+      width: getCategoryActionColumnWidth(),
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

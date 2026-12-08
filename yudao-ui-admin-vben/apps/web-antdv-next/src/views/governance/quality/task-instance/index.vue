@@ -274,7 +274,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
       },
       {
         title: '操作',
-        width: 180,
+        width: 168,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

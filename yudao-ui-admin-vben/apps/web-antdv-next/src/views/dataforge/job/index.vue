@@ -458,7 +458,7 @@ const [Grid, gridApi] = useVbenVxeGrid<Api.Job>({
       { field: 'ownerName', title: '责任人', width: 130, align: 'left', slots: { default: 'owner' } },
       { field: 'creatorName', title: '创建人', width: 130, align: 'left', slots: { default: 'creator' } },
       { field: 'createTime', title: '创建时间', width: 155, slots: { default: 'created' } },
-      { field: 'actions', title: '操作', width: 240, fixed: 'right', slots: { default: 'actions' } },
+      { field: 'actions', title: '操作', width: 184, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
     ],
     data: [],
     height: 'auto',

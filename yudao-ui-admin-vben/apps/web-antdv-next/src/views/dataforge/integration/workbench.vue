@@ -450,7 +450,7 @@ const [Grid, gridApi] = useVbenVxeGrid<Api.Task>({
         ? [{ field: 'executionStrategy', title: '策略与调度', width: 190, align: 'left' as const, slots: { default: 'strategy' } }]
         : []),
       { field: 'ownerName', title: '责任人', width: 110, align: 'left', slots: { default: 'owner' } },
-      { field: 'actions', title: '操作', width: 240, fixed: 'right', slots: { default: 'actions' } },
+      { field: 'actions', title: '操作', width: 184, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
     ],
     data: [],
     height: 'auto',

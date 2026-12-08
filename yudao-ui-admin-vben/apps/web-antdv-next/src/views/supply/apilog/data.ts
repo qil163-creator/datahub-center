@@ -123,7 +123,7 @@ export function useGridColumns(): VxeTableGridOptions<SupplyApiLogApi.ApiLog>['c
     },
     {
       title: '操作',
-      width: 140,
+      width: 152,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

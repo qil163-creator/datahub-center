@@ -99,7 +99,7 @@ const [Grid] = useVbenVxeGrid({
       { field: 'structVersion', title: '版本', width: 90 },
       {
         title: '操作',
-        width: 100,
+        width: 76,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

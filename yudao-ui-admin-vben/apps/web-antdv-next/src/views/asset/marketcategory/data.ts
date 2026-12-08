@@ -141,7 +141,7 @@ export function useGridColumns(): VxeTableGridOptions<AssetMarketCategoryApi.Mar
     },
     {
       title: '操作',
-      width: 290,
+      width: 256,
       showOverflow: false,
       fixed: 'right',
       slots: { default: 'actions' },

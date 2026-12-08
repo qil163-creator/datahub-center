@@ -80,7 +80,7 @@ const tableColumns: VxeTableGridOptions<GovernanceMasterDataApi.Row>['columns'] 
     })),
     {
       title: '操作',
-      width: 225,
+      width: 196,
       fixed: 'right',
       slots: { default: 'actions' },
       showOverflow: false,

@@ -415,7 +415,7 @@ const columns: VxeTableGridOptions<DataforgeDevApi.Task>['columns'] = [
   },
   {
     title: '操作',
-    width: 250,
+    width: 228,
     fixed: 'right',
     showOverflow: false,
     slots: { default: 'actions' },

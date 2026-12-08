@@ -24,7 +24,7 @@ export const WHITELIST_COLUMNS: SafetyColumn[] = [
   {
     key: 'actions',
     title: '操作',
-    width: 220,
+    width: 196,
     align: 'center',
     fixed: 'right',
   },

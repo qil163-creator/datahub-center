@@ -293,7 +293,7 @@ export function useGridColumns(): VxeTableGridOptions<FoundationDatabaseTypeApi.
     },
     {
       title: '操作',
-      width: 260,
+      width: 216,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

@@ -192,15 +192,15 @@ onBeforeUnmount(() => {
         :loading="loading"
         :pagination="false"
         row-key="id"
-        :scroll="{ x: 1200 }"
+        :scroll="{ x: 1220 }"
         :columns="[
-          { title: '操作编号', dataIndex: 'operationKey', width: 240 },
+          { title: '操作编号', dataIndex: 'operationKey' },
           { title: 'API / 应用', key: 'identity', width: 180 },
           { title: '发布编号', dataIndex: 'releaseId', width: 150 },
           { title: '状态', key: 'state', width: 150 },
           { title: '追踪编号', dataIndex: 'traceId', width: 180 },
           { title: '受理时间', key: 'time', width: 180 },
-          { title: '操作', key: 'action', width: 180, fixed: 'right' },
+          { title: '操作', key: 'action', width: 140, fixed: 'right' },
         ]"
       >
         <template #bodyCell="{ column, record }">

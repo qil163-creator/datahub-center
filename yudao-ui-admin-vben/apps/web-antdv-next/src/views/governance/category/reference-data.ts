@@ -87,7 +87,7 @@ export const CATEGORY_COLUMNS = [
   {
     title: '操作',
     key: 'actions',
-    width: 220,
+    width: 200,
     fixed: 'right' as const,
     align: 'center' as const,
   },

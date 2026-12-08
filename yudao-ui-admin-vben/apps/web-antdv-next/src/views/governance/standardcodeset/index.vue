@@ -139,7 +139,7 @@ function gridColumns(): VxeTableGridOptions<Api.StandardCodeSet>['columns'] {
     },
     {
       title: '操作',
-      width: 300,
+      width: 196,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

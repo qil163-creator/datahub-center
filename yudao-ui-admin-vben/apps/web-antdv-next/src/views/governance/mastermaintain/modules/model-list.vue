@@ -140,7 +140,7 @@ const { Grid, gridApi, load, selected } =
       },
       {
         title: '操作',
-        width: 265,
+        width: 224,
         fixed: 'right',
         slots: { default: 'actions' },
         showOverflow: false,

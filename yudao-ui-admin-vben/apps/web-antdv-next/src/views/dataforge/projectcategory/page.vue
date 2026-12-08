@@ -168,7 +168,7 @@ const [Grid, gridApi] = useVbenVxeGrid<CategoryNode>({
       {
         field: 'actions',
         title: '操作',
-        width: 340,
+        width: 256,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

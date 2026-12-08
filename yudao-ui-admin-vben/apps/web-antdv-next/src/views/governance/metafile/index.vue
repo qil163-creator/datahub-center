@@ -106,7 +106,7 @@ const columns: VxeTableGridOptions<Api.MetaFile>['columns'] = [
   },
   {
     title: '操作',
-    width: 205,
+    width: 196,
     fixed: 'right',
     showOverflow: false,
     slots: { default: 'actions' },

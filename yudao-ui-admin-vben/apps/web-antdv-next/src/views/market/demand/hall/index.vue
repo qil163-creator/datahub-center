@@ -30,7 +30,7 @@ const [DetailDrawer, detailDrawerApi] = useVbenDrawer({
 const [Grid, gridApi] = useVbenVxeGrid({
   formOptions: { schema: useDemandFormSchema() },
   gridOptions: {
-    columns: useDemandColumns(),
+    columns: useDemandColumns(76),
     height: 'auto',
     showOverflow: false,
     showHeaderOverflow: true,

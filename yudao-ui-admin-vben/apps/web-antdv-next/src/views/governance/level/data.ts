@@ -178,7 +178,7 @@ export function useGridColumns(): VxeTableGridOptions<SafetyLevelApi.Level>['col
     },
     {
       title: '操作',
-      width: 240,
+      width: 216,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

@@ -117,7 +117,7 @@ const [Grid, gridApi] = useVbenVxeGrid<CategoryNode>({
         width: 180,
         formatter: 'formatDateTime',
       },
-      { field: 'actions', title: '操作', width: 290, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
+      { field: 'actions', title: '操作', width: 256, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
     ],
     pagerConfig: { enabled: false },
     showOverflow: false,

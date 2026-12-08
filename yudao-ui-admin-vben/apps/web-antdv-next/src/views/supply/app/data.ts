@@ -163,7 +163,7 @@ export function useGridColumns(): VxeTableGridOptions<SupplyAppApi.App>['columns
     },
     {
       title: '操作',
-      width: 220,
+      width: 200,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

@@ -182,7 +182,7 @@ export function useGridColumns(): VxeTableGridOptions<GovernanceMasterDistribute
     },
     {
       title: '操作',
-      width: 240,
+      width: 300,
       fixed: 'right',
       showOverflow: false,
       className: 'masterdistribute-action-column',

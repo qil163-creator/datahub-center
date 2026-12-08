@@ -170,7 +170,7 @@ const [Grid, gridApi] = useVbenVxeGrid<IndicatorModelApi.Model>({
       },
       {
         title: '操作',
-        width: 160,
+        width: 200,
         fixed: 'right',
         slots: { default: 'actions' },
       },

@@ -139,7 +139,7 @@ const [Grid, gridApi] = useVbenVxeGrid<Api.Task>({
       },
       {
         title: '操作',
-        width: 260,
+        width: 200,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

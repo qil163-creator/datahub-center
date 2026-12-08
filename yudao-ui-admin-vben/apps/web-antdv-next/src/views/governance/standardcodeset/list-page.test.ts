@@ -50,7 +50,7 @@ const state = vi.hoisted(() => ({
   access: {} as { accessCodes: string[]; accessToken: string; refreshToken: string },
   grid: {} as GridState,
   options: undefined as GridOptions | undefined,
-  confirm: undefined as undefined | { onOk: () => Promise<void> },
+  confirm: vi.fn<() => Promise<void>>(),
   clearCheckbox: vi.fn(),
   modalOpen: [] as ReturnType<typeof vi.fn>[],
 }));
@@ -69,6 +69,7 @@ vi.mock('@vben/icons', () => ({
   IconifyIcon: defineComponent(() => () => null),
 }));
 vi.mock('@vben/common-ui', () => ({
+  confirm: state.confirm,
   Page: defineComponent({
     setup: (_, { slots }) => () => h('main', slots.default?.()),
   }),
@@ -92,11 +93,6 @@ vi.mock('antdv-next', () => ({
   Tag: defineComponent(() => () => null),
   Switch: defineComponent(() => () => null),
   message: { success: vi.fn() },
-  Modal: {
-    confirm: (options: { onOk: () => Promise<void> }) => {
-      state.confirm = options;
-    },
-  },
 }));
 vi.mock('../standardcommon/standard-list-layout.vue', () => ({
   default: defineComponent({
@@ -187,7 +183,6 @@ beforeEach(() => {
   state.access = reactive({ accessToken: 'token', refreshToken: 'refresh', accessCodes: [] });
   state.grid = reactive({ data: [] });
   state.options = undefined;
-  state.confirm = undefined;
   state.modalOpen = [];
   vi.mocked(getStandardCodeSetPage).mockResolvedValue({ list: [], total: 0 });
 });
@@ -203,8 +198,7 @@ describe('代码表列表', () => {
     await settle();
     const options = state.options!;
     const actions = options.gridOptions.columns.find((column) => column.title === '操作');
-    expect(actions).toMatchObject({ fixed: 'right', showOverflow: false });
-    expect(actions!.width).toBeGreaterThanOrEqual(260);
+    expect(actions).toMatchObject({ fixed: 'right', showOverflow: false, width: 196 });
     await options.formOptions.handleSubmit({ name: '性别', type: 'sex' });
     options.gridEvents.pageChange({ currentPage: 2, pageSize: 20 });
     await settle();
@@ -247,8 +241,12 @@ describe('代码表列表', () => {
     const ids = ['9007199254740993', '9007199254740995'];
     state.options!.gridEvents.checkboxChange({ records: ids.map((id) => ({ id })) });
     await settle();
+    const confirmation = deferred<void>();
+    state.confirm.mockReturnValueOnce(confirmation.promise);
     click('批量删除');
-    await state.confirm!.onOk();
+    expect(state.confirm).toHaveBeenCalled();
+    expect(deleteStandardCodeSetList).not.toHaveBeenCalled();
+    confirmation.resolve();
     await settle();
     expect(deleteStandardCodeSetList).toHaveBeenCalledWith(ids);
     expect(state.clearCheckbox).toHaveBeenCalled();

@@ -44,7 +44,7 @@ function handleRefresh() {
 const [Grid, gridApi] = useVbenVxeGrid({
   formOptions: { schema: useDemandFormSchema() },
   gridOptions: {
-    columns: useDemandColumns(),
+    columns: useDemandColumns(140),
     height: 'auto',
     showOverflow: false,
     showHeaderOverflow: true,

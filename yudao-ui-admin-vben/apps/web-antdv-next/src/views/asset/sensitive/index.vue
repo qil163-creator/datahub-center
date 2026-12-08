@@ -150,7 +150,7 @@ const baseColumns = [
     width: 180,
     sorter: true,
   },
-  { title: '操作', key: 'actions', width: 220, fixed: 'right' as const },
+  { title: '操作', key: 'actions', width: 196, fixed: 'right' as const },
 ];
 const [Grid, gridApi] = useVbenVxeGrid<SensitiveListApi.Record>({
   gridOptions: {

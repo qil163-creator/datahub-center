@@ -206,7 +206,7 @@ const { Grid, gridApi, load } = useMetadataGrid<QualityTaskApi.Task>(
     {
       field: 'actions',
       title: '操作',
-      width: 240,
+      width: 204,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

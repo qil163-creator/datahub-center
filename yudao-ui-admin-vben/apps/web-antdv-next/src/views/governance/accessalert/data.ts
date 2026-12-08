@@ -152,7 +152,7 @@ export function useGridColumns(): VxeTableGridOptions<SafetySecurityApi.AccessAl
     },
     {
       title: '操作',
-      width: 100,
+      width: 80,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

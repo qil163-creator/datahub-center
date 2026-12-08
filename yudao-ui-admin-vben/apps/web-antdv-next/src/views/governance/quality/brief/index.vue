@@ -176,7 +176,7 @@ const [BriefGrid, briefGridApi] = useVbenVxeGrid({
       { field: 'generator', title: '生成人', width: 100 },
       {
         title: '操作',
-        width: 300,
+        width: 144,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },
@@ -242,7 +242,7 @@ const [TemplateGrid, templateGridApi] = useVbenVxeGrid({
       },
       {
         title: '操作',
-        width: 180,
+        width: 152,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

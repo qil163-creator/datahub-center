@@ -181,7 +181,7 @@ const [Grid, gridApi] = useVbenVxeGrid<ModelingDataDomainApi.DataDomain>({
       },
       {
         title: '操作',
-        width: 210,
+        width: 200,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

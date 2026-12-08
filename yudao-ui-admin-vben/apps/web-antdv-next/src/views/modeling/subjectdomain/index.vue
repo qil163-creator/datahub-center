@@ -240,7 +240,7 @@ const [Grid, gridApi] = useVbenVxeGrid<ModelingSubjectDomainApi.SubjectDomain>({
       },
       {
         title: '操作',
-        width: 260,
+        width: 200,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

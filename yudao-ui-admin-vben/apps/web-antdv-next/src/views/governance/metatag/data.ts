@@ -79,7 +79,7 @@ export function useGridColumns(): VxeTableGridOptions<GovernanceMetaTagApi.Tag>[
     },
     {
       title: '操作',
-      width: 220,
+      width: 196,
       fixed: 'right',
       showOverflow: false,
       className: 'metatag-action-column',

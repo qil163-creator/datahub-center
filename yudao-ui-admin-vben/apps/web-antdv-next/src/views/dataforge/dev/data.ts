@@ -117,7 +117,9 @@ export function useInstanceGridFormSchema(): VbenFormSchema[] {
 }
 
 /** 任务实例列表字段 */
-export function useInstanceGridColumns(): VxeTableGridOptions<DataforgeDevApi.Record>['columns'] {
+export function useInstanceGridColumns(
+  hasMoreActions: boolean,
+): VxeTableGridOptions<DataforgeDevApi.Record>['columns'] {
   return [
     { field: 'id', title: '编号', width: 70 },
     { field: 'taskName', title: '任务名称', minWidth: 170, align: 'left' },
@@ -179,7 +181,7 @@ export function useInstanceGridColumns(): VxeTableGridOptions<DataforgeDevApi.Re
     },
     {
       title: '操作',
-      width: 140,
+      width: hasMoreActions ? 140 : 76,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

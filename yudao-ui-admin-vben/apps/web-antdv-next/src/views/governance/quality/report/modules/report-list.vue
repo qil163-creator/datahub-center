@@ -81,7 +81,7 @@ const { Grid, gridApi, load } =
       },
       {
         title: '操作',
-        width: 225,
+        width: 164,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

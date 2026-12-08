@@ -92,17 +92,17 @@ function remove(id: string) {
 
 .kv-editor__row {
   display: grid;
-  grid-template-columns: 36px minmax(140px, 2fr) minmax(180px, 3fr) 88px;
+  grid-template-columns: 36px minmax(140px, 2fr) minmax(180px, 3fr) 72px;
   gap: 12px;
   align-items: center;
-  min-width: 554px;
+  min-width: 538px;
   padding: 8px 12px;
   border-bottom: 1px solid hsl(var(--border));
 }
 
 .kv-editor__table--typed .kv-editor__row {
-  grid-template-columns: 36px minmax(140px, 2fr) minmax(180px, 3fr) 80px 88px;
-  min-width: 634px;
+  grid-template-columns: 36px minmax(140px, 2fr) minmax(180px, 3fr) 80px 72px;
+  min-width: 618px;
 }
 
 .kv-editor__head {

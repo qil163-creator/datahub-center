@@ -81,7 +81,7 @@ export function useDemandFormSchema(): VbenFormSchema[] {
   ];
 }
 
-export function useDemandColumns(): VxeTableGridOptions['columns'] {
+export function useDemandColumns(actionWidth: number): VxeTableGridOptions['columns'] {
   return [
     { field: 'demandNo', title: '需求单号', minWidth: 150 },
     { field: 'title', title: '标题', minWidth: 200 },
@@ -115,7 +115,7 @@ export function useDemandColumns(): VxeTableGridOptions['columns'] {
     {
       field: 'actions',
       title: '操作',
-      width: 160,
+      width: actionWidth,
       fixed: 'right',
       showOverflow: false,
       className: 'market-action-column',

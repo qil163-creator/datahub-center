@@ -126,7 +126,7 @@ const workOrderColumns: VxeTableGridOptions<QualityWorkOrderApi.WorkOrder>['colu
     },
     {
       title: '操作',
-      width: 300,
+      width: 260,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

@@ -304,7 +304,7 @@ export function useGridColumns(): VxeTableGridOptions<GovernanceStandardTermApi.
     },
     {
       title: '操作',
-      width: 220,
+      width: 216,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

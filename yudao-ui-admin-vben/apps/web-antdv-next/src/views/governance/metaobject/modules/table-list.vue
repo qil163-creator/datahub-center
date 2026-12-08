@@ -116,7 +116,7 @@ const columns: VxeTableGridOptions<Api.MetaTable>['columns'] = [
   {
     field: 'actions',
     title: '操作',
-    width: props.finalized ? 280 : 240,
+    width: props.finalized ? 252 : 204,
     fixed: 'right',
     showOverflow: false,
     slots: { default: 'actions' },

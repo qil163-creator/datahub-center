@@ -66,6 +66,7 @@ import './style.css';
 const props = defineProps<{ jobId?: string; kind: Api.DisplayKind }>();
 const emit = defineEmits<{ clearJobFilter: [] }>();
 const labels = computed(() => kindLabels[props.kind]);
+const showsDetailAction = computed(() => ['FULL_SYNC', 'INTEGRATION'].includes(props.kind));
 const compactColumns = computed(() => props.kind === 'JOB');
 const expandedRows = ref<string[]>([]);
 
@@ -410,7 +411,14 @@ const gridColumns = computed<VxeTableGridOptions<DisplayRow>['columns']>(() => [
   ...(props.kind !== 'JOB' ? [{ field: 'ownerName', title: '责任人', width: 110, slots: { default: 'owner' } }] : []),
   { field: 'creatorName', title: '创建人', width: 110, slots: { default: 'creator' } },
   { field: 'createTime', title: '创建时间', width: 165, slots: { header: 'createdHeader', default: 'created' } },
-  { field: 'actions', title: '操作', width: 240, fixed: 'right', slots: { default: 'actions' } },
+  {
+    field: 'actions',
+    title: '操作',
+    width: (showsDetailAction.value ? 98 : 122) + (canDownload.value ? 118 : 0),
+    fixed: 'right',
+    showOverflow: false,
+    slots: { default: 'actions' },
+  },
 ]);
 const [Grid, gridApi] = useVbenVxeGrid<DisplayRow>({
   gridOptions: {
@@ -622,7 +630,7 @@ watch([loading, detailLoading], ([listLoading, itemLoading]) => gridApi.setLoadi
               <template #created="{ row: item }"><span class="qo-created-cell">{{ displayCreated(item.record.createTime, item.record.origin) }}</span></template>
               <template #actions="{ row: item }">
                 <div class="qo-actions">
-                  <Button type="link" @click="inspect(item.parent ? childLogRecord(item.parent, item.record) : item.record)"><ReferenceIcon name="eye" />{{ ['FULL_SYNC', 'INTEGRATION'].includes(kind) ? '详情' : '查看日志' }}</Button>
+                  <Button type="link" @click="inspect(item.parent ? childLogRecord(item.parent, item.record) : item.record)"><ReferenceIcon name="eye" />{{ showsDetailAction ? '详情' : '查看日志' }}</Button>
                   <Button v-if="canDownload" type="link" class="qo-download-link" :disabled="!!downloading" @click="download(item.parent ? childLogRecord(item.parent, item.record) : item.record)"><ReferenceIcon name="download" />{{ downloading === rowIdentity(item.record) ? '下载中' : '下载日志' }}</Button>
                 </div>
               </template>

@@ -154,7 +154,7 @@ const [Grid, gridApi] = useVbenVxeGrid<StandardDocApi.Doc>({
       },
       {
         title: '操作',
-        width: 260,
+        width: 204,
         fixed: 'right',
         showOverflow: false,
         slots: { default: 'actions' },

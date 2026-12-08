@@ -166,7 +166,7 @@ function createColumns(): VxeTableGridOptions<BusinessConditionApi.Model>['colum
     },
     {
       title: '操作',
-      width: 214,
+      width: 200,
       fixed: isMobile.value ? undefined : 'right',
       showOverflow: false,
       slots: { default: 'actions' },

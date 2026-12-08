@@ -178,7 +178,7 @@ const [Grid, gridApi] = useVbenVxeGrid({
   gridOptions: {
     showOverflow: false,
     showHeaderOverflow: 'tooltip',
-    columns: useInstanceGridColumns(),
+    columns: useInstanceGridColumns(canOperate || canDevelop),
     height: 'auto',
     keepSource: true,
     stripe: true,

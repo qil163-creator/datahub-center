@@ -107,7 +107,7 @@ export function useGridColumns(): VxeTableGridOptions<DataforgeDataFileApi.Entry
     {
       field: 'actions',
       title: '操作',
-      width: 300,
+      width: 272,
       fixed: 'right',
       showOverflow: false,
       slots: { default: 'actions' },

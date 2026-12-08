@@ -104,7 +104,7 @@ const columns = [
     width: 240,
     ellipsis: true,
   },
-  { title: '操作', key: 'actions', fixed: 'right' as const, width: 100 },
+  { title: '操作', key: 'actions', fixed: 'right' as const, width: 84 },
 ];
 const fields = computed<DetailFieldItem[]>(() => {
   const row = detail.value;
