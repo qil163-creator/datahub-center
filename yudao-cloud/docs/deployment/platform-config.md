@@ -23,13 +23,13 @@ Redis 为缓存、登录及部分通知提供存储。Nacos 负责平台应用�
 | Kafka | 用受权生产者发唯一标记，用独立消费组从主题读回；重启后复查 | 消息体完全一致，未授权用户不能读业务主题 |
 | Doris | 从执行网络查询 FE 和 BE、检查版本，导入已知两行并回查 | 节点在线，Stream Load 回执中的成功行数和 SQL 实查一致 |
 | DS 与 Worker | 登录 DS，检查 Master、Worker 和专用分组；执行一次真实工作流 | 实例分配到预期 Worker，工作流、节点均有终态且能读日志 |
-| DB Switch 插件 | 在数据中台选择 DB Switch，使用已登记的两端连接运行小表 | DS 节点类型为 `DBSWITCH`，确认写入行数和目标表一致 |
-| DataX | 在对应 Worker 安装 DataX 发行包、Python、Java、reader 和 writer，先验证本地执行环境，再从数据中台运行 | 普通原生链路看到 `DATAX` 节点；项目的 DataX 写 Doris 链路看到受管 `SHELL` 节点调用 DataX，写入行数和 Doris 实查一致 |
+| 整库同步（SeaTunnel） | 按 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md) 准备 Worker，在数据中台用已绑定的两端连接运行小表 | DS 节点类型为 `SEATUNNEL`，目标表行数与源表一致 |
+| DataX（数据集成） | 在对应 Worker 安装 DataX 发行包、Python、Java、reader 和 writer，先验证本地执行环境，再从数据中台的数据集成任务运行 | DS 实例中看到 `DATAX` 节点，写入行数和目标表实查一致 |
 
 ### 整库同步的状态、日志和消息队列
 
 1. 管理员在数据中台发布并运行任务。DataForge 调用 DS 的 HTTP API 启动工作流，保存 DS 返回的实例编号。该回执表示 DS 接受了启动请求。
-2. DS Master 调度 Worker 执行节点。DB Switch 插件在 Worker 启动 Runner 并采集日志。Worker 通过 DS 内部 RPC 向 Master 报告运行、成功或失败等生命周期事件；Master 处理事件并更新 DS 元数据库中的实例状态。ZooKeeper 负责节点注册与协调。Worker 日志须持久化并保留到规定期限。
+2. DS Master 调度 Worker 执行节点。Worker 上的 `SEATUNNEL` 节点通过项目启动器运行 SeaTunnel 并采集日志。Worker 通过 DS 内部 RPC 向 Master 报告运行、成功或失败等生命周期事件；Master 处理事件并更新 DS 元数据库中的实例状态。ZooKeeper 负责节点注册与协调。Worker 日志须持久化并保留到规定期限。
 3. 用户打开「整库同步 → 任务详情 → 同步实例」。前端请求 DataForge，后端用已授权的项目和工作流编号调用 DS 的实例分页 API，校验关联并转换状态。当前页含 `WAITING`、`RUNNING` 或 `STOP_REQUESTED` 且请求正常时，活动页面每 **3 秒**刷新一次。关闭页面后作业继续由 DS 调度。
 4. 打开日志时，DataForge 校验实例归属，先取该工作流实例的节点清单，再按节点实例 ID 分页请求 DS 日志，脱敏并限制展示长度。列表查询失败时先查 DataForge→DS API 地址、凭据、项目权限；状态正常但日志为空时查节点是否已经启动、Worker 是否在线、日志卷、保留期和 DS API→Worker 连通性。
 5. 本次部署包含 **Kafka**，以指定账号创建验收主题、写入和读回同一条消息来验收业务消息链路。整库同步状态通过上述 DS RPC 和 HTTP API 获取。RabbitMQ 只在接入相应的业务消息源或队列时配置。可独立测试 Kafka 收发、Redis 通知、DS 状态与日志。[Kafka 原生部署与验收](kafka.md) · [Kafka Docker 部署与验收](kafka-docker.md)
@@ -278,6 +278,6 @@ if [[ "$JOB_MODE" = linux ]]; then systemctl restart datahub@dataforge; else /us
 ### 本次核对范围
 
 - 在隔离 PostgreSQL 16 空库中以平台库所有者成功导入 `0317` 基线，确认 390 张表、`btree_gist` 与 `pg_trgm` 两个扩展。用生成的 prod 配置逐个启动了八个后端和网关。另用 Nacos 3.1.1、PostgreSQL 和 Redis 验证了 System 服务注册，System 与网关健康均为 `UP`，经网关到 System 的 HTTPS 路由取得正常验证码业务回执。
-- 两种 Kafka 拓扑都在隔离环境以应用账号实际生产、消费已知消息。DS 3.4.2 的正式建库工具成功初始化独立元库，API 和 Worker 入口均完成健康检查，DB Switch 插件完成编译与 SPI 契约检查。
+- 两种 Kafka 拓扑都在隔离环境以应用账号实际生产、消费已知消息。DS 3.4.2 的正式建库工具成功初始化独立元库，API 和 Worker 入口均完成健康检查。
 - DataX 202308 官方样例读出 100,000 行、失败 0 行。另在隔离的真实 DS 集群用原生 `DATAX` 节点执行三行样例，工作流与节点均为 `SUCCESS`，日志读出 3 行、失败 0 行。
-- 本次没有在目标 Ubuntu 机器整套安装。数仓投运仍以现场 FE、BE、Worker 的网络和账号为准，应分别从中台发起 DB Switch、DataX 写 Doris 作业并回查目标表。Linux systemd 自启、多机故障切换、备份恢复和容量也需要现场验证。
+- 本次没有在目标 Ubuntu 机器整套安装。数仓投运仍以现场 FE、BE、Worker 的网络和账号为准，应从中台发起写入 Doris 的整库同步作业并回查目标表。Linux systemd 自启、多机故障切换、备份恢复和容量也需要现场验证。

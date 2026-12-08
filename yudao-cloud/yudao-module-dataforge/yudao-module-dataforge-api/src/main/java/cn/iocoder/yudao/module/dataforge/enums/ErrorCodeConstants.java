@@ -110,8 +110,6 @@ public interface ErrorCodeConstants {
     ErrorCode FULL_SYNC_WIZARD_REVISION_CONFLICT = new ErrorCode(1_500_013_029, "整库同步向导已被其他人修改，请刷新后重试");
     ErrorCode FULL_SYNC_WIZARD_STATE_INVALID = new ErrorCode(1_500_013_030, "整库同步向导当前状态不允许该操作");
     ErrorCode FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID = new ErrorCode(1_500_013_031, "整库同步执行模式不支持：{}");
-    ErrorCode FULL_SYNC_WIZARD_DS_NOT_CONFIGURED = new ErrorCode(1_500_013_032, "DolphinScheduler DataX 模式未配置完整：{}");
-    ErrorCode FULL_SYNC_WIZARD_DS_SUBMIT_FAILED = new ErrorCode(1_500_013_033, "DolphinScheduler DataX 提交失败：{}");
     ErrorCode DATA_ACCESS_EXECUTION_MODE_UNSUPPORTED = new ErrorCode(1_500_013_034, "同步执行配置不支持：{}");
     ErrorCode FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED = new ErrorCode(1_500_013_035,
             "无法读取整库同步实例，请核对调度服务及工作流归属");

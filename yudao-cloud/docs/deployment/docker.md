@@ -1,6 +1,6 @@
 # 数据中台部署手册 · Docker 容器版
 
-本篇用一台 Ubuntu Server 24.04 和 Docker Compose 部署管理网页、网关、八个后端、PostgreSQL、Redis、Nacos、Kafka、Doris 数仓，以及整库同步使用的 DolphinScheduler、DataX 和 DB Switch。依次完成第 1 至 9 节。第 7 节会接入单独的 DS Compose 项目。
+本篇用一台 Ubuntu Server 24.04 和 Docker Compose 部署管理网页、网关、八个后端、PostgreSQL、Redis、Nacos、Kafka、Doris 数仓，以及调度整库同步和数据集成任务的 DolphinScheduler 与 Worker 运行环境。依次完成第 1 至 9 节。第 7 节会接入单独的 DS Compose 项目。
 
 采用单机持久化部署，机器故障会影响同机服务。要求节点自动切换的生产环境应接入已运维的集群及备份系统。单机验收容量起点可按 16 核、64 GiB 内存和至少 200 GiB 可用磁盘估算，其中 Doris 单独预留 FE 8 GiB、BE 16 GiB，并为业务数据预留单独空间，最终按数据量和 Worker 并发实测扩容。建议首次验收期间在上游安全组只允许管理员 IP 访问 443。Docker 端口发布会与宿主机防火墙规则交互。[Docker 官方说明](https://docs.docker.com/engine/install/ubuntu/)
 
@@ -224,7 +224,7 @@ done
 
 ## 6. 构建后端、前端，并封装镜像
 
-从这里开始只需要 Docker 拉取 JDK/Maven 和 Node 镜像。后端项目使用 Java 25。列出的构建目标包括网关、八个服务和 DB Switch Runner。构建缓存使用 Docker 命名卷，产物写入服务器发布源码的 `target`。构建机需可达 Maven Central、项目 POM 声明的仓库及前端包仓库。
+从这里开始只需要 Docker 拉取 JDK/Maven 和 Node 镜像。后端项目使用 Java 25。列出的构建目标包括网关和八个服务。构建缓存使用 Docker 命名卷，产物写入服务器发布源码的 `target`。构建机需可达 Maven Central、项目 POM 声明的仓库及前端包仓库。
 
 ```bash
 cd /opt/datahub/docker
@@ -234,7 +234,7 @@ FRONT=/opt/datahub/src/yudao-ui-admin-vben
 TPL="$BACK/docs/deployment/docker"
 BUILD_DIR="/opt/datahub/docker/build/$RELEASE_TAG"
 install -d "$BUILD_DIR"
-modules=':yudao-gateway,:yudao-dbswitch-runner'
+modules=':yudao-gateway'
 for s in system infra bpm dataforge modeling governance supply asset; do
   modules="$modules,:yudao-module-$s-server"
 done
@@ -252,7 +252,6 @@ for s in gateway system infra bpm dataforge modeling governance supply asset; do
   docker build --build-arg DATAHUB_SERVICE="$s" -f "$TPL/Service.Dockerfile" \
     -t "datahub/$s:$RELEASE_TAG" "$BUILD_DIR/$s"
 done
-ls -lh "$BACK"/yudao-framework/yudao-dbswitch/yudao-dbswitch-runner/target/*-worker.jar
 ```
 
 构建管理端时，`VITE_BASE_URL` 是浏览器实际可访问的 HTTPS 域名，`/admin-api` 是同源代理路径。覆盖文件挂进构建容器并参与 Turbo 缓存的输入，避免编译出指向浏览器自身 `127.0.0.1` 的产物。组件的验证码开关与共用生产配置保持一致。可选文档预览服务部署后，把 `VITE_KK_FILE_VIEW_URL` 换为浏览器可达且由证书覆盖的实际预览地址，再构建管理端。
@@ -289,15 +288,15 @@ docker build -f "$TPL/Web.Dockerfile" -t "datahub/web:$RELEASE_TAG" "$BUILD_DIR/
 docker images --filter "reference=datahub/*:$RELEASE_TAG"
 ```
 
-预计有九个 Java 镜像、一个 Web 镜像、单独的 Runner JAR。进入生产发布前，将通过验收的镜像推至单位私有镜像仓或用 `docker save` 备份，在其他机器复用同一批制品；同时记录第三方镜像 digest。
+预计有九个 Java 镜像和一个 Web 镜像。进入生产发布前，将通过验收的镜像推至单位私有镜像仓或用 `docker save` 备份，在其他机器复用同一批制品；同时记录第三方镜像 digest。
 
-## 7. 部署 DS、DataX 和 DB Switch 插件
+## 7. 部署 DS 和 Worker 运行环境
 
-执行[DS 与插件部署手册](dolphinscheduler.md)的 Docker 部分。DS 与平台分开维护元数据库，DS API 和执行 Worker 接入第 3 节的 `datahub` 网络。DataForge 到 DS 的地址是 `http://ds-api:12345/dolphinscheduler`。Worker 配置的 JDBC 地址必须从 **Worker 容器**能连通，业务数据库 ID 要与平台新增的数据源一致。
+执行 [DS 与 Worker 运行环境部署手册](dolphinscheduler.md) 的 Docker 部分。DS 与平台分开维护元数据库，DS API 和执行 Worker 接入第 3 节的 `datahub` 网络。DataForge 到 DS 的地址是 `http://ds-api:12345/dolphinscheduler`。Worker 配置的 JDBC 地址必须从 **Worker 容器**能连通，业务数据库 ID 要与平台新增的数据源一致。
 
-按该手册装好 DS 3.4.2、部署插件 JAR、安装 Runner 和匹配架构的 Java 25、创建 DS 项目、执行租户、令牌、Worker 分组及环境，将本次环境编号和有权限的连接 ID 登记到 DataForge。待平台启动并能创建数据源后，完成依赖真实 ID 的绑定，并重新加载 DataForge 配置。
+按该手册装好 DS 3.4.2，创建 DS 项目、执行租户、令牌、Worker 分组及环境，将项目、分组和环境编号登记到 DataForge。整库同步的 Worker 按 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md) 安装 SeaTunnel、启动器和连接绑定。待平台启动并能创建数据源后，完成依赖真实连接 ID 的绑定，并重启 DataForge。
 
-按同一 [DS 手册第 5 节](dolphinscheduler.md) 安装 **DataX 202308**、运行所需的 Java 8、Python 3、源库 Reader 和目标 Writer。在 Worker 只读挂载 DataX 发行包，为 Doris 安装并验证 `doriswriter` 与项目要求的受管入口，配置 FE 地址、数据库 ID 及专用分组。
+使用「数据集成」的 DataX 任务时，按同一 [DS 手册第 5 节](dolphinscheduler.md) 安装 **DataX 202308**、运行所需的 Java 8、Python 3、源库 Reader 和目标 Writer，在 Worker 只读挂载 DataX 发行包并配置专用分组。
 
 ## 8. 启动并验收
 
@@ -336,7 +335,7 @@ curl --fail --head "$ADMIN_ORIGIN/"
 | 网关 502 或服务发现失败 | `datahub-compose logs --tail=120 gateway system nacos`，在 Nacos 控制台 public → 服务管理核对服务名与实例 IP。检查 `DB_HOST`、`NACOS_ADDR` 等容器地址 |
 | Java 报 PKIX、主机名或握手错误 | `docker network inspect datahub` 对比固定 IP、服务 DNS、证书 SAN、客户端证书、系统时间及挂载文件权限；核对配置后重建相应容器 |
 | 平台库关系不存在 | `datahub-compose exec -T postgres psql -U postgres -d datahub -c '\dn'`，检查生产 JDBC 使用 `currentSchema=datahub-center`，并查 `/opt/datahub/docker/baseline-install.log` 首个错误 |
-| DS 任务等待或插件找不到 | 在 DS 查看工作流对应的 Worker 分组与节点类型。核对 Worker 注册、插件制品、Runner/JDK 路径，确认 Worker 容器能访问两端业务库 |
+| DS 任务等待或找不到执行程序 | 在 DS 查看工作流对应的 Worker 分组与节点类型。核对 Worker 注册、该任务类型的运行环境和连接绑定挂载，确认 Worker 容器能访问两端业务库 |
 | 执行容器突然退出 | `datahub-compose ps -a`，`docker stats --no-stream`，`journalctl -u docker --since '-15 minutes'`，核对内存、磁盘和占用；通过 `datahub-compose logs --tail=150 服务短名` 看首个异常 |
 | 修改了 env 文件、应用配置或证书 | 更新后用 `datahub-compose up -d --force-recreate dataforge` 等命令重建相应服务；变更 Nginx 证书后执行 `datahub-compose exec -T web nginx -t` 再执行 `datahub-compose exec -T web nginx -s reload` |
 

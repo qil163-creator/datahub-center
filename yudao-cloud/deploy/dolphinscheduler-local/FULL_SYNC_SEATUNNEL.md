@@ -1,14 +1,14 @@
 # DolphinScheduler 的 SeaTunnel Worker
 
-整库同步只使用 SeaTunnel Zeta 一种执行引擎，由 DolphinScheduler 3.4.2 的原生 `SEATUNNEL` 节点调度，在实例中记录任务开始、成功、失败和停止。目标表需要预先建好，并与来源表核对同名字段、类型和容量。
+整库同步只使用 SeaTunnel Zeta 一种执行引擎，由 DolphinScheduler 3.4.2 的原生 `SEATUNNEL` 节点调度，在实例中记录任务开始、成功、失败和停止。目标表需要预先建好，并与来源表按位置核对字段名、类型和容量。
 
-- **手动和周期任务**是批任务。DS Worker 以本机模式运行 SeaTunnel Zeta 3.0.0，逐表读取 PostgreSQL、MySQL 或 MariaDB，写入现有目标表：目标为 PostgreSQL、MySQL、MariaDB 时走 JDBC，目标为 Doris 时走 Stream Load。手动任务追加，周期任务按主键写入。Doris 只能作为目标。
+- **手动和周期任务**是批任务。DS Worker 以本机模式运行 SeaTunnel Zeta 3.0.0，逐表经 JDBC 读取来源库，写入现有目标表：目标为 Doris 时走 Stream Load，其余目标走 JDBC。手动任务追加，周期任务按主键写入。来源和目标覆盖 25 种按表存储的数据库产品，见[支持的数据库产品](#支持的数据库产品)。
 - **实时同步（CDC）**把 MySQL 或 PostgreSQL 的数据变更持续写入 MySQL 或 PostgreSQL。作业运行在常驻的 Zeta 服务上，DS 实例负责提交、守护和停止。安装和运维见[实时同步（CDC）](#实时同步cdc)。
 
 ## 安装整库同步 Worker
 
 1. 在 Linux Worker 准备 Python 3.10 以上版本、`/opt/java17` 下的 JDK 17，以及带可写 `/dev/shm` 的运行环境。仓库本地 DS 镜像已包含 Python 和 JDK 17。
-2. 下载并验证 Apache SeaTunnel 3.0.0 发行包，解压到 Worker 的 `/opt/seatunnel`。用发行包的插件安装器安装 `connector-jdbc`，把 PostgreSQL JDBC、MySQL Connector/J、MariaDB Connector/J 中实际使用的驱动放到发行包的 `lib/` 下。需要写入 Doris 时再安装 `connector-doris`，并保留 MySQL Connector/J（连接器用它经 FE 查询端口核对目标表）。 [SeaTunnel Zeta 安装文档](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/download-seatunnel/) · [JDBC 驱动要求](https://seatunnel.apache.org/docs/3.0.0/connectors/sink/Jdbc/) · [Doris 写入连接器](https://seatunnel.apache.org/docs/3.0.0/connectors/sink/Doris/)
+2. 下载并验证 Apache SeaTunnel 3.0.0 发行包，解压到 Worker 的 `/opt/seatunnel`。用发行包的插件安装器安装 `connector-jdbc`，把实际用到的数据库的 JDBC 驱动放到发行包的 `lib/` 下，驱动类见[支持的数据库产品](#支持的数据库产品)。商业数据库和国产数据库的驱动从厂商获取，内网环境从制品库离线拷贝。需要写入 Doris 时再安装 `connector-doris`，并保留 MySQL Connector/J（连接器用它经 FE 查询端口核对目标表）。 [SeaTunnel Zeta 安装文档](https://seatunnel.apache.org/docs/3.0.0/engines/zeta/download-seatunnel/) · [JDBC 驱动要求](https://seatunnel.apache.org/docs/3.0.0/connectors/sink/Jdbc/) · [Doris 写入连接器](https://seatunnel.apache.org/docs/3.0.0/connectors/sink/Doris/)
 3. 把仓库的 `seatunnel-full-sync-run.py` 以 `0755` 安装到 `/opt/datahub/seatunnel/bin/seatunnel.sh`。在整库同步使用的 DS 环境设置 `SEATUNNEL_HOME=/opt/datahub/seatunnel`。DS 的原生任务识别 `seatunnel.sh` 文件名，受管入口调用位于 `/opt/seatunnel` 的官方发行包。将运行入口、发行包和驱动设置为 DS 执行用户只读。
 4. 把数据连接绑定文件以只读方式放到 `/opt/datahub/seatunnel/conf/connections.json`。仅限指定执行用户或其专用用户组读取文件，使用来源只读账号和目标必要写权限。
 
@@ -16,7 +16,12 @@
 
 ## 数据连接绑定
 
-JSON 对象的键是数据中台连接编号。`schemas` 声明该连接允许访问的物理模式。MySQL 和 MariaDB 使用对应的库名，JDBC 地址也须指向该库。PostgreSQL 的库名在 JDBC 地址中指定，可通过 `schemas` 声明一个或多个模式。用户名和密码单独填入绑定文件。
+JSON 对象的键是数据中台连接编号，`product` 填产品代码，`jdbcUrl` 按该产品的地址形态填写，用户名和密码单独填入绑定文件。`schemas` 声明该连接允许访问的库或模式，须包含平台连接上登记的那一个：
+
+- 库即模式的产品（MySQL、MariaDB、TiDB、OceanBase、GBase 8a、Doris、StarRocks、ClickHouse、Hive、TDengine）填库名，JDBC 地址也须指向同一个库。
+- 库内另有模式的产品，库名写在 JDBC 地址里（达梦的地址可以不带库名），`schemas` 填模式或属主：PostgreSQL、Greenplum、人大金仓、瀚高、优炫、openGauss 填模式名（如 `public`），Oracle、达梦、神通、DB2 填属主（通常是大写），SQL Server、Sybase 填 `dbo` 等模式，SQLite 填 `main`，InfluxDB 3 填 `iox`。
+
+JDBC 地址不能带账号、口令或令牌参数。MySQL 协议的地址（MySQL、MariaDB、TiDB、OceanBase、GBase 8a、Doris、StarRocks）还不能带 `serverTimezone`、`connectionTimeZone`、`timezone`、`sessionVariables`、`jdbcCompliantTruncation` 等参数：实测 `serverTimezone=GMT%2B8` 会让写入 MySQL 的 `DATETIME` 整体偏移 8 小时，`jdbcCompliantTruncation=false` 会去掉驱动给会话加的严格模式，越界的值不再报错。平台连接的地址模板默认带有 `serverTimezone=GMT%2B8`，抄到绑定文件时要去掉。
 
 ```json
 {
@@ -52,6 +57,50 @@ Doris 目标的绑定多一个 `dorisFeNodes`，填同一集群 FE 的 HTTP `hos
 }
 ```
 
+## 支持的数据库产品
+
+DB Switch 登记的 27 种产品中，按表存储的 25 种都可以选作来源，其中 21 种可以选作目标。MongoDB 和 Elasticsearch 是文档存储，没有固定的表和字段，不在整库同步的范围内。
+
+「核对情况」一列区分两种状态。**已实测**表示在真实数据库上跑过读取、追加和按主键写入并逐列比对过结果。**待验收**表示启动器已按平台登记的驱动和地址形态生成作业，类型规则依据产品文档整理，但没有在真实数据库上跑过；上线前请先用一张小表跑手动任务并比对数据。
+
+| 产品（代码） | 读取 | 手动追加 | 周期按主键写入 | JDBC 地址形态 | 驱动类 | 核对情况 |
+| --- | --- | --- | --- | --- | --- | --- |
+| MySQL（`MYSQL`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mysql://主机:端口/库` | `com.mysql.cj.jdbc.Driver` | 已实测（8.0） |
+| PostgreSQL（`POSTGRESQL`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:postgresql://主机:端口/库` | `org.postgresql.Driver` | 已实测（16） |
+| MariaDB（`MARIADB`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mariadb://主机:端口/库` | `org.mariadb.jdbc.Driver` | 待验收 |
+| TiDB（`TIDB`） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:mysql://主机:端口/库` | `com.mysql.cj.jdbc.Driver` | 待验收 |
+| OceanBase（`OCEANBASE`，仅 MySQL 租户） | 支持 | 支持 | `ON DUPLICATE KEY UPDATE` | `jdbc:oceanbase://主机:端口/库` | `com.oceanbase.jdbc.Driver` | 待验收 |
+| GBase 8a（`GBASE8A`） | 支持 | 支持 | 不支持 | `jdbc:gbase://主机:端口/库` | `com.gbase.jdbc.Driver` | 待验收 |
+| Doris（`DORIS`） | 支持 | Stream Load | UNIQUE KEY 表按键覆盖 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 待验收 |
+| StarRocks（`STARROCKS`） | 支持 | 不支持 | 不支持 | `jdbc:mysql://FE主机:查询端口/库` | `com.mysql.cj.jdbc.Driver` | 待验收 |
+| ClickHouse（`CLICKHOUSE`） | 支持 | 支持 | 不支持 | `jdbc:clickhouse://主机:端口/库` | `com.clickhouse.jdbc.ClickHouseDriver` | 待验收 |
+| Hive（`HIVE`） | 支持 | 不支持 | 不支持 | `jdbc:hive2://主机:端口/库` | `org.apache.hive.jdbc.HiveDriver` | 待验收 |
+| TDengine（`TDENGINE`） | 支持 | 不支持 | 不支持 | `jdbc:TAOS-WS://主机:端口/库` | `com.taosdata.jdbc.ws.WebSocketDriver` | 待验收 |
+| Greenplum（`GREENPLUM`） | 支持 | 支持 | 不支持 | `jdbc:postgresql://主机:端口/库` | `org.postgresql.Driver` | 待验收 |
+| 人大金仓（`KINGBASE`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:kingbase8://主机:端口/库` | `com.kingbase8.Driver` | 待验收 |
+| 瀚高（`HIGHGO`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:highgo://主机:端口/库` | `com.highgo.jdbc.Driver` | 待验收 |
+| 优炫（`UXDB`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:uxdb://主机:端口/库` | `com.uxsino.uxdb.Driver` | 待验收 |
+| openGauss（`OPENGAUSS`） | 支持 | 支持 | SeaTunnel 生成 `ON DUPLICATE KEY UPDATE` | `jdbc:opengauss://主机:端口/库` | `org.opengauss.Driver` | 待验收 |
+| 神通（`OSCAR`） | 支持 | 支持 | 不支持 | `jdbc:oscar://主机:端口/库` | `com.oscar.Driver` | 待验收 |
+| DB2（`DB2`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:db2://主机:端口/库` | `com.ibm.db2.jcc.DB2Driver` | 待验收 |
+| 达梦（`DM`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:dm://主机:端口` | `dm.jdbc.driver.DmDriver` | 待验收 |
+| Oracle（`ORACLE`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:oracle:thin:@主机:端口:SID` 或 `jdbc:oracle:thin:@//主机:端口/服务名` | `oracle.jdbc.driver.OracleDriver` | 待验收 |
+| SQL Server（`SQLSERVER`） | 支持 | 支持 | SeaTunnel 生成 `MERGE` | `jdbc:sqlserver://主机:端口;databaseName=库` | `com.microsoft.sqlserver.jdbc.SQLServerDriver` | 待验收 |
+| SQL Server 2000/2005（`SQLSERVER2000`） | 支持 | 支持 | 不支持（没有 `MERGE`） | 同上 | 同上 | 待验收 |
+| Sybase（`SYBASE`） | 支持 | 支持 | 不支持 | `jdbc:sybase:Tds:主机:端口/库` | `com.sybase.jdbc4.jdbc.SybDriver` | 待验收 |
+| SQLite（`SQLITE3`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:sqlite:/绝对路径` | `org.sqlite.JDBC` | 待验收 |
+| InfluxDB 3（`INFLUXDB3`） | 支持 | 不支持 | 不支持 | `jdbc:arrow-flight-sql://主机:端口/?database=库` | `org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver` | 待验收 |
+
+各产品的补充说明：
+
+- **OceanBase** 只适配 MySQL 租户，Oracle 租户的任务会因为标识符引用方式不同而执行失败。
+- **StarRocks** 只能作为来源：平台还不能核对它的表模型，无法确认写入是追加还是按键覆盖。**Hive、TDengine、InfluxDB 3** 没有适合逐行 `INSERT` 的写入方式，也只作为来源。
+- **Greenplum、GBase 8a、ClickHouse、神通、SQL Server 2000/2005、Sybase** 作为目标时只能追加，只用于手动任务；向导会在选择周期执行时提示。
+- **Oracle、达梦、SQL Server、DB2、openGauss** 的按主键写入由 SeaTunnel 的方言生成语句。这一作业形态已用 MySQL 和 PostgreSQL 方言实测，五种产品各自生成的语句尚未在真实库上执行过。
+- **SQLite** 的库文件须放在每台 Worker 的同一路径上。SQLite 不强制列类型，来源表要自行保证列值与声明的类型一致。
+- **InfluxDB 3** 的 `password` 填访问令牌，与平台连接的填法相同。TDengine 和 InfluxDB 3 的时间列是时刻，按 UTC 读出后写入不带时区的目标列。
+- **ClickHouse、Hive、TDengine、Sybase、优炫、神通、InfluxDB 3** 在 SeaTunnel 3.0.0 的 JDBC 连接器里没有专用方言，按通用方言读写。
+
 在 DataForge 的 `dataforge.integration` 中配置 `sea-tunnel-worker-groups` 和 `sea-tunnel-database-ids`。设置 `engine-environment-codes.SEATUNNEL` 指向上一步创建的整库同步专用 DS 环境编号。执行发布前，确保连接编号与绑定文件对应。能运行实时同步的 Worker 分组另外登记到 `sea-tunnel-cdc-worker-groups`，这些分组须同时列在 `sea-tunnel-worker-groups` 中；未登记时向导的「实时同步（CDC）」不可选。
 
 ## 运行与核对
@@ -62,16 +111,54 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 
 | 执行方式 | 目标 | 写入方式 | 约束 |
 | --- | --- | --- | --- |
-| 手动 | PostgreSQL、MySQL、MariaDB | `INSERT` 追加 | 只能发起一次，失败不自动重试，避免部分成功后重复写入 |
+| 手动 | Doris 以外的可写目标 | `INSERT` 追加 | 只能发起一次，失败不自动重试，避免部分成功后重复写入 |
 | 手动 | Doris | Stream Load 追加 | 目标须是 DUPLICATE KEY 表；其余同上 |
-| 周期（Cron） | PostgreSQL、MySQL、MariaDB | PostgreSQL 用 `INSERT … ON CONFLICT (主键) DO UPDATE`，MySQL 和 MariaDB 用 `INSERT … ON DUPLICATE KEY UPDATE` | 来源表和目标表须有相同的非空主键；可以配置失败重试 |
+| 周期（Cron） | MySQL、MariaDB、TiDB、OceanBase | `INSERT … ON DUPLICATE KEY UPDATE` | 来源表和目标表须有相同的非空主键；可以配置失败重试 |
+| 周期（Cron） | PostgreSQL、人大金仓、瀚高、优炫、SQLite | `INSERT … ON CONFLICT (主键) DO UPDATE` | 同上 |
+| 周期（Cron） | Oracle、达梦、SQL Server、DB2、openGauss | 由 SeaTunnel 按目标字段名和主键生成（`MERGE`；openGauss 为 `ON DUPLICATE KEY UPDATE`） | 同上 |
 | 周期（Cron） | Doris | Stream Load，由 Doris 按键覆盖 | 目标须是 UNIQUE KEY 表，键列与来源主键一致；可以配置失败重试 |
 
 周期任务保留目标表中来源已不存在的行，不做删除。Doris 的 AGGREGATE KEY 表和无法从建表语句确认模型的表不能作为目标。
 
 写入 Doris 时启动器为每张表开启两阶段提交的 Stream Load，数据在 SeaTunnel 提交后才对查询可见；标签前缀每次运行唯一。导入使用 JSON 格式、严格模式和零容错，任何一行无法转换都会让该表导入失败。失败或停止后，请在 Doris 核对该表是否已有本次运行提交的数据，再决定是否重跑。大表受 Doris 事务超时和 BE 导入限制约束，首次使用请先用小表验收。MySQL 和 MariaDB 的 `ON DUPLICATE KEY UPDATE` 对任意唯一索引冲突都会触发更新；目标表若在主键之外还有唯一索引，请先确认这符合预期。
 
-同一产品内的同步接受定义完全一致的常用标量类型，包括整数、定点和浮点数、定长与变长字符、日期和时间戳。跨产品只接受不丢精度的整数、定点数、日期和文本组合。JSON、二进制、MySQL 的 `TINYINT`/`BIT`/`TIME` 等类型会在执行预检时被拒绝。
+### 字段和类型核对
+
+预检、发布和每次运行前，平台都按位置逐个核对来源表和目标表的字段，任何一项不满足都会拒绝并指出字段名。
+
+- **字段名**：两张表的字段数相同，同一位置上的字段名相同。批任务允许只有大小写不同（Oracle、DB2、达梦把未加引号的名称存成大写，PostgreSQL 存成小写），启动器分别按两边的原名读写。实时同步要求完全同名。
+- **标识符**：库名、模式名、表名和字段名须是 63 个字符以内的字母、数字、下划线，且不以数字开头。
+- **可空性和自增**：来源可空的字段不能写入非空的目标字段；目标的自增字段不能作为写入目标。
+- **类型**：只接受下表登记的类型，按种类和容量比较。未登记的类型、取不到长度或精度的字段一律拒绝。下文的「PostgreSQL 系」指 PostgreSQL、Greenplum、瀚高、优炫、openGauss、人大金仓，「MySQL 系」指 MySQL、MariaDB、TiDB、OceanBase、GBase 8a。
+
+| 种类 | 登记的类型 | 通过条件 |
+| --- | --- | --- |
+| 定宽整数 | 各产品的 `SMALLINT`、`INT`、`BIGINT`，MySQL 系的 `MEDIUMINT`，ClickHouse 的 `Int8` 至 `Int64`，达梦、Hive、TDengine 的 `TINYINT` | 目标位宽不小于来源；也可写入整数位足够的定点小数 |
+| 定点小数 | `NUMERIC`、`DECIMAL`，Oracle、达梦的 `NUMBER(p,s)` | 目标的整数位和小数位都不少于来源；小数位为 0 且位数放得进时也可写入整数列（如 `NUMBER(9)` 写入 32 位整数）。未指定精度的 `NUMBER` 拒绝 |
+| 浮点 | `REAL`、`FLOAT4`、`DOUBLE`、`FLOAT8`，Oracle 的 `BINARY_FLOAT`、`BINARY_DOUBLE`，ClickHouse 的 `Float32`、`Float64` | 目标位宽不小于来源 |
+| 字符 | `VARCHAR`、`VARCHAR2`、`NVARCHAR`、各类 `TEXT`、`CLOB`、`STRING` | 不限长度的目标（PostgreSQL 系 `TEXT`，MySQL 系 `LONGTEXT`，Oracle、达梦、神通的 `CLOB`，Doris、StarRocks、ClickHouse 的 `STRING`，SQL Server、Sybase 的 `TEXT`，SQLite 的 `TEXT`）总能写入；否则比较字符容量，见下 |
+| 日期 | PostgreSQL、Greenplum、瀚高、优炫、MySQL 系、Doris、StarRocks、SQL Server、Sybase、DB2、Hive 的 `DATE` | 两边都是只含日期的类型 |
+| 时间戳（不带时区） | PostgreSQL 系 `TIMESTAMP`，MySQL 系、Doris、StarRocks 的 `DATETIME`，Oracle 的 `DATE` 和 `TIMESTAMP`，达梦的 `DATETIME`、`TIMESTAMP`，SQL Server 的 `DATETIME2`，SQL Server、Sybase 的 `DATETIME`，神通、DB2、Hive、TDengine、InfluxDB 3 的 `TIMESTAMP` | 目标的小数秒位数不少于来源；取不到位数时拒绝 |
+| 布尔 | PostgreSQL 系、Doris、StarRocks、Hive、InfluxDB 3 的 `BOOLEAN`，TDengine 的 `BOOL` | 两边都是布尔类型 |
+
+字符长度的计量单位因产品而异。跨产品时，来源按「最多这么多个字符」计，目标按「至少放得下这么多个字符」计：
+
+- 按字符计长的目标（PostgreSQL、Greenplum、瀚高、优炫的 `VARCHAR`，MySQL 系的 `VARCHAR`）：目标长度不小于来源长度。
+- 按字节计长或元数据无法区分的目标（Oracle、达梦、神通的 `VARCHAR2`/`VARCHAR`，openGauss、人大金仓、DB2、Sybase 的 `VARCHAR`，SQL Server 的 `VARCHAR`，Doris、StarRocks 的 `VARCHAR`）：目标长度不小于来源长度的 4 倍。
+- SQL Server、Sybase 的 `NVARCHAR` 按 UTF-16 码元计长：目标长度不小于来源长度的 2 倍。
+- MySQL 系的 `TINYTEXT`、`TEXT`、`MEDIUMTEXT` 有固定的字节上限（255、65 535、16 777 215）：作为目标按上限的四分之一计算能放下的字符数。
+- 同一产品、同一计量单位的两个字段，目标长度不小于来源长度即可。
+
+几类容易误判的类型按下面的方式处理：
+
+- Oracle 的 `DATE` 带时间，按 0 位小数秒的时间戳处理，目标要用时间戳类型。达梦、神通、openGauss、人大金仓的 `DATE` 在 Oracle 兼容模式下也可能带时间，只允许同产品同定义。
+- SQL Server 和 Sybase 的 `DATETIME` 精度约为 3.33 毫秒：作为来源按 3 位小数秒处理，作为目标只接收整秒的来源。
+- PostgreSQL 系、Oracle、达梦、神通的日期可以早于公元 1 年。MySQL 和 TiDB 使用的 MySQL Connector/J 实测会给会话加严格模式，越界的日期让任务失败，可以接收这些来源；MariaDB、OceanBase、GBase 8a 的驱动尚未核对，不接收这些来源的日期和时间戳。
+- ClickHouse 的 `Date`、`DateTime` 等类型取值范围窄，越界时静默截断，只允许同产品同定义。无符号整数同样只允许同产品同定义。
+- Oracle 把空字符串存成 `NULL`：写入 Oracle 的非空字段时空字符串会让任务失败，写入可空字段时变成 `NULL`。
+- 带时区的时间戳、MySQL 的 `TIMESTAMP`/`TINYINT`/`BIT`/`TIME`、定长 `CHAR`（跨产品）、JSON、二进制、数组等类型不接受。同一产品内，登记为「只允许同产品同定义」的类型在两边定义完全一致时可以同步。
+
+PostgreSQL、MySQL、MariaDB 三者之间的规则单独维护，比上表更严：PostgreSQL 到 PostgreSQL 只接受定义完全一致的字段；跨产品的文本只能写入 PostgreSQL；PostgreSQL 的日期和时间戳不写入 MariaDB。其中 PostgreSQL 16 与 MySQL 8.0 互写的整数、定点小数、浮点、含中文的字符、日期、6 位和 0 位小数秒的时间戳及空值已在真实库逐列比对一致；MariaDB 沿用 MySQL 的规则，尚未在真实库核对。
 
 写入 Doris 时接受的组合：
 
@@ -85,7 +172,7 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 | `VARCHAR` | `VARCHAR` | 目标长度不少于来源长度的 4 倍（Doris 按 UTF-8 字节计长） |
 | `VARCHAR`、各类 `TEXT` | `STRING` | — |
 
-浮点数、带时区的时间戳和 MySQL `TIMESTAMP` 不能写入 Doris。
+上表适用于 PostgreSQL、MySQL、MariaDB 来源。浮点数、带时区的时间戳和 MySQL `TIMESTAMP` 不能从这三种来源写入 Doris。其他来源写入 Doris 按「字段和类型核对」的通用规则。
 
 ## 实时同步（CDC）
 
@@ -175,7 +262,7 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 
 **PostgreSQL**
 
-- 设置 `wal_level=logical`，`max_replication_slots` 和 `max_wal_senders` 大于 0，并在 `pg_hba.conf` 允许 Zeta 节点建立复制连接。
+- 设置 `wal_level=logical`，`max_replication_slots` 和 `max_wal_senders` 大于 0，并在 `pg_hba.conf` 允许 Zeta 节点用来源账号连接来源库。
 - 来源账号需要 `REPLICATION` 属性和所选表的 `SELECT` 权限。
 - 每张来源表执行一次下面的语句。缺少时预检会列出表名。
 
@@ -224,7 +311,7 @@ DS 工作流参数保存连接编号、库表名、字段列表和写入键。Wo
 curl -sS -u '<账号>' 'https://zeta.internal:8443/job-info/<作业编号>'
 ```
 
-作业配置里带有数据库口令，`job-info` 的返回不要贴到工单或聊天里。
+实测 Zeta 3.0.0 的 `job-info` 返回作业名、运行参数、表名、连接器文件路径和指标，不含连接地址、账号和口令。提交作业的请求体带有口令，所以 REST 端口仍要按上文限制访问。
 
 **永久下线后的清理**
 
@@ -241,19 +328,28 @@ curl -sS -u '<账号>' 'https://zeta.internal:8443/job-info/<作业编号>'
 
 ### 验收清单
 
-实时同步的启动器逻辑有单元测试覆盖，下列行为依赖真实的 Zeta 服务、DS 和来源库，上线前请在验收环境逐项确认。
+下面的行为已在本机用真实组件核对：Zeta 3.0.0 单机服务、MySQL 8.0、PostgreSQL 16，启动器在 DS Worker 镜像里按 Worker 的方式运行，停止时按 DS 的顺序发信号。
 
-1. 两个方向各建一个小任务（MySQL 到 PostgreSQL、PostgreSQL 到 MySQL），启动后核对现有数据，再在来源做插入、更新、删除，核对目标数据。
-2. 目标表名与来源表名不同的映射、以及「保留目标数据」的删除处理，各验证一次。
-3. 在列表停止任务，确认 DS 实例结束、Zeta 作业结束。停止期间在来源写入数据，再启动，确认实例日志显示从上一个作业的断点继续，且停止期间的变更已同步。
-4. 直接取消 Zeta 作业或重启 Zeta 服务，确认列表显示「已中断」，「恢复运行」后从断点继续。
-5. 执行「重新同步」，确认数据重新读取。PostgreSQL 来源同时确认复制槽被复用，没有多出新的复制槽。
-6. PostgreSQL 来源：确认发布 `dh_full_sync_<任务编号>` 只包含所选的表；使用 DBA 预建发布时，确认作业能直接使用。
-7. 用不带账号的请求访问 Zeta REST，确认被拒绝；从 Worker 以外的主机访问，确认端口不可达。
+- Zeta REST 开启基本认证后，不带账号的请求返回 401。
+- 两个方向（MySQL 到 PostgreSQL、PostgreSQL 到 MySQL）都先同步现有数据，再同步插入、更新和删除。
+- 目标表名与来源表名不同的映射按表改名写入；选择「保留目标数据」时，来源删除的行留在目标表。
+- 停止后启动器以 143 退出，Zeta 作业以带保存点的方式结束，断点保留。再次启动从上一个作业的断点继续，停止期间的变更同步到目标。
+- 直接在 Zeta 取消作业后，启动器以失败退出，再次启动从断点继续。
+- 没有配置 IMap 持久化时重启 Zeta：启动器报告在 Zeta 上找不到作业并以失败退出，再次启动从磁盘上的断点继续。
+- 同一启动序号的第二个启动器接管已在运行的作业，不重复提交。
+- PostgreSQL 来源：作业创建的发布 `dh_full_sync_<任务编号>` 只包含所选的表；恢复和「重新同步」都复用同名复制槽，没有多出新的复制槽。
+
+下面的行为依赖你的环境，上线前请在验收环境确认：
+
+1. 从平台列表启动、停止一个小任务，确认 DS 实例和 Zeta 作业的状态与列表一致；直接取消 Zeta 作业后列表显示「已中断」，「恢复运行」和「重新同步」可用。本机核对没有经过平台和 DS 的调度。
+2. 来源账号不是表的属主时，由 DBA 预建发布，确认作业能直接使用。
+3. 从 Worker 以外的主机访问 Zeta REST 端口，确认不可达。Worker 与 Zeta 不在同一主机时确认 HTTPS 和 `caFile` 生效。
+4. 配置了 IMap 持久化或多节点时，重启一个 Zeta 节点，确认作业自动恢复、DS 实例不中断，断点目录各节点都能读写。
+5. 来源库版本、字符集或时区与本机核对的环境不同时，各方向先用小表核对一次。
 
 ## 升级已有部署
 
-1. 按上文在目标 Worker 分组安装 SeaTunnel、启动器和连接绑定，并登记 `sea-tunnel-worker-groups`、`sea-tunnel-database-ids` 和 `engine-environment-codes.SEATUNNEL`。按主键写入和实时同步都需要本版本的 `seatunnel-full-sync-run.py`；已安装旧版启动器的 Worker 须替换该文件，否则周期任务和实时任务会被旧启动器拒绝。
+1. 按上文在目标 Worker 分组安装 SeaTunnel、启动器和连接绑定，并登记 `sea-tunnel-worker-groups`、`sea-tunnel-database-ids` 和 `engine-environment-codes.SEATUNNEL`。平台发布的任务计划与启动器版本一一对应，升级平台时须同时替换每台 Worker 上的 `seatunnel-full-sync-run.py`，否则任务会被启动器拒绝。本版本的批任务计划增加了来源字段名：此前发布的批任务再次运行会提示运行配置已变更，请停用调度并下线，再用同样的来源表和目标表新建任务发布。实时任务的计划没有变化。
 2. 升级平台，并按编号顺序在平台库执行迁移 `0321_dataforge_full-sync-seatunnel-only.sql`、`0322_dataforge_full-sync-seatunnel-cleanup.sql`、`0323_dataforge_full-sync-realtime-cdc.sql`。
 3. `0322` 会物理删除执行引擎不是 SeaTunnel 的整库同步任务，平台不再提供这些引擎，也不保留这类任务的查看入口。若它们在 DS 中还有上线的工作流或周期调度，先在 DS 停用并下线；迁移不访问 DS。需要保留的同步请用同样的来源表和目标表新建 SeaTunnel 任务。
 4. 整库同步不再使用 DataX、DB Switch 的 Worker 程序、插件和连接绑定，可以按需回收。「数据集成」使用的 DataX 不受影响。

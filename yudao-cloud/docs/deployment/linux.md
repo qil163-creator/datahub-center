@@ -1,8 +1,8 @@
 # 数据中台部署手册 · Linux 原生版
 
-本文在 **Ubuntu Server 24.04 LTS、systemd、单台私有服务器**上部署网关、八个后端服务和管理端；使用 PostgreSQL 16 保存平台元数据，使用 **Doris 4.0.8 作为必选数仓**，同时部署 Redis、Nacos、Kafka 和 DolphinScheduler，Worker 提供 DataX 及 DB Switch。适合首次安装和验证。如果生产需要多副本或数据库故障切换，可沿用相同的应用制品，对接单位已有的高可用 PostgreSQL、Redis、Nacos 和 DS 集群，分别填写可达地址。Docker 用户请从 [Docker 部署手册](docker.md) 开始。
+本文在 **Ubuntu Server 24.04 LTS、systemd、单台私有服务器**上部署网关、八个后端服务和管理端；使用 PostgreSQL 16 保存平台元数据，使用 **Doris 4.0.8 作为必选数仓**，同时部署 Redis、Nacos、Kafka 和 DolphinScheduler，Worker 按任务类型安装 SeaTunnel 和 DataX。适合首次安装和验证。如果生产需要多副本或数据库故障切换，可沿用相同的应用制品，对接单位已有的高可用 PostgreSQL、Redis、Nacos 和 DS 集群，分别填写可达地址。Docker 用户请从 [Docker 部署手册](docker.md) 开始。
 
-**执行顺序**：1–4 准备机器、工具和源码 → 5–7 启动基础服务并安装或接入 Doris、Kafka → 8 配置平台 → 9–10 启动业务及网页并登记四层数仓连接 → 11 增加 DS 插件并验证真实同步。每段按标题注明的机器和账号执行。命令使用 Bash。示例的域名、服务器地址、证书和数据库凭证必须对应自己的机器。第一次部署先限制入口只允许管理员来源 IP，完成种子账号处理与整体验收后再向用户开放。
+**执行顺序**：1–4 准备机器、工具和源码 → 5–7 启动基础服务并安装或接入 Doris、Kafka → 8 配置平台 → 9–10 启动业务及网页并登记四层数仓连接 → 11 部署 DS 和 Worker 运行环境并验证真实同步。每段按标题注明的机器和账号执行。命令使用 Bash。示例的域名、服务器地址、证书和数据库凭证必须对应自己的机器。第一次部署先限制入口只允许管理员来源 IP，完成种子账号处理与整体验收后再向用户开放。
 
 ## 1. 准备清单和服务器
 
@@ -13,9 +13,9 @@
 | **必选数据仓库** | **Apache Doris 4.0.8**，FE + BE，四个物理层库 ods/dwd/dws/dim | 保存分层数据。FE 9030、8030 和 BE 8040 对相应客户端及 Worker 可达。独立生产容量规划见 [Doris 原生安装和验收](doris.md) |
 | **必选消息服务** | Apache Kafka 3.9.1，KRaft，客户端 SASL_SSL，JDK 17 | Kafka 消息源和目标。独立验证 Broker、ACL 和真实生产/消费，再到 DataForge 测试连接。[Kafka 原生安装](kafka.md) |
 | 缓存与注册 | Redis，Nacos 3.1.1 | 应用缓存、令牌和注册发现。本文使用 Nacos 的单机嵌入式持久存储 |
-| 编译工具 | JDK 25、Maven 3.9、Node.js 24.12 或更高的 24.x、项目锁定版本的 pnpm | JVM 运行后端和 DB Switch Runner；Node、pnpm、Maven 仅构建需要。Nacos 示例另用 JDK 17，DS 用其手册指定的 JDK |
+| 编译工具 | JDK 25、Maven 3.9、Node.js 24.12 或更高的 24.x、项目锁定版本的 pnpm | JVM 运行后端；Node、pnpm、Maven 仅构建需要。Nacos 示例另用 JDK 17，DS 用其手册指定的 JDK |
 | HTTP 入口 | Nginx、一个已解析到服务器的域名、该域名的 TLS 完整证书链与私钥 | 浏览器通过同一域名访问页面、API 和 WebSocket |
-| 调度与搬数 | DS 3.4.2、DB Switch 插件和 Java 25 Runner、DataX 202308、Python 3、DataX Java 8、所需 reader/writer | 配通 DS → 原生 DATAX、DS → 受管 DataX 写 Doris 及 DS → 原生 DBSWITCH。SeaTunnel、Spark、Flink 按具体引擎任务准备 |
+| 调度与搬数 | DS 3.4.2；整库同步用的 SeaTunnel Zeta 3.0.0 和 JDK 17；数据集成用的 DataX 202308、Python 3、DataX Java 8、所需 reader/writer | 配通 DS → 原生 SEATUNNEL 的整库同步，以及 DS → 原生 DATAX。Spark、Flink 按具体引擎任务准备 |
 | 业务扩展 | XXL-Job、文件存储、kkFileView、其他消息系统 | 分别用于业务周期作业、文件上传、在线预览、RabbitMQ 等其他特定消息连接器，按启用的具体功能准备。见第 11 节 |
 
 **云主机安全组/机房防火墙**先配置入站白名单：SSH 仅管理网段，HTTPS 首次仅验收人员，公网服务正式开放时只放行网页入口。其余端口仅供部署拓扑中的对应主机访问。单机内网环境下 Nacos 包含 8080（控制台）、8848、9848、9849，PostgreSQL 5432、Redis 6379、Kafka 客户端 9092、Kafka 控制器 9093、DS 12345、各微服务端口均须受限。JDK 服务指定监听或注册地址不代表主机防火墙会自动生效。多机时分别验证 Web→Gateway、各应用→Nacos/PG/Redis、DataForge→DS API、DS Master→Worker、Worker→源/目标数据库、应用及引擎→Kafka 各 Broker 的广播地址。
@@ -479,11 +479,11 @@ curl --resolve "$domain:443:127.0.0.1" -fsSI "$ADMIN_ORIGIN/"
 
 按照 [Doris 接入与验收](doris.md) 将四个层库在数据中台逐一登记，绑定填报 ODS 连接，完成两行 Stream Load 与 SQL 对账。继续第 11 节进行 DS 业务验收。
 
-## 11. 部署 DS、任务插件和对应扩展
+## 11. 部署 DS、Worker 运行环境和对应扩展
 
-按 [DS 手册第 1 节](dolphinscheduler.md#1-linux-原生安装) 部署 DS 3.4.2、元数据库、注册中心和 Worker，分发原生 DB Switch SPI JAR 和 Java 25 Runner。在 DS「安全中心」配置 Worker 分组、执行租户和环境，将项目、环境与数据库的生产 ID 登记到 DataForge。按该手册第 4 节跑通一次原生 DBSWITCH。
+按 [DS 手册第 1 节](dolphinscheduler.md#1-linux-原生安装) 部署 DS 3.4.2、元数据库、注册中心和 Worker。在 DS「安全中心」配置 Worker 分组、执行租户和环境，将项目、分组和环境编号登记到 DataForge。按该手册第 4 节和 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md) 准备整库同步 Worker，用小表跑通一次整库同步。
 
-继续完成 [DataX 原生 DATAX 节点部署与 PostgreSQL → PostgreSQL 验收](dolphinscheduler.md#51-让同一套-ds-执行-datax-手动追加) 和 [受管 DataX 写入 Doris 验收](dolphinscheduler.md#52-将数据写入本项目-doris-数仓)。后一条链路由 DS 的受管 Shell 节点启动 DataX。三项都要保留实例 ID、执行 Worker、节点日志、源表与目标表数值对账结果。
+使用「数据集成」的 DataX 任务时，继续完成 [DataX 原生 DATAX 节点部署与 PostgreSQL → PostgreSQL 验收](dolphinscheduler.md#51-让同一套-ds-执行-datax-任务)。每项验收都要保留实例 ID、执行 Worker、节点日志、源表与目标表数值对账结果。
 
 | 还要启用的能力 | 运维需配置的服务及验收 |
 | --- | --- |
@@ -516,7 +516,7 @@ curl -fsS http://127.0.0.1:48083/actuator/health
 | 登录报验证码错误 / 权限菜单异常 | 对齐前后端验证码与租户开关，核对 system-server 日志、Redis 连通性和初始化的菜单数据。用普通授权账号再次登录 |
 | 页面接口 502 / 503 / JVM 报 PKIX | 先查本机网关、Nacos 服务实例，再按 HTTP/HTTPS 分别测后端健康状态和证书 SAN、信任库、文件权限。系统与建模也用 HTTPS |
 | 数据库连通却提示 relation 不存在 | 检查 JDBC 的平台数据库名、当前 schema 及用户权限，从首装日志第一处 ERROR 入手。不要把数据源业务库当作平台元数据库 |
-| DS 停在等待或 Worker 找不到插件 | 查 Master/Worker 是否在线、环境是否绑定该组、JAR 是否分发、是否重启加载、执行租户能否运行 Runner 并访问所选数据库，见 DS 手册 |
+| DS 停在等待或 Worker 找不到执行程序 | 查 Master/Worker 是否在线、环境是否绑定该组、该任务类型的运行环境是否装在所选 Worker、执行租户能否读取连接绑定并访问所选数据库，见 DS 手册 |
 | 单机资源紧张，Java 被系统终止 | `journalctl -k --since today` 查 OOM；分别统计编译与运行内存、减小并行任务、调整各服务堆或将重型引擎独立部署 |
 
 **备份与恢复**。在首次验收后和每次升级前执行数据库逻辑备份及校验。文件会写入 root 私有目录。另备份 `/etc/datahub` 内的凭据和私钥、Nginx 证书、Nacos 嵌入数据库（停服维护窗口或一致性快照）、Redis 持久化、DS 元数据库及 Worker 绑定、业务文件存储、实际制品和哈希。将加密备份复制到另一存储位置并做隔离恢复演练。

@@ -22,13 +22,18 @@ import static org.mockito.Mockito.when;
 class FullSyncProductCatalogTest {
 
     @Test
-    void exposesOnlySeaTunnelVerifiedProductsAndRequiresDedicatedEnvironment() {
+    void exposesEveryTableStructuredProductTheLauncherRegistersAndRequiresDedicatedEnvironment() {
         var types = mock(DatabaseTypeService.class);
         when(types.getDatabaseTypeList(any())).thenReturn(List.of(
                 connector("POSTGRESQL", "RELATIONAL", "JDBC"),
                 connector("MYSQL", "RELATIONAL", "JDBC"),
                 connector("MARIADB", "RELATIONAL", "JDBC"),
                 connector("DORIS", "ANALYTICAL", "JDBC"),
+                connector("ORACLE", "RELATIONAL", "JDBC"),
+                connector("CLICKHOUSE", "ANALYTICAL", "JDBC"),
+                connector("STARROCKS", "ANALYTICAL", "JDBC"),
+                connector("HIVE", "ANALYTICAL", "JDBC"),
+                connector("TDENGINE", "TIME_SERIES", "JDBC"),
                 connector("GBASE8C", "RELATIONAL", "JDBC"),
                 connector("ODPS", "ANALYTICAL", "ODPS"),
                 connector("MONGODB", "NOSQL_CACHE", "JDBC")));
@@ -39,19 +44,29 @@ class FullSyncProductCatalogTest {
         try (var runtime = DbSwitchRuntime.standalone()) {
             ReflectionTestUtils.setField(catalog, "dbSwitch", runtime);
             var products = catalog.products();
-            // 只公开受管启动器已适配的产品：三种 JDBC 产品可读可写，Doris 只能作为目标，其余连接器即使启用也不能选。
-            assertEquals(List.of("MARIADB", "MYSQL", "POSTGRESQL"), products.sourceProducts().stream().sorted().toList());
-            assertEquals(List.of("DORIS", "MARIADB", "MYSQL", "POSTGRESQL"),
+            // 公开受管启动器登记的按表存储产品；文档存储（MongoDB）和启动器未登记的产品即使启用也不能选。
+            assertEquals(List.of("CLICKHOUSE", "DORIS", "HIVE", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS",
+                    "TDENGINE"), products.sourceProducts().stream().sorted().toList());
+            // Hive、TDengine、StarRocks 只能读取。
+            assertEquals(List.of("CLICKHOUSE", "DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL"),
                     products.targetProducts().stream().sorted().toList());
-            assertEquals(products.targetProducts(), products.periodicTargetProducts());
+            // ClickHouse 只能追加，不用于周期任务。
+            assertEquals(List.of("DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL"),
+                    products.periodicTargetProducts().stream().sorted().toList());
+            assertTrue(products.supports(ProductTypeEnum.ORACLE, ProductTypeEnum.CLICKHOUSE, false));
+            assertFalse(products.supports(ProductTypeEnum.ORACLE, ProductTypeEnum.CLICKHOUSE, true));
+            assertTrue(products.supports(ProductTypeEnum.HIVE, ProductTypeEnum.ORACLE, true));
+            assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.HIVE, false));
+            assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.STARROCKS, false));
+            assertFalse(products.supports(ProductTypeEnum.MONGODB, ProductTypeEnum.MYSQL, false));
             assertEquals(Set.copyOf(products.sourceProducts()), products.targetsBySource().keySet());
             assertTrue(products.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.POSTGRESQL, false));
             assertTrue(products.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.MYSQL, true));
             assertTrue(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.MYSQL, true));
             assertTrue(products.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, false));
             assertTrue(products.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.DORIS, true));
-            assertFalse(products.supports(ProductTypeEnum.DORIS, ProductTypeEnum.POSTGRESQL, false));
-            assertFalse(products.supports(ProductTypeEnum.DORIS, ProductTypeEnum.DORIS, false));
+            assertTrue(products.supports(ProductTypeEnum.DORIS, ProductTypeEnum.POSTGRESQL, false));
+            assertTrue(products.supports(ProductTypeEnum.DORIS, ProductTypeEnum.DORIS, false));
             assertFalse(products.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.GBASE8C, false));
             assertFalse(products.supports(null, ProductTypeEnum.POSTGRESQL, false));
 

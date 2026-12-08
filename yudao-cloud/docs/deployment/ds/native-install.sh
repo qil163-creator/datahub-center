@@ -3,16 +3,10 @@
 set -euo pipefail
 [[ $(id -u) == 0 ]] || { echo '请用 sudo bash 运行此脚本'; exit 1; }
 script_dir=$(cd "$(dirname "$0")" && pwd)
-backend=$(cd "$script_dir/../../.." && pwd)
 ds=/opt/dolphinscheduler
 state=/etc/datahub-ds
 install_base=/opt/datahub/ds-software
-runner_dir="$backend/yudao-framework/yudao-dbswitch/yudao-dbswitch-runner/target"
-shopt -s nullglob
-runners=("$runner_dir"/*-worker.jar)
-[[ ${#runners[@]} == 1 ]] || { echo '请先在 Linux 主手册中构建唯一的 *-worker.jar'; exit 1; }
-[[ -x /opt/datahub/jdk25/bin/java ]] || { echo '请先安装平台 JDK 25'; exit 1; }
-for path in "$ds" "$state" "$install_base" /opt/datahub/dbswitch /etc/systemd/system/datahub-ds@.service /etc/systemd/system/datahub-zookeeper.service /tmp/dolphinscheduler /var/lib/datahub-ds-work; do
+for path in "$ds" "$state" "$install_base" /etc/systemd/system/datahub-ds@.service /etc/systemd/system/datahub-zookeeper.service /tmp/dolphinscheduler /var/lib/datahub-ds-work; do
   [[ ! -e $path ]] || { echo "路径已存在，请按手册升级或从失败阶段恢复：$path"; exit 1; }
 done
 for port in 2181 12345 1234 1235 5678 5679 50052 50053; do
@@ -47,21 +41,9 @@ tar --no-same-owner -xzf apache-dolphinscheduler-3.4.2-bin.tar.gz --strip-compon
 tar --no-same-owner -xzf apache-zookeeper-3.9.3-bin.tar.gz --strip-components=1 -C "$install_base/zookeeper"
 tar --no-same-owner -xzf java8.tgz --strip-components=1 -C "$install_base/java8"
 export JAVA_HOME="$install_base/java8" PATH="$install_base/java8/bin:$PATH"
-spi=$(find -L "$ds" -path '*/libs/dolphinscheduler-task-api-3.4.2.jar' -print -quit)
-[[ -n $spi ]] || { echo '发行目录缺少 3.4.2 task-api'; exit 1; }
-install -d "$ds/plugins/task-plugins"
-DOLPHINSCHEDULER_HOME=$(dirname "$(dirname "$spi")") sh "$backend/yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/runtime/dbswitch/build.sh" "$ds/plugins/task-plugins/datahub-task-dbswitch-3.4.2.jar"
 useradd --system --user-group --create-home --home-dir /var/lib/dssvc --shell /usr/sbin/nologin dssvc
 useradd --system --user-group --create-home --home-dir /var/lib/dhsync --shell /bin/bash dhsync
 useradd --system --user-group --create-home --home-dir /var/lib/datahub-zookeeper --shell /usr/sbin/nologin dszk
-install -d -m 0755 /opt/datahub/dbswitch/{bin,lib,drivers}
-install -d -o root -g dhsync -m 0750 /opt/datahub/dbswitch/conf
-install -m 0755 "$backend/deploy/dolphinscheduler-local/dbswitch-run.sh" /opt/datahub/dbswitch/bin/run
-install -m 0644 "${runners[0]}" /opt/datahub/dbswitch/lib/runner.jar
-# 首次启动时连接文件为空。后续由管理员录入实际的源和目标。
-printf '{}\n' > /opt/datahub/dbswitch/conf/connections.json
-chown root:dhsync /opt/datahub/dbswitch/conf/connections.json
-chmod 0640 /opt/datahub/dbswitch/conf/connections.json
 printf 'dhsync ALL=(dhsync) NOPASSWD: ALL\n' > "$stage/dhsync-sudoers"
 visudo -cf "$stage/dhsync-sudoers"
 install -m 0440 "$stage/dhsync-sudoers" /etc/sudoers.d/datahub-dhsync

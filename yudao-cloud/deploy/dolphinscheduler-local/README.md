@@ -10,95 +10,9 @@
 
 三个引擎的可执行程序同时安装在受管 Worker 中；本地模式按任务启动独立引擎进程，避免常驻集群耗尽共享 Docker VM 内存。引擎验收按顺序执行。
 
-## 整库同步的 DataX 执行环境
-
-> **已停用：** 整库同步只由 SeaTunnel Zeta 执行，平台不再创建、展示或运行本节引擎的整库同步任务，迁移 `0322` 会删除这类任务。本节仅供回收 Worker 上的旧程序时参考；新任务按 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md) 准备 Worker。
-
-整库同步按选中的来源表生成一个 DolphinScheduler 工作流。常规方向执行原生 DataX 节点，写入 Doris 的方向使用受管 Shell 启动同一个 DataX 引擎。发布工作流、手动执行和启停 Cron 调度分别操作。Cron 使用 Asia/Shanghai。任务详情中的运行实例从该工作流查询。
-
-1. 在受管 DolphinScheduler Worker 部署 DataX 及实际来源和目标的 reader/writer。整库同步使用 DS 原生 MySQL、PostgreSQL、Oracle、SQL Server 或 ClickHouse 节点配置。复用 [平台集成执行配置](PLATFORM_API_VALIDATION.md#独立环境) 中的项目、运行用户、工作分组、DataX 环境和 `dataforge.integration.database-bindings`。平台连接与调度器数据源须指向相同的物理数据库，连接凭据由调度器数据源管理。
-2. 预建字段兼容的目标表。单次执行向已有表追加。周期运行或自动重试使用 PostgreSQL 目标以及已部署 `DATAX_UPSERT` 的 Worker 分组，来源和目标需要匹配的主键。插件安装见 [PostgreSQL 写入组件说明](../../yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/runtime/postgresql-upsert/README.md)。
-3. 首次验收使用独立样例表，核对实例终态、节点日志和目标表数据。
-
-### DataX 写入 Doris
-
-PostgreSQL、MySQL 和 MariaDB 可手动向已有 Doris Duplicate Key 普通表追加，数据库、表及字段使用字母、数字和下划线组成的普通物理名称。源账号需要表读权限及非空密码，目标账号需要查表及 Stream Load 所需权限。在 DataForge 的 `dataforge.integration.datax-doris-worker-groups` 和 `dataforge.integration.datax-doris-database-ids` 中登记已部署此入口的 Worker 分组及其受管源、目标连接 ID。
-
-在 Linux Worker 上部署已有的 DataX reader、`doriswriter`、Python 3.8 或更新版本，并以只读方式挂载 `datax-doris-run.py` 到 `/opt/datahub/datax/bin/run`。本地 Docker 可使用 `compose.datax-doris.yaml` 并设置 `DS_DATAX_DORIS_CONNECTIONS_FILE` 为宿主机连接文件绝对路径。JSON 对象按数据库 ID 配置 `product`、`jdbcUrl`、`username`、`password`。在根对象的 `datax` 字段下按 Doris 目标 ID 配置 `dorisLoadUrls`，值为同集群 FE 的 `host:port` 数组。MariaDB 可在 `datax` 下按源 ID 增加 `jdbcUrl`，使用指向同一地址、端口和库名的 MySQL JDBC URL。连接文件仅向受管 Worker 任务账号提供。DS 项目和 Worker 分组的 Shell 编辑及提交权限仅授予管理员信任的账号。
-
-受管入口在 Linux 内存里写入 DataX 作业配置，工作流参数仅携带连接编号和物理表投影。实例日志记录启动、退出状态、读取及错误计数。同步失败或停止后，先核对已经写入的批次。
-
-## 整库同步的 DB Switch 执行环境
-
-> **已停用：** 整库同步只由 SeaTunnel Zeta 执行，平台不再创建、展示或运行本节引擎的整库同步任务，迁移 `0322` 会删除这类任务。本节仅供回收 Worker 上的旧程序时参考；新任务按 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md) 准备 Worker。
-
-每张表对应一个 DolphinScheduler 原生 `DBSWITCH` 任务节点。DataHub 创建的任务参数 `job` 记录数据源编号、表、字段、批次大小和主键。DS 插件使用固定入口 `/opt/datahub/dbswitch/bin/run` 在独立的 Java 25 进程中运行本仓库的 DB Switch 迁移组件。Worker 按进程退出码返回终态，采集 Runner 的读取行数、确认写入行数和失败日志，并响应 DS 实例停止操作。手动任务向已有表追加，周期任务在支持的目标表上按主键插入或更新，保留目标端独有行。先用彼此兼容且同名的字段建好目标表。运行时核对两端物理表和字段，跨产品读取原生类型并校验无损映射，周期任务还会核对两端有序主键与发布计划一致。PostgreSQL 普通表路径会锁定表结构，拒绝视图、分区表、目标端自增或生成列，以及带触发器、访问策略或重写规则的表。其他产品按各自的原生写入器约束验收数据类型、存储引擎、键和权限。
-
-结构化 JDBC 连接按 DB Switch 的具体能力开放，来源需要元数据和读取，目标需要插入，周期目标还需要原生 UPSERT。仅测连的连接器、缺少可靠类型映射的跨产品组合、缺少驱动和不满足原生写入条件的表会在相应阶段拒绝运行。连接器在目录可见与具体源目标组合通过真库验收是两个状态。
-
-1. 在 `yudao-cloud` 根目录使用 Java 25 构建 Runner。
-
-   ```sh
-   mvn -pl :yudao-dbswitch-runner -am package -DskipTests
-   ```
-
-   可执行制品位于 `yudao-framework/yudao-dbswitch/yudao-dbswitch-runner/target/*-worker.jar`，包含 PostgreSQL、MySQL、MariaDB、SQLite 和 SQL Server 的默认 JDBC 驱动。
-
-2. 构建与 DS 3.4.2 配套的任务插件。以下命令仍在 `yudao-cloud` 根目录执行，复用本地 DS 镜像的 JDK 8 和 SPI 依赖，打包前会运行插件注册、参数和停止契约检查。
-
-   ```sh
-   plugin_src="$PWD/yudao-framework/yudao-spring-boot-starter-biz-dolphinscheduler/runtime/dbswitch"
-   plugin_out="$PWD/deploy/dolphinscheduler-local/runtime/dbswitch-plugin"
-   mkdir -p "$plugin_out"
-   docker run --rm --network none --entrypoint /bin/sh \
-       -v "$plugin_src:/src:ro" -v "$plugin_out:/out" datahub/dolphinscheduler-local:3.4.2 \
-       /src/build.sh /out/datahub-task-dbswitch-3.4.2.jar
-   export DS_DBSWITCH_PLUGIN_JAR="$plugin_out/datahub-task-dbswitch-3.4.2.jar"
-   ```
-
-   独立版通过下方 Compose 挂载插件。分布式部署时，将该 JAR 分发至 DS API、Master 和目标 Worker 安装目录的 `plugins/task-plugins/`，逐个重新加载服务。插件执行的 Java 25 Runner、驱动和连接文件仅需部署在目标 Worker。任务由 DataHub 整库同步向导生成。DS 3.4.2 原版画布的拖拽图标和参数表单随其前端编译，独立安装 SPI JAR 后仍通过 DataHub 配置该节点。
-
-3. 由管理员在专用 Worker 配置连接。以只读方式挂载 Runner、匹配容器 CPU 架构的 Linux Java 25 目录和连接文件。连接文件在宿主机上仅供负责部署和运行任务的账号读取。JSON 对象的数据库键是 DataHub 十进制 ID 字符串，每项用 `product` 填写 DB Switch 产品枚举，另填 `jdbcUrl`、`username`、`password`，与平台上同 ID 的物理数据库一致。已有 PostgreSQL 配置可以省略 `product`。源账号需有源表读权限，目标账号需有目标表读和插入权限，周期同步还需要原生 UPSERT 对应的权限。控制专用 Worker 和 DS 项目的编辑、Shell 提交权限，因为相同 Worker 账号下的进程可以读取挂载的连接文件。SQLite 使用已存在文件的 `jdbc:sqlite:file:…?mode=ro` 或 `mode=rw`，目标端用 `mode=rw`。
-
-   需要专用 JDBC 驱动时，通过 `DS_DBSWITCH_DRIVERS_DIR` 只读挂载管理员核验的制品。连接项填写 `driverProfileId`，在 JSON 根对象的 `driverProfiles` 中声明同名配置。单个制品配置的字段是 `product`、`path`、`sha256` 和可选 `driverClassName`，`path` 使用容器内的 `/opt/datahub/dbswitch/drivers/`。多个制品时使用 `bundleRoot` 和有序 `artifacts`，每项指定相对 `file` 和 `sha256`。驱动的发布版本、许可和依赖由部署方核验。容器内的 SQLite 源库与目标库文件另行挂载到 JDBC URL 指定的路径。
-
-   本地独立版可用覆盖配置完成挂载，先导出上一步的插件路径，再设置以下宿主机绝对路径，在 Compose 文件所在目录执行。
-
-   ```sh
-   export DS_DBSWITCH_JAR=/absolute/path/to/dbswitch-worker.jar
-   export DS_DBSWITCH_JAVA_HOME=/absolute/path/to/linux-java-25
-   export DS_DBSWITCH_CONNECTIONS_FILE=/absolute/path/to/connections.json
-   docker compose -f compose.yaml -f compose.dbswitch.yaml up -d
-   ```
-
-4. 部署完成后，在 DataForge 的 `dataforge.integration.db-switch-plugin-worker-groups` 登记可执行原生插件的分组，在 `db-switch-database-ids` 登记已绑定的数据库 ID。Worker 组也须在 `worker-groups` 中登记，并配置对应 DS 环境或共享环境。
-5. 使用隔离的样例表验收手动运行、Cron 触发、节点日志和停止。追加按批提交。停止或失败时，已提交的行可能保留，需核对目标数据再决定是否再次执行。周期任务以已配置的主键重复写入，启停 Cron 与停止当前实例分别操作。
-
-   MySQL 周期目标需要 InnoDB 基表及唯一的完整非空匹配主键。原生写入器要复核 InnoDB 表身份，MySQL 8 的目标账号还需能够读取 `information_schema.INNODB_TABLES`，使用 `PROCESS` 权限。生产权限按目标环境的原生校验要求确定。
-
-### 生产部署和 DS 界面配置（3.4.2）
-
-DS 的「资源中心 → 文件管理」用于上传任务资源。自定义任务插件由服务进程从插件目录加载。以下步骤适用于从数据中台创建整库同步、由 DS 调度的部署方式。
-
-1. **分发插件与执行程序。** 按上方步骤构建两个制品。把同一份 `datahub-task-dbswitch-3.4.2.jar` 部署到每个 API、Master 和候选 DB Switch Worker 的 `$DOLPHINSCHEDULER_HOME/plugins/task-plugins/`。在每台候选 Worker 按下表准备文件。容器部署时将它们写入版本化镜像或持久化挂载，单独挂载插件文件，保留发行包自带的其他插件。等受影响 Worker 上的任务结束后，按部署拓扑滚动重启相关服务，确认 Worker 重新上线。独立版只需重启其单一实例。若生产 DS 使用其他版本，按该版本的任务 SPI 重新构建并验收。
-
-   | Worker 路径 | 部署内容 |
-   | --- | --- |
-   | `/opt/datahub/dbswitch/bin/run` | 本目录的 `dbswitch-run.sh`，赋予执行租户执行权限 |
-   | `/opt/datahub/dbswitch/lib/runner.jar` | Maven 产出的 `*-worker.jar` |
-   | `/opt/java25` | 与生产 Worker 架构匹配的 Java 25，供 Runner 使用 |
-   | `/opt/datahub/dbswitch/conf/connections.json` | 按生产 DataHub 数据库 ID 绑定源和目标。通过密钥文件只读挂载，确保任务租户可读 |
-
-2. **在 DS 配 Worker 分组。** 用管理员账号进入「安全中心 → Worker 分组管理 → 创建 Worker 分组」，名称填 `datahub-dbswitch`，从在线 Worker 地址列表选择已完成上一步的机器，点击「确定」。
-3. **在 DS 配执行环境。** 进入「安全中心 → 环境管理 → 创建环境」，名称填 `datahub-dbswitch-java25`，Worker 分组选择 `datahub-dbswitch`，在环境配置中填写 `export DBSWITCH_JAVA_HOME=/opt/java25` 并保存。在「安全中心 → 租户管理」确认该项目使用的执行租户可用。通过已认证的 DS 接口 `GET /dolphinscheduler/environment/query-environment-list`，按环境名称取得生产环境的 `code`。[DS 3.4.2 安全中心指南](https://github.com/apache/dolphinscheduler/blob/3.4.2/docs/docs/zh/guide/security/security.md#L110-L151)
-4. **将生产分组和连接登记到 DataForge。** 确认平台连接的是生产 DS 项目，调度账号有该项目的发布和运行权限。在 `dataforge.integration` 下，将分组追加到 `worker-groups` 和 `db-switch-plugin-worker-groups`，将本次绑定的源、目标 DataHub 数据库 ID 加入 `db-switch-database-ids`，并将 `engine-environment-codes[DBSWITCH]` 设为上一步查到的 `code`。按生产配置发布方式使其生效。
-5. **跑一笔验收任务。** 在数据中台「整库同步」新建任务，选择「DB Switch」、已绑定的源和目标、专用 Worker 分组，发布并手动执行一次。首次验收使用行数已知的源表和已建好的空目标表。在 DS「项目管理 → 对应项目 → 工作流 → 工作流实例」打开本次实例，查看每个 `DBSWITCH` 节点的状态和日志。核对执行 Worker 属于所选分组、工作流与节点均为 `SUCCESS`、读取及确认写入行数与目标表实查一致。
-
-**要在 DS 画布直接拖入 DB Switch**，还需定制标准「工作流定义」编辑器。将 `DBSWITCH` 登记到 API 的数据集成任务分类，在 UI 注册节点图标、参数表单及 `taskParams.job` 的保存与回显，随后发布配套的 API 与 UI。验收时在空白工作流中拖入节点、填写参数、保存、重开并执行。仅通过数据中台建任务时，完成上面五步即可。[任务分类](https://github.com/apache/dolphinscheduler/blob/3.4.2/dolphinscheduler-api/src/main/resources/task-type-config.yaml#L46-L49) · [画布菜单](https://github.com/apache/dolphinscheduler/blob/3.4.2/dolphinscheduler-ui/src/views/projects/workflow/components/dag/dag-sidebar.tsx#L44-L65) · [节点参数转换](https://github.com/apache/dolphinscheduler/blob/3.4.2/dolphinscheduler-ui/src/views/projects/task/components/node/format-data.ts)
-
 ## 整库同步的 SeaTunnel 执行环境
 
-整库同步唯一的执行引擎。手动和周期任务里，每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管批任务，从 PostgreSQL、MySQL、MariaDB 读取，写入这三种库或 Doris；手动任务追加，周期任务按主键写入。实时同步（CDC）由同一种节点把多表流作业提交到常驻的 Zeta 服务，方向为 MySQL、PostgreSQL 到 MySQL、PostgreSQL。Worker 安装、连接绑定、Zeta 服务和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。
+整库同步唯一的执行引擎。手动和周期任务里，每张表通过 DolphinScheduler 原生 `SEATUNNEL` 节点运行一个受管批任务，经 JDBC 读写 DB Switch 登记的 25 种按表存储的数据库产品，写入 Doris 时走 Stream Load；手动任务追加，周期任务按主键写入。各产品支持的写入方式和核对情况见部署说明中的产品表。实时同步（CDC）由同一种节点把多表流作业提交到常驻的 Zeta 服务，方向为 MySQL、PostgreSQL 到 MySQL、PostgreSQL。Worker 安装、连接绑定、Zeta 服务和实例核对见 [SeaTunnel 整库同步部署说明](FULL_SYNC_SEATUNNEL.md)。
 
 ## qData 集成页面与执行覆盖
 

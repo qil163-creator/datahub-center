@@ -1,6 +1,6 @@
 name: datahub-ds
 x-runtime: &runtime
-  image: datahub/ds-dbswitch:3.4.2
+  image: datahub/ds:3.4.2
   restart: unless-stopped
   networks: [ds, datahub]
   environment: &base
@@ -50,7 +50,7 @@ services:
       timeout: 4s
       retries: 40
   ds-schema:
-    image: datahub/ds-dbswitch:3.4.2
+    image: datahub/ds:3.4.2
     networks: [ds]
     profiles: [init]
     environment: *meta
@@ -74,10 +74,6 @@ services:
   ds-worker:
     <<: *runtime
     command: [/bin/bash, /opt/dolphinscheduler/worker-server/bin/start.sh]
-    volumes:
-      - ds-logs:/opt/dolphinscheduler/logs
-      - ds-resources:/tmp/dolphinscheduler
-      - ./worker-conf:/opt/datahub/dbswitch/conf:ro
 networks:
   ds: {}
   datahub:

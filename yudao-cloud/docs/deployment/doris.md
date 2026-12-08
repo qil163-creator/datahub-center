@@ -7,7 +7,7 @@
 | 全新 Linux 单机试装 | 一个 FE + 一个 BE，示例表一份副本 | 一台机器发生故障时，整套数仓都会中断。用于首装、冒烟与预发布 |
 | 生产复用已有 Doris 集群 | 跳过第 1–3 节的安装，在私网确认集群版本、端点和授权，直接按第 4–6 节接入 | 存算一体生产通常至少 3 个参与选举的 FE（含 Master）、3 个分布在独立故障域的 BE、3 份数据副本；确认容量、远端备份和恢复演练 |
 | 建模、查询与执行 | 项目连接类型选择 `Doris`，通过 FE MySQL 协议端口查询 | 以项目实现逐项验收建表、列变更、查询及普通写入。DB Switch 的 Doris 原生 Stream Load 精确比对 FE 与 BE 的 `Version`，已准入 `doris-4.0.8-rc02-bc8ea1bac6d` |
-| 数据中台「整库同步」写 Doris | 由 SeaTunnel Zeta 经 Stream Load 写入：PostgreSQL、MySQL、MariaDB → 已存在的 Doris 表。手动任务追加到 DUPLICATE KEY 表，周期任务按键覆盖 UNIQUE KEY 表 | Worker 需要 SeaTunnel 的 `connector-doris`、MySQL 驱动、受管启动器，以及带 `dorisFeNodes` 的连接绑定。原 DataX 受管入口和 DB Switch 引擎已停用，仅升级前已发布的任务可查看、停用调度和下线 |
+| 数据中台「整库同步」写 Doris | 由 SeaTunnel Zeta 经 Stream Load 写入已存在的 Doris 表，来源可以是整库同步支持读取的任一产品。手动任务追加到 DUPLICATE KEY 表，周期任务按键覆盖 UNIQUE KEY 表 | Worker 需要 SeaTunnel 的 `connector-doris`、MySQL 驱动、受管启动器，以及带 `dorisFeNodes` 的连接绑定 |
 
 新建高可用集群时按官方流程逐机部署，在主 FE 上注册另外两个 Follower，各自首次用 `--helper` 加入，再逐台注册 BE。多机生产不要沿用下方单机的强制单副本和内存上限。FE 元数据和 BE 数据分别使用持久盘，规划 IOPS、数据增长、压缩、Compaction 及副本开销。官方建议的生产起点包含 FE 100 GB、BE 500 GB 的磁盘规划，最终以负载和保留策略确定。[集群规划](https://doris.apache.org/docs/4.x/install/preparation/cluster-planning/) · [存算一体集群部署](https://doris.apache.org/docs/4.x/install/deploy-manually/integrated-storage-compute-deploy-manually/) · [项目 Doris 能力范围](../doris-warehouse-adaptation.md)
 
@@ -18,7 +18,7 @@
 | 哪一端访问 | 默认端口及用途 |
 | --- | --- |
 | DataForge、建模、运维客户端 → FE | 9030，MySQL 协议（建表、查询、连通性检查） |
-| DataX/导入客户端 → FE 和任一 BE | 8030，FE 选择承载导入的 BE；8040，客户端跟随重定向向 BE 发送内容。防火墙需覆盖所有可承接导入的 BE |
+| 整库同步 Worker/导入客户端 → FE 和任一 BE | 8030，FE 选择承载导入的 BE；8040，客户端跟随重定向向 BE 发送内容。防火墙需覆盖所有可承接导入的 BE |
 | 集群内部 | FE 9010/9020，BE 9050/9060/8060 等；Arrow Flight 若启用，对应 FE 8070、BE 8050。保留内网边界 |
 
 ```bash
@@ -269,12 +269,11 @@ printf '验收通过，表 ods.%s，2 行，合计 18，回执在 %s\n' "$probe"
 
 ## 6. 验收从数据中台经 DS 到 Doris
 
-> **本节的 DataX 步骤已停用：** 整库同步已统一由 SeaTunnel Zeta 执行，向导不再提供 DataX。新任务写入 Doris 的 Worker 安装、连接绑定（`dorisFeNodes`）、表模型和类型要求见 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md)；验收思路不变：用一张行数已知的源表和一张空的 Doris 目标表手动运行一次，在 DS 实例中查看 `SEATUNNEL` 节点，再到 Doris 核对行数。平台不再保留 DataX 的整库同步任务，下面的步骤仅供回收 Worker 上的旧程序时参考。
+整库同步由 SeaTunnel Zeta 经 Stream Load 写入 Doris。Worker 安装、连接绑定、表模型和类型要求见 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md)，这里只列与数仓有关的验收要点。
 
-1. 完成 [DS 与任务插件部署](dolphinscheduler.md) 中的 DataX Doris 步骤。Worker 需具备 `/opt/datax`、相应 reader、`doriswriter`、`/opt/java/openjdk/bin/java`、Python 3.8+ 和受管 `/opt/datahub/datax/bin/run`。给可执行的组配置 `datax-doris-worker-groups`，给已经挂载真实绑定的源、目标 ID 配置 `datax-doris-database-ids`。
-2. 在 Worker 的只读 `/opt/datahub/datax/conf/connections.json` 绑定实际源与 Doris 目标 ID；`datax.<Doris目标ID>.dorisLoadUrls` 填同一集群**FE** 的 `host:8030`。DS 和 DataForge 接收任务参数中的编号和投影，密码保存在受管 Worker 文件。先验证 Worker 到 FE SQL/HTTP、再验证 Worker 到所有返回的 BE HTTP 地址。
-3. 按 DS 手册的样例源和新建的空目标表，在「整库同步 → 新增」选择 **DataX → 手工执行**，选择刚登记的 Doris ODS 目标，并选择已绑定的 Worker 组。打开 DS 实例查看节点日志，核对读取数、写入数和错误数，并在 Doris 执行 `SELECT COUNT(*)` 加业务字段合计。记录 DataHub 任务 ID、DS 实例 ID 和 Worker 地址。
-4. 这个 DataX Doris 实现使用受管 Shell 节点启动 DataX，可以从日志核实 `doriswriter` 的实际工作。原生 `DBSWITCH` 节点有自己的插件、运行程序、数据库产品组合和键语义。第 5 节直接导入成功只证明仓储网络、认证和表可写，验收整库同步还要取得本节的 DS 实例证据。[项目中的 DataX Doris 绑定与限制](../../deploy/dolphinscheduler-local/README.md#datax-写入-doris)
+1. 按 [DS 手册第 4 节](dolphinscheduler.md) 把 DS 和整库同步 Worker 登记到 DataForge，Doris 目标的连接绑定填同一集群 FE 的 `dorisFeNodes`。先验证 Worker 到 FE SQL/HTTP，再验证 Worker 到所有返回的 BE HTTP 地址。
+2. 用一张行数已知的源表和一张新建的空 Doris 目标表，在「整库同步 → 新增」选择刚登记的 Doris ODS 目标和已绑定的 Worker 组，手动运行一次。打开 DS 实例查看 `SEATUNNEL` 节点日志，并在 Doris 执行 `SELECT COUNT(*)` 加业务字段合计。记录 DataHub 任务 ID、DS 实例 ID 和 Worker 地址。
+3. 第 5 节直接导入成功只证明仓储网络、认证和表可写，验收整库同步还要取得本节的 DS 实例证据。
 
 现场故障可从以下证据定位。
 
@@ -282,8 +281,8 @@ printf '验收通过，表 ods.%s，2 行，合计 18，回执在 %s\n' "$probe"
 | --- | --- |
 | 9030 查得出表，导入连接超时 | 从 Worker 网络测试 FE:8030，以及 `SHOW BACKENDS` 中每个在线 BE 的 Host 与 HttpPort。注册成其他机器的环回地址或仅有容器可见的地址会让重定向失败 |
 | BE 不上线、建表报告副本不足 | `journalctl -u datahub-doris-be`、`SHOW BACKENDS`、磁盘路径权限、空闲空间、swap、mmap 和实际 Alive 的节点数。单副本仅用于明确接受风险的试装 |
-| UI 中找不到 ODS 或任务不支持目标 | 核对连接类型、启用状态、用途中台库、实际 DataHub ID，Worker 分组和源/目标 ID 双端绑定，以及目标是否已有普通 Duplicate Key 表 |
-| DB Switch 提示版本或结构能力不匹配 | 对照 FE 和所有 BE 的精确 `Version`、驱动、目标键及字段类型。切换 Doris 版本须重验能力矩阵；保留 DS 终态与目标表实际内容作为证据 |
+| UI 中找不到 ODS 或任务不支持目标 | 核对连接类型、启用状态、用途中台库、实际 DataHub ID，Worker 分组和源/目标 ID 双端绑定，以及目标表的键模型是否符合执行方式（手动任务用 DUPLICATE KEY 表，周期任务用 UNIQUE KEY 表） |
+| DB Switch 提示版本或结构能力不匹配 | 对照 FE 和所有 BE 的精确 `Version`、驱动、目标键及字段类型。切换 Doris 版本须重验能力矩阵；保留任务终态与目标表实际内容作为证据 |
 | 系统重启后数仓为空 | 先核对挂载点和集群身份。FE 元数据位于 `/var/lib/datahub-doris/fe-meta`，BE 存储在 `/var/lib/datahub-doris/be-storage`。按备份方案恢复原元数据、数据及凭据；不要在原集群路径重新做首装注册 |
 
 **现场记录**。仓库留有 Doris 4.0.8 单 FE/BE 的真实验收：四库建表和查询、项目原生 Stream Load 的 4 行数据回读，以及容器重建后的持久性均有记录。以上 Linux 手册的命令用于在新目标环境取得该机器自己的证据。[已有验收数据](../../deploy/doris-local/README.md#本次验证记录)

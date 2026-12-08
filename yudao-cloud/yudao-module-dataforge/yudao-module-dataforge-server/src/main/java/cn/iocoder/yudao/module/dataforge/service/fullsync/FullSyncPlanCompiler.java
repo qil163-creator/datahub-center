@@ -184,9 +184,12 @@ class FullSyncPlanCompiler {
         ProductTypeEnum targetProduct = target.getProductType();
         // 实时同步与周期任务一样按主键写入，可以重复执行。
         boolean repeatable = realtime || "CRON".equals(config.getExecutionMethod());
-        if (realtime ? !catalogs.products().supportsRealtime(sourceProduct, targetProduct)
-                : !catalogs.products().supports(sourceProduct, targetProduct, repeatable)) {
+        var products = catalogs.products();
+        if (realtime ? !products.supportsRealtime(sourceProduct, targetProduct)
+                : !products.supports(sourceProduct, targetProduct, repeatable)) {
             throw invalid(realtime ? "实时同步暂只支持 MySQL、PostgreSQL 来源写入 MySQL、PostgreSQL 目标"
+                    : products.supports(sourceProduct, targetProduct, false)
+                    ? "所选目标库只支持追加写入，周期任务请选择可按主键写入的目标库，或改为手动执行"
                     : "SeaTunnel 暂不支持所选来源或目标连接的数据库产品");
         }
         int batchSize = config.getBatchSize() == null ? 1000 : config.getBatchSize();
@@ -218,7 +221,7 @@ class FullSyncPlanCompiler {
             }
             var sourceMeta = exactTable(source, sourceName);
             var targetMeta = exactTable(target, targetName);
-            verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct);
+            verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct, realtime);
             var input = EtlTableReference.resolve(source, sourceName, null);
             var output = EtlTableReference.resolve(target, targetName, null);
             boolean sameConnection = source.getJdbcUrl() != null && source.getJdbcUrl().equals(target.getJdbcUrl());
@@ -233,7 +236,8 @@ class FullSyncPlanCompiler {
                 upsertKeys = targetMeta.getPrimaryKeys();
             }
             var columns = targetMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
-            requireWorkerIdentifiers(input, output, columns);
+            var sourceColumns = sourceMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
+            requireWorkerIdentifiers(input, output, columns, sourceColumns);
             tableEvidence.add(List.of(sourceMeta, targetMeta));
             if (realtime) {
                 // 一个连接只对应一个物理库或模式，全部表共用同一对来源、目标模式。
@@ -243,7 +247,8 @@ class FullSyncPlanCompiler {
                 continue;
             }
             var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
-                    input.schema(), input.table(), output.schema(), output.table(), columns, batchSize, upsertKeys);
+                    input.schema(), input.table(), output.schema(), output.table(), columns, sourceColumns, batchSize,
+                    upsertKeys);
             String id = "table_" + (nodes.size() + 1);
             List<String> upstream = nodes.isEmpty() ? List.of() : List.of(nodes.getLast().id());
             nodes.add(new WorkflowDefinitionParameters.Node(id, sourceName + " → " + targetName,
@@ -285,10 +290,14 @@ class FullSyncPlanCompiler {
         return parameters;
     }
 
-    /** Worker 启动器按固定字段读取的单表计划；upsertKeys 为空表示追加，否则按这些主键插入或更新。 */
+    /**
+     * Worker 启动器按固定字段读取的单表计划。columns 是目标表的字段名，sourceColumns 是同一位置上来源表的字段名，
+     * 两者只允许大小写不同；upsertKeys 为空表示追加，否则按这些目标主键插入或更新。
+     */
     private record TableSyncJob(String sourceDatabaseId, String targetDatabaseId, String sourceProduct,
                                 String targetProduct, String sourceSchema, String sourceTable, String targetSchema,
-                                String targetTable, List<String> columns, int batchSize, List<String> upsertKeys) {
+                                String targetTable, List<String> columns, List<String> sourceColumns, int batchSize,
+                                List<String> upsertKeys) {
     }
 
     /**
@@ -340,23 +349,48 @@ class FullSyncPlanCompiler {
         return meta;
     }
 
+    /**
+     * 两张表的字段须按位置一一对应。不同产品对未加引号的标识符大小写处理不同（Oracle、DB2 转大写，
+     * PostgreSQL 转小写），批任务允许对应字段只有大小写不同，由启动器分别按两边的原名读写；
+     * 实时同步由连接器按来源字段名写入目标，要求完全同名。
+     */
     private static void verifyFields(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
-                                     ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct) {
+                                     ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct, boolean exactNames) {
         if (source.getColumns().size() != target.getColumns().size()) {
             throw invalid("目标表 " + target.getTableName() + " 与来源表的同名字段集合不一致");
         }
         for (int index = 0; index < source.getColumns().size(); index++) {
             var input = source.getColumns().get(index);
             var output = target.getColumns().get(index);
-            if (!input.getFieldName().equals(output.getFieldName()) || unsafeIdentifier(input.getFieldName())
+            String name = input.getFieldName();
+            if (exactNames && name != null && !name.equals(output.getFieldName())
+                    && name.equalsIgnoreCase(output.getFieldName())) {
+                throw invalid("实时同步要求来源与目标的字段名大小写一致：" + target.getTableName() + "." + name);
+            }
+            if (name == null || !name.equalsIgnoreCase(output.getFieldName()) || unsafeIdentifier(name)
+                    || unsafeIdentifier(output.getFieldName())
                     || !FullSyncColumnCompatibility.compatible(input, output, sourceProduct, targetProduct)) {
-                throw invalid("目标表 " + target.getTableName() + " 的字段顺序、类型、容量或可空性不匹配：" + input.getFieldName());
+                throw invalid("目标表 " + target.getTableName() + " 的字段顺序、类型、容量或可空性不匹配：" + name);
             }
         }
     }
 
-    private static void requireWorkerIdentifiers(EtlTableReference input, EtlTableReference output, List<String> columns) {
+    /** 把来源表的字段名换成同一位置上目标表的字段名，用于比较两边的主键。 */
+    private static Set<String> targetNames(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
+                                           List<String> sourceNames) {
+        var names = new LinkedHashMap<String, String>();
+        for (int index = 0; index < source.getColumns().size(); index++) {
+            names.put(source.getColumns().get(index).getFieldName(), target.getColumns().get(index).getFieldName());
+        }
+        return sourceNames.stream().map(name -> names.getOrDefault(name, name)).collect(Collectors.toSet());
+    }
+
+    private static void requireWorkerIdentifiers(EtlTableReference input, EtlTableReference output, List<String> columns,
+                                                 List<String> sourceColumns) {
         if (columns.size() > 1600 || columns.stream().anyMatch(name -> !workerIdentifier(name))
+                || sourceColumns.stream().anyMatch(name -> !workerIdentifier(name))
+                || new HashSet<>(columns).size() != columns.size()
+                || new HashSet<>(sourceColumns).size() != sourceColumns.size()
                 || !workerIdentifier(input.schema()) || !workerIdentifier(input.table())
                 || !workerIdentifier(output.schema()) || !workerIdentifier(output.table())) {
             throw invalid("SeaTunnel 要求库名、表名和列名为 63 字符以内的普通英文标识符");
@@ -371,7 +405,7 @@ class FullSyncPlanCompiler {
                                            String purpose) {
         List<String> keys = target.getPrimaryKeys();
         if (keys == null || keys.isEmpty() || source.getPrimaryKeys() == null
-                || !new HashSet<>(keys).equals(new HashSet<>(source.getPrimaryKeys()))
+                || !new HashSet<>(keys).equals(targetNames(source, target, source.getPrimaryKeys()))
                 || target.getColumns().stream().anyMatch(column -> keys.contains(column.getFieldName())
                     && !Boolean.FALSE.equals(column.getNullable()))) {
             throw invalid(purpose + "要求来源与目标具有相同的非空主键：" + target.getTableName());
@@ -402,7 +436,7 @@ class FullSyncPlanCompiler {
             return List.of();
         }
         if (!"UNIQUE".equals(table.model()) || source.getPrimaryKeys() == null
-                || !new HashSet<>(table.keys()).equals(new HashSet<>(source.getPrimaryKeys()))) {
+                || !new HashSet<>(table.keys()).equals(targetNames(source, target, source.getPrimaryKeys()))) {
             throw invalid("周期全量要求目标是 Doris UNIQUE KEY 表，且键列与来源主键一致：" + target.getTableName());
         }
         return table.keys();

@@ -87,7 +87,8 @@ class FullSyncPlanCompilerTest {
                 Map.entry("sourceProduct", "POSTGRESQL"), Map.entry("targetProduct", "POSTGRESQL"),
                 Map.entry("sourceSchema", "public"), Map.entry("sourceTable", "orders"),
                 Map.entry("targetSchema", "public"), Map.entry("targetTable", "ods_orders"),
-                Map.entry("columns", List.of("id")), Map.entry("batchSize", 1000), Map.entry("upsertKeys", List.of())),
+                Map.entry("columns", List.of("id")), Map.entry("sourceColumns", List.of("id")),
+                Map.entry("batchSize", 1000), Map.entry("upsertKeys", List.of())),
                 JsonUtils.parseMap(first.parameters().get("rawScript").toString()));
         var workflow = WorkflowDefinitionParameters.build("同步", "", plan.nodes(), List.of(35L, 36L),
                 new WorkflowDefinitionParameters.Execution("MEDIUM", "default", 58L, 0, 1, 0, "SERIAL_WAIT"));
@@ -365,6 +366,75 @@ class FullSyncPlanCompilerTest {
         when(databases.getTableMeta(11L, "ods_orders")).thenReturn(keyless);
         var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
         assertTrue(failure.getMessage().contains("实时同步要求来源与目标具有相同的非空主键"));
+    }
+
+    @Test
+    void batchTasksPairColumnsThatDifferOnlyInCaseAndKeepBothSpellings() {
+        useSeaTunnelWorker();
+        var targets = List.of("POSTGRESQL", "CLICKHOUSE");
+        when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(
+                List.of("ORACLE"), targets, List.of("POSTGRESQL"), Map.of("ORACLE", targets)));
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.ORACLE));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.POSTGRESQL));
+        // Oracle 把未加引号的标识符存成大写，PostgreSQL 存成小写。
+        var source = table("orders");
+        var key = source.getColumns().getFirst();
+        key.setFieldName("ID");
+        key.setFieldTypeName("NUMBER");
+        key.setPrecision(18);
+        key.setScale(0);
+        source.setPrimaryKeys(List.of("ID"));
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(table("ods_orders"));
+        var config = config();
+        periodic(config);
+
+        var plan = compiler.compile(9L, config);
+
+        var workerPlan = JsonUtils.parseMap(plan.nodes().getFirst().parameters().get("rawScript").toString());
+        assertEquals(List.of("ID"), workerPlan.get("sourceColumns"));
+        assertEquals(List.of("id"), workerPlan.get("columns"));
+        assertEquals(List.of("id"), workerPlan.get("upsertKeys"));
+        assertEquals("ORACLE", workerPlan.get("sourceProduct"));
+
+        // 名称不只是大小写不同时仍然拒绝。
+        key.setFieldName("ORDER_ID");
+        source.setPrimaryKeys(List.of("ORDER_ID"));
+        assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+    }
+
+    @Test
+    void periodicTasksExplainAppendOnlyTargets() {
+        useSeaTunnelWorker();
+        var targets = List.of("POSTGRESQL", "CLICKHOUSE");
+        when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(
+                List.of("POSTGRESQL"), targets, List.of("POSTGRESQL"), Map.of("POSTGRESQL", targets)));
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.POSTGRESQL));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.CLICKHOUSE));
+        var config = config();
+        periodic(config);
+
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+
+        assertTrue(failure.getMessage().contains("只支持追加写入"));
+        verifyNoInteractions(databases);
+    }
+
+    @Test
+    void realtimeTaskRequiresIdenticalColumnNames() {
+        useSeaTunnelWorker();
+        when(catalogs.seaTunnelCdcWorkerGroups()).thenReturn(List.of("default"));
+        allowRealtime("POSTGRESQL");
+        usePostgresConnections();
+        var source = table("orders");
+        source.getColumns().getFirst().setFieldName("ID");
+        source.setPrimaryKeys(List.of("ID"));
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(table("ods_orders"));
+
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, realtime(config())));
+
+        assertTrue(failure.getMessage().contains("字段名大小写一致"));
     }
 
     private void allowRealtime(String product) {

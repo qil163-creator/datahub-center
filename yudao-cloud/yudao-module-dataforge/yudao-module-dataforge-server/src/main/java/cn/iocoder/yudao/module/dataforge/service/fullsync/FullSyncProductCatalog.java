@@ -9,6 +9,7 @@ import cn.iocoder.yudao.module.dataforge.service.integration.IntegrationRuntimeP
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Component;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -16,10 +17,31 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.CLICKHOUSE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DB2;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DM;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DORIS;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GBASE8A;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GREENPLUM;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIGHGO;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIVE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.INFLUXDB3;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.KINGBASE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.OCEANBASE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.OPENGAUSS;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.ORACLE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.OSCAR;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.POSTGRESQL;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLITE3;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLSERVER;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLSERVER2000;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.STARROCKS;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SYBASE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TDENGINE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TIDB;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.UXDB;
 
 /** 按已启用的连接器与 SeaTunnel 受管启动器的真实能力公开整库同步方向。 */
 @Component
@@ -29,10 +51,25 @@ public class FullSyncProductCatalog {
     public static final String ENGINE = "SEATUNNEL";
 
     private static final Set<String> TABLE_CATEGORIES = Set.of("RELATIONAL", "ANALYTICAL", "TIME_SERIES");
-    /** 受管启动器已适配驱动、标识符引用、追加和按主键写入语句的产品。 */
-    private static final Set<ProductTypeEnum> SEATUNNEL_JDBC = Set.of(POSTGRESQL, MYSQL, MARIADB);
-    /** 只能作为目标：启动器用 SeaTunnel Doris 写入连接器经 Stream Load 导入，未适配读取。 */
-    private static final Set<ProductTypeEnum> SEATUNNEL_SINK_ONLY = Set.of(DORIS);
+    /**
+     * 可作为来源的产品：受管启动器已登记驱动、JDBC 地址形态和标识符引用符，经 SeaTunnel JDBC 连接器读取。
+     * 覆盖 DB Switch 登记的 27 种产品中全部按表存储的 25 种；MongoDB、Elasticsearch 是文档存储，不在其列。
+     */
+    private static final Set<ProductTypeEnum> SEATUNNEL_SOURCE = EnumSet.of(MYSQL, MARIADB, TIDB, OCEANBASE,
+            GBASE8A, DORIS, STARROCKS, CLICKHOUSE, HIVE, TDENGINE, POSTGRESQL, GREENPLUM, KINGBASE, HIGHGO, UXDB,
+            OPENGAUSS, OSCAR, DB2, DM, ORACLE, SQLSERVER, SQLSERVER2000, SYBASE, SQLITE3, INFLUXDB3);
+    /**
+     * 只能读取的产品：Hive、TDengine、InfluxDB 3 没有适合逐行 INSERT 的写入方式；
+     * StarRocks 的表模型平台尚不能核对，无法确认写入是追加还是按键覆盖。
+     */
+    private static final Set<ProductTypeEnum> SEATUNNEL_READ_ONLY = EnumSet.of(HIVE, TDENGINE, INFLUXDB3, STARROCKS);
+    /**
+     * 周期任务可按主键写入的目标。MySQL 系和 PostgreSQL 系由启动器写 ON DUPLICATE KEY、ON CONFLICT 语句；
+     * Oracle、达梦、SQL Server、DB2、openGauss 由 SeaTunnel 方言生成 MERGE 等语句；Doris 为 UNIQUE KEY 表。
+     * 其余目标只能追加，只用于手动任务。
+     */
+    private static final Set<ProductTypeEnum> SEATUNNEL_PERIODIC_TARGET = EnumSet.of(MYSQL, MARIADB, TIDB, OCEANBASE,
+            POSTGRESQL, KINGBASE, HIGHGO, UXDB, SQLITE3, OPENGAUSS, DB2, DM, ORACLE, SQLSERVER, DORIS);
     /** 官方 CDC 来源连接器覆盖、启动器已适配的产品；MariaDB 不在官方 CDC 支持范围内。 */
     private static final Set<ProductTypeEnum> SEATUNNEL_CDC_SOURCE = Set.of(MYSQL, POSTGRESQL);
     /** 实时同步由 JDBC 写入连接器按主键自动生成写入语句；MariaDB 与 Doris 的实时写入尚未核实。 */
@@ -92,17 +129,17 @@ public class FullSyncProductCatalog {
                 .map(type -> registry.resolve(type.getTypeCode()))
                 .flatMap(Optional::stream)
                 .distinct().sorted().toList();
-        var sources = enabled.stream().filter(SEATUNNEL_JDBC::contains).map(Enum::name).toList();
+        var sources = enabled.stream().filter(SEATUNNEL_SOURCE::contains).map(Enum::name).toList();
         var targets = enabled.stream()
-                .filter(product -> SEATUNNEL_JDBC.contains(product) || SEATUNNEL_SINK_ONLY.contains(product))
+                .filter(product -> SEATUNNEL_SOURCE.contains(product) && !SEATUNNEL_READ_ONLY.contains(product))
                 .map(Enum::name).toList();
-        // 每种目标都有按主键写入的方式（Doris 为 UNIQUE KEY 表），周期任务与手动任务的可选方向相同；
-        // 具体表能否周期写入由编译器按主键和表模型核对。
+        // 具体表能否周期写入还要由编译器按主键和表模型核对。
+        var periodicTargets = enabled.stream().filter(SEATUNNEL_PERIODIC_TARGET::contains).map(Enum::name).toList();
         var realtimeTargets = enabled.stream().filter(SEATUNNEL_CDC_TARGET::contains).map(Enum::name).toList();
         var realtime = realtimeTargets.isEmpty() ? Map.<String, List<String>>of()
                 : enabled.stream().filter(SEATUNNEL_CDC_SOURCE::contains).map(Enum::name)
                         .collect(Collectors.toUnmodifiableMap(source -> source, source -> realtimeTargets));
-        return new Products(sources, targets, targets,
+        return new Products(sources, targets, periodicTargets,
                 sources.stream().collect(Collectors.toUnmodifiableMap(source -> source, source -> targets)), realtime);
     }
 }

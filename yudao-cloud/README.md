@@ -11,8 +11,8 @@
 
 | 部署方式 | 从这里开始 | 数仓与调度 |
 | --- | --- | --- |
-| Ubuntu 24.04 原生服务 | [Linux 逐步安装与验收](docs/deployment/linux.md) | [Doris 原生部署](docs/deployment/doris.md) · [Kafka 原生部署](docs/deployment/kafka.md) · [DS、Worker、DB Switch 与 DataX](docs/deployment/dolphinscheduler.md) |
-| Linux 上运行 Docker Compose | [Docker 逐步安装与验收](docs/deployment/docker.md) | [Doris 容器部署](docs/deployment/doris-docker.md) · [Kafka 容器部署](docs/deployment/kafka-docker.md) · [DS、Worker、DB Switch 与 DataX](docs/deployment/dolphinscheduler.md) |
+| Ubuntu 24.04 原生服务 | [Linux 逐步安装与验收](docs/deployment/linux.md) | [Doris 原生部署](docs/deployment/doris.md) · [Kafka 原生部署](docs/deployment/kafka.md) · [DS 与 Worker 运行环境](docs/deployment/dolphinscheduler.md) |
+| Linux 上运行 Docker Compose | [Docker 逐步安装与验收](docs/deployment/docker.md) | [Doris 容器部署](docs/deployment/doris-docker.md) · [Kafka 容器部署](docs/deployment/kafka-docker.md) · [DS 与 Worker 运行环境](docs/deployment/dolphinscheduler.md) |
 
 上述手册覆盖当前的九个服务、生产配置及空库基线。`datahub-center.sql` 用于全新平台 PostgreSQL 库，Doris 承载业务数仓。服务间证书、首次登录、后台作业及整库同步状态查询见[平台配置与验收](docs/deployment/platform-config.md)。
 
@@ -185,7 +185,7 @@ yudao-cloud
 - Nacos
 - Redis
 - PostgreSQL（平台元数据库）、Apache Doris（业务数仓）、Kafka（消息接入）
-- 整库同步需要 DolphinScheduler 和已安装 SeaTunnel Zeta 的执行 Worker。DB Switch 与 DataX 不再作为整库同步引擎，平台不保留这两种引擎的整库同步任务，手册中的相应章节仅供回收 Worker 上的旧程序时参考。整库同步的实时同步（CDC）另需常驻的 SeaTunnel Zeta 服务
+- 整库同步需要 DolphinScheduler 和已安装 SeaTunnel Zeta 的执行 Worker，Worker 的安装与绑定见 [SeaTunnel 整库同步部署说明](deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md)。整库同步的实时同步（CDC）另需常驻的 SeaTunnel Zeta 服务
 - XXL-Job 驱动业务后台作业。实时同步还需 DolphinScheduler Worker 的 SeaTunnel 原生客户端和可达的 Zeta 集群
 - 前端单独仓库所需的 Node.js
 

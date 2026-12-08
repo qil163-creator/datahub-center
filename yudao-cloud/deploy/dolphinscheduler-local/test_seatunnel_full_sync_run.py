@@ -26,7 +26,7 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
             "sourceProduct": "MARIADB", "targetProduct": "POSTGRESQL",
             "sourceSchema": "sync_source", "sourceTable": "source_table",
             "targetSchema": "public", "targetTable": "TargetTable",
-            "columns": ["id", "label"], "batchSize": 250, "upsertKeys": [],
+            "columns": ["id", "label"], "sourceColumns": ["id", "label"], "batchSize": 250, "upsertKeys": [],
         }
         self.bindings = {
             "9007199254740993": {"product": "MARIADB", "schemas": ["sync_source"],
@@ -58,7 +58,8 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
                          'ON CONFLICT ("id") DO UPDATE SET "label" = EXCLUDED."label"', statement)
         self.assertEqual(len(self.plan["columns"]), statement.count("?"))
 
-        self.plan.update(columns=["tenant", "id", "label", "amount"], upsertKeys=["tenant", "id"])
+        self.plan.update(columns=["tenant", "id", "label", "amount"],
+                         sourceColumns=["tenant", "id", "label", "amount"], upsertKeys=["tenant", "id"])
         runner.validate_plan(self.plan)
         self.assertEqual('INSERT INTO "public"."TargetTable" ("tenant", "id", "label", "amount") VALUES (?, ?, ?, ?) '
                          'ON CONFLICT ("tenant", "id") DO UPDATE SET "label" = EXCLUDED."label", '
@@ -139,11 +140,193 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         with self.assertRaises(runner.InvalidPlan):
             runner.make_job({**self.plan, "targetSchema": "dw"}, self.bindings)
 
-    def test_doris_is_not_accepted_as_a_source(self):
-        with self.assertRaises(runner.InvalidPlan):
-            runner.validate_plan({**self.plan, "sourceProduct": "DORIS"})
-        with self.assertRaises(runner.InvalidPlan):
-            runner.validate_plan({**self.plan, "targetProduct": "ORACLE"})
+    # 每种结构化产品在平台登记的 JDBC 地址形态；库名或模式名与 use_product 里的 schema 对应。
+    ADDRESSES = {
+        "MYSQL": ("jdbc:mysql://db.internal:3306/ods?useSSL=false", "ods"),
+        "MARIADB": ("jdbc:mariadb://db.internal/ods", "ods"),
+        "TIDB": ("jdbc:mysql://tidb.internal:4000/ods", "ods"),
+        "OCEANBASE": ("jdbc:oceanbase://ob.internal:2881/ods?pool=false", "ods"),
+        "GBASE8A": ("jdbc:gbase://gbase.internal:5258/ods", "ods"),
+        "DORIS": ("jdbc:mysql://doris-fe:9030/ods", "ods"),
+        "STARROCKS": ("jdbc:mysql://sr-fe:9030/ods", "ods"),
+        "CLICKHOUSE": ("jdbc:clickhouse://ch.internal:8123/ods", "ods"),
+        "HIVE": ("jdbc:hive2://hive.internal:10000/ods", "ods"),
+        "TDENGINE": ("jdbc:TAOS-WS://td.internal:6041/ods", "ods"),
+        "POSTGRESQL": ("jdbc:postgresql://pg.internal:5432/warehouse", "public"),
+        "GREENPLUM": ("jdbc:postgresql://gp.internal:5432/warehouse", "public"),
+        "KINGBASE": ("jdbc:kingbase8://kb.internal:54321/warehouse", "public"),
+        "HIGHGO": ("jdbc:highgo://hg.internal:5866/warehouse", "public"),
+        "UXDB": ("jdbc:uxdb://ux.internal:5432/warehouse", "public"),
+        "OPENGAUSS": ("jdbc:opengauss://og.internal:5432/warehouse", "public"),
+        "OSCAR": ("jdbc:oscar://oscar.internal:2003/OSRDB", "SYSDBA"),
+        "DB2": ("jdbc:db2://db2.internal:50000/SAMPLE", "DB2INST1"),
+        "DM": ("jdbc:dm://dm.internal:5236/SYNC?schema=SYNC", "SYNC"),
+        "ORACLE": ("jdbc:oracle:thin:@ora.internal:1521:ORCL", "SYNC"),
+        "SQLSERVER": ("jdbc:sqlserver://mssql.internal:1433;DatabaseName=sales;encrypt=false", "dbo"),
+        "SQLSERVER2000": ("jdbc:sqlserver://mssql2000.internal;databaseName=sales", "dbo"),
+        "SYBASE": ("jdbc:sybase:Tds:ase.internal:5000/sales?charset=utf8", "dbo"),
+        "SQLITE3": ("jdbc:sqlite:/data/sqlite/sales.db", "main"),
+        "INFLUXDB3": ("jdbc:arrow-flight-sql://influx.internal:8181/?useEncryption=0&database=metrics", "iox"),
+    }
+
+    def use_product(self, side, product, url=None):
+        address, schema = self.ADDRESSES[product]
+        database_id = "9007199254740981" if side == "source" else "9007199254740982"
+        self.plan.update({side + "DatabaseId": database_id, side + "Product": product, side + "Schema": schema})
+        self.bindings[database_id] = {"product": product, "schemas": [schema], "jdbcUrl": url or address,
+                                      "username": "fixture", "password": "fixture"}
+
+    def test_every_structured_product_reads_with_its_own_driver_and_quoting(self):
+        self.assertEqual(set(self.ADDRESSES), set(runner.PRODUCTS))
+        for product, (address, schema) in self.ADDRESSES.items():
+            with self.subTest(product=product):
+                self.use_product("source", product)
+                runner.validate_plan(self.plan)
+                source = runner.make_job(self.plan, self.bindings)["source"][0]
+                opening, closing = runner.PRODUCTS[product]["quotes"]
+                self.assertEqual(f"SELECT {opening}id{closing}, {opening}label{closing} FROM "
+                                 f"{opening}{schema}{closing}.{opening}source_table{closing}", source["query"])
+                self.assertEqual((address, runner.PRODUCTS[product]["driver"], "Jdbc"),
+                                 (source["url"], source["driver"], source["plugin_name"]))
+        oceanbase = runner.make_job(self.plan, {**self.bindings, **self.bound("OCEANBASE")})["source"][0]
+        self.assertEqual("mysql", oceanbase["compatible_mode"])
+        # OceanBase 驱动认定的服务端时区必须与引擎进程的时区一致，否则写入的时间被换算。
+        self.assertEqual({"serverTimezone": runner.ENGINE_TIME_ZONE}, oceanbase["properties"])
+        self.assertEqual("UTC", runner.ENGINE_TIME_ZONE)
+
+    def bound(self, product):
+        self.use_product("source", product)
+        return {self.plan["sourceDatabaseId"]: self.bindings[self.plan["sourceDatabaseId"]]}
+
+    def test_append_targets_use_plain_insert_and_read_only_products_are_rejected(self):
+        read_only = {"HIVE", "TDENGINE", "INFLUXDB3", "STARROCKS"}
+        for product in runner.PRODUCTS:
+            with self.subTest(product=product):
+                self.use_product("target", product)
+                if product in read_only:
+                    with self.assertRaises(runner.InvalidPlan):
+                        runner.validate_plan(self.plan)
+                    continue
+                runner.validate_plan(self.plan)
+                if product == "DORIS":
+                    continue
+                opening, closing = runner.PRODUCTS[product]["quotes"]
+                schema = self.ADDRESSES[product][1]
+                sink = runner.make_job(self.plan, self.bindings)["sink"][0]
+                self.assertEqual(f"INSERT INTO {opening}{schema}{closing}.{opening}TargetTable{closing} "
+                                 f"({opening}id{closing}, {opening}label{closing}) VALUES (?, ?)", sink["query"])
+                self.assertNotIn("generate_sink_sql", sink)
+        for unknown in ("MONGODB", "ELASTICSEARCH", "mysql"):
+            for side in ("source", "target"):
+                with self.assertRaises(runner.InvalidPlan):
+                    runner.validate_plan({**self.plan, "targetProduct": "POSTGRESQL", side + "Product": unknown})
+
+    def test_periodic_writes_follow_each_products_upsert_family(self):
+        self.plan["upsertKeys"] = ["id"]
+        families = {product: spec["upsert"] for product, spec in runner.PRODUCTS.items() if spec["write"]}
+        self.assertEqual({"MYSQL", "MARIADB", "TIDB", "OCEANBASE"},
+                         {name for name, family in families.items() if family == "duplicate"})
+        self.assertEqual({"POSTGRESQL", "KINGBASE", "HIGHGO", "UXDB", "SQLITE3"},
+                         {name for name, family in families.items() if family == "conflict"})
+        self.assertEqual({"ORACLE", "DM", "SQLSERVER", "DB2", "OPENGAUSS"},
+                         {name for name, family in families.items() if family == "dialect"})
+        for product, family in families.items():
+            with self.subTest(product=product):
+                self.use_product("target", product)
+                if family is None:
+                    # 只能追加的目标不接受周期任务的写入键。
+                    with self.assertRaises(runner.InvalidPlan):
+                        runner.validate_plan(self.plan)
+                    continue
+                runner.validate_plan(self.plan)
+                sink = runner.make_job(self.plan, self.bindings)["sink"][0]
+                if family == "duplicate":
+                    self.assertTrue(sink["query"].endswith("ON DUPLICATE KEY UPDATE `label` = VALUES(`label`)"))
+                elif family == "conflict":
+                    self.assertTrue(sink["query"].endswith(
+                        'ON CONFLICT ("id") DO UPDATE SET "label" = EXCLUDED."label"'))
+                else:
+                    self.assertNotIn("query", sink)
+                    self.assertEqual((True, True, ["id"], "ERROR_WHEN_SCHEMA_NOT_EXIST", "APPEND_DATA", 0),
+                                     (sink["generate_sink_sql"], sink["enable_upsert"], sink["primary_keys"],
+                                      sink["schema_save_mode"], sink["data_save_mode"], sink["max_retries"]))
+                    self.assertEqual(self.ADDRESSES[product][1] + ".TargetTable", sink["table"])
+        self.use_product("target", "ORACLE")
+        self.assertEqual("ORCL", runner.make_job(self.plan, self.bindings)["sink"][0]["database"])
+        self.use_product("target", "SQLSERVER")
+        self.assertEqual("sales", runner.make_job(self.plan, self.bindings)["sink"][0]["database"])
+
+    def test_source_columns_are_aliased_to_target_names_when_only_case_differs(self):
+        self.use_product("source", "ORACLE")
+        self.plan.update(sourceColumns=["ID", "LABEL"], upsertKeys=["id"])
+        runner.validate_plan(self.plan)
+        job = runner.make_job(self.plan, self.bindings)
+        self.assertEqual('SELECT "ID" AS "id", "LABEL" AS "label" FROM "SYNC"."source_table"',
+                         job["source"][0]["query"])
+        self.assertIn('("id", "label") VALUES (?, ?) ON CONFLICT ("id")', job["sink"][0]["query"])
+        for columns in (["ID"], ["ID", "ID"], ["ID", "bad name"], None):
+            with self.assertRaises(runner.InvalidPlan):
+                runner.validate_plan({**self.plan, "sourceColumns": columns})
+
+    def test_jdbc_address_must_match_the_products_registered_form(self):
+        accepted = {
+            "ORACLE": ["jdbc:oracle:thin:@//ora.internal:1521/orclpdb.internal", "jdbc:oracle:thin:@ora.internal:ORCL"],
+            "SQLSERVER": ["jdbc:sqlserver://mssql.internal;database=sales;"],
+            "DM": ["jdbc:dm://dm.internal:5236", "jdbc:dm://dm.internal"],
+            "SQLITE3": ["jdbc:sqlite:/data/a-b/sales_1.db"],
+        }
+        rejected = {
+            "ORACLE": ["jdbc:oracle:thin:scott/tiger@ora.internal:1521:ORCL", "jdbc:oracle:oci:@ORCL",
+                       "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST=ora)))"],
+            "SQLSERVER": ["jdbc:sqlserver://mssql.internal:1433", "jdbc:sqlserver://mssql.internal;user=sa;databaseName=x",
+                          "jdbc:sqlserver://mssql.internal;databaseName=a;DatabaseName=b",
+                          "jdbc:sqlserver://mssql.internal;databaseName=sales;password=x"],
+            "SYBASE": ["jdbc:sybase:Tds:ase.internal/sales", "jdbc:sybase:Tds:ase.internal:5000/sales?PASSWORD=x"],
+            "SQLITE3": ["jdbc:sqlite:sales.db", "jdbc:sqlite:/data/../etc/passwd", "jdbc:sqlite::memory:"],
+            "INFLUXDB3": ["jdbc:arrow-flight-sql://influx.internal:8181/?useEncryption=0",
+                          "jdbc:arrow-flight-sql://influx.internal:8181/?database=metrics&token=secret",
+                          "jdbc:arrow-flight-sql://influx.internal:8181/db?database=metrics"],
+            "CLICKHOUSE": ["jdbc:clickhouse://ch.internal:8123/other", "jdbc:ch://ch.internal:8123/ods",
+                           "jdbc:clickhouse://reader@ch.internal:8123/ods"],
+            "DM": ["jdbc:dm://dm.internal:5236?user=SYSDBA", "jdbc:dameng://dm.internal:5236"],
+            "POSTGRESQL": ["jdbc:postgresql://pg.internal:5432/", "jdbc:postgresql://pg.internal:port/warehouse"],
+        }
+        for product, urls in accepted.items():
+            for url in urls:
+                with self.subTest(product=product, url=url):
+                    self.use_product("source", product, url)
+                    runner.make_job(self.plan, self.bindings)
+        for product, urls in rejected.items():
+            for url in urls:
+                with self.subTest(product=product, url=url):
+                    self.use_product("source", product, url)
+                    with self.assertRaises(runner.InvalidPlan):
+                        runner.make_job(self.plan, self.bindings)
+
+    def test_mysql_protocol_addresses_cannot_shift_time_or_disable_strict_mode(self):
+        # 实测 serverTimezone=GMT%2B8 会让写入 MySQL 的 DATETIME 偏移 8 小时，
+        # jdbcCompliantTruncation=false 会去掉驱动给会话加的严格模式。
+        for product in ("MYSQL", "MARIADB", "TIDB", "OCEANBASE", "GBASE8A", "DORIS", "STARROCKS"):
+            for parameter in ("serverTimezone=GMT%2B8", "connectionTimeZone=SERVER", "jdbcCompliantTruncation=false",
+                              "sessionVariables=sql_mode=''", "useSSL=false&ServerTimezone=UTC", "timezone=auto"):
+                with self.subTest(product=product, parameter=parameter):
+                    self.use_product("source", product, self.ADDRESSES[product][0].split("?")[0] + "?" + parameter)
+                    with self.assertRaises(runner.InvalidPlan):
+                        runner.make_job(self.plan, self.bindings)
+        self.use_product("source", "MYSQL", "jdbc:mysql://db.internal:3306/ods?useSSL=false&characterEncoding=utf8")
+        runner.make_job(self.plan, self.bindings)
+        # 其他协议的驱动不使用这些参数名，不受限制。
+        self.use_product("source", "POSTGRESQL", "jdbc:postgresql://pg.internal:5432/warehouse?timezone=UTC")
+        runner.make_job(self.plan, self.bindings)
+
+    def test_same_physical_table_is_detected_for_the_new_address_forms(self):
+        self.plan.update(sourceTable="orders", targetTable="orders")
+        for product in ("ORACLE", "SQLSERVER", "SQLITE3", "DM"):
+            with self.subTest(product=product):
+                self.use_product("source", product)
+                self.use_product("target", product)
+                with self.assertRaises(runner.InvalidPlan):
+                    runner.make_job(self.plan, self.bindings)
 
     def test_rejects_upsert_keys_outside_the_synced_columns(self):
         for keys in (["unknown"], ["id", "id"], "id", None, ["id; DROP TABLE x"], ["id", "label", "extra"]):

@@ -1,5 +1,0 @@
-services:
-  standalone:
-    volumes:
-      - ./datax-doris-run.py:/opt/datahub/datax/bin/run:ro
-      - ${DS_DATAX_DORIS_CONNECTIONS_FILE:?设置 DS_DATAX_DORIS_CONNECTIONS_FILE}:/opt/datahub/datax/conf/connections.json:ro

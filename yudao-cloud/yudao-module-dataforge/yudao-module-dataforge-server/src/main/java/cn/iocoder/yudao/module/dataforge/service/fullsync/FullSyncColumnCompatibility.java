@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTableColumnRespVO;
 
+import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -13,8 +14,16 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MA
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.POSTGRESQL;
 
-/** 核对来源列能否经 SeaTunnel 无损写入同名目标列（JDBC 目标或 Doris Stream Load）；无法确认的类型一律拒绝。 */
+/**
+ * 核对来源列能否经 SeaTunnel 无损写入对应的目标列（JDBC 目标或 Doris Stream Load）；无法确认的类型一律拒绝。
+ *
+ * <p>PostgreSQL、MySQL、MariaDB 之间以及它们写入 Doris 的规则按产品逐条维护，其中 PostgreSQL 与 MySQL 互写
+ * 已在真实库逐列比对，MariaDB 沿用 MySQL 的规则；其余产品组合按 {@link FullSyncTypeFamilies} 登记的类型种类和容量核对。</p>
+ */
 final class FullSyncColumnCompatibility {
+
+    /** 规则按产品逐条维护的产品，不走 {@link FullSyncTypeFamilies} 的通用核对。 */
+    private static final Set<ProductTypeEnum> PAIRWISE = EnumSet.of(POSTGRESQL, MYSQL, MARIADB);
 
     /** 同一产品内读写取值域一致的标量类型，键为元数据类型名，值为归一后的类型。 */
     private static final Map<String, String> POSTGRESQL_SCALARS = Map.ofEntries(
@@ -56,8 +65,11 @@ final class FullSyncColumnCompatibility {
         }
         String sourceType = type(input);
         String targetType = type(output);
-        if (sourceType.isEmpty() || targetType.isEmpty() || source == DORIS) {
+        if (sourceType.isEmpty() || targetType.isEmpty()) {
             return false;
+        }
+        if (!PAIRWISE.contains(source) || !PAIRWISE.contains(target) && target != DORIS) {
+            return FullSyncTypeFamilies.fits(input, output, source, target, sourceType, targetType);
         }
         if (target == DORIS) {
             return compatibleWithDoris(input, output, source, sourceType, targetType);
@@ -78,10 +90,23 @@ final class FullSyncColumnCompatibility {
             return decimalFits(input, output);
         }
         if ("DATE".equals(sourceType) && "DATE".equals(targetType)) {
-            // PostgreSQL 的日期范围大于 MySQL 系产品，只允许写入范围不小于来源的目标。
-            return source == target || target == POSTGRESQL;
+            return acceptsCalendarOf(source, target);
+        }
+        if (unzonedTimestamp(source, sourceType) && unzonedTimestamp(target, targetType)) {
+            // 实测 PostgreSQL TIMESTAMP 与 MySQL DATETIME 互写不偏移（Worker 地址不带时区参数时）。
+            // 目标的小数秒位数不足会被取整；元数据缺少位数时无法确认，一并拒绝。
+            return acceptsCalendarOf(source, target) && input.getScale() != null && output.getScale() != null
+                    && input.getScale() >= 0 && output.getScale() >= input.getScale();
         }
         return compatibleText(input, output, source, target, sourceType, targetType);
+    }
+
+    /**
+     * PostgreSQL 的日期范围大于 MySQL 系产品。实测 MySQL Connector/J 默认给会话加严格模式，越界的日期会让任务失败
+     * 而不是被改写；MariaDB 驱动的这一行为尚未核对，仍不接受范围更大的来源。
+     */
+    private static boolean acceptsCalendarOf(ProductTypeEnum source, ProductTypeEnum target) {
+        return source == target || target == POSTGRESQL || target == MYSQL;
     }
 
     private static boolean sameScalar(DatabaseTableColumnRespVO input, DatabaseTableColumnRespVO output,
@@ -106,8 +131,14 @@ final class FullSyncColumnCompatibility {
         if (type.contains("UNSIGNED") || type.contains("ZEROFILL")) {
             return "";
         }
-        int parameters = type.indexOf('(');
-        return parameters < 0 ? type : type.substring(0, parameters).strip();
+        // ClickHouse 把可空和低基数写成包装类型，取被包装的类型。
+        while ((type.startsWith("NULLABLE(") || type.startsWith("LOWCARDINALITY(")) && type.endsWith(")")) {
+            type = type.substring(type.indexOf('(') + 1, type.length() - 1).strip();
+        }
+        // 去掉括号里的长度和精度，保留括号后的修饰词：TIMESTAMP(6) WITH TIME ZONE 仍是带时区的类型。
+        type = type.replaceAll("\\s*\\([^)]*\\)", "").replaceAll("\\s+", " ").strip();
+        // SQL Server、Sybase 的自增列在类型名后带 IDENTITY。
+        return type.endsWith(" IDENTITY") ? type.substring(0, type.length() - " IDENTITY".length()).strip() : type;
     }
 
     /**

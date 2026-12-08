@@ -128,13 +128,13 @@ class FullSyncWizardServiceTest {
     void onlySeaTunnelIsAcceptedAsEngineAndExecutionMode() {
         var request = new FullSyncWizardSaveReqVO();
         request.setStep(1);
-        for (String engine : List.of("DATAX", "DBSWITCH", "SPARK", "FLINK")) {
+        for (String engine : List.of("SPARK", "FLINK", "OTHER")) {
             var config = config();
             config.setEngine(engine);
             request.setConfig(config);
             assertThrows(RuntimeException.class, () -> service.create(request));
         }
-        for (String mode : List.of("DBSWITCH", "DOLPHIN_DATAX", "DOLPHIN_DBSWITCH")) {
+        for (String mode : List.of("DOLPHIN_SPARK", "DOLPHIN_FLINK", "LOCAL")) {
             var config = config();
             config.setExecutionMode(mode);
             request.setConfig(config);

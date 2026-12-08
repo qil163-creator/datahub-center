@@ -2,6 +2,7 @@
 """从 DolphinScheduler 原生 SeaTunnel 节点运行整库同步的受管任务。
 
 批任务（手动、周期）：每张表一个节点，在 Worker 本机启动一次 Zeta，JDBC 读取后写入 JDBC 目标或 Doris。
+来源和目标的数据库产品见 PRODUCTS：每种产品登记驱动、JDBC 地址形态、标识符引用符和写入方式。
 实时同步（CDC）：整个任务一个节点，向常驻的 Zeta 服务提交一个多表流作业并守护它；
 DS 实例在即作业在，停止 DS 实例时由本程序停止 Zeta 作业。
 """
@@ -26,18 +27,87 @@ import uuid
 SEATUNNEL_HOME = Path("/opt/seatunnel")
 JAVA_HOME = Path("/opt/java17")
 BINDINGS_FILE = Path("/opt/datahub/seatunnel/conf/connections.json")
-DRIVERS = {
-    "POSTGRESQL": ("postgresql", "org.postgresql.Driver", 5432),
-    "MYSQL": ("mysql", "com.mysql.cj.jdbc.Driver", 3306),
-    "MARIADB": ("mariadb", "org.mariadb.jdbc.Driver", 3306),
+
+
+def product(scheme, driver, port, quotes, form="path", scope="schema", write=True, upsert=None, options=None):
+    """登记一种数据库产品。
+
+    form    JDBC 地址形态，见 parse_address。
+    scope   database 表示计划里的 schema 就是地址中的库名（MySQL 系）；schema 表示库名写在地址里，
+            计划里的 schema 是库内的模式或属主，由绑定的 schemas 授权。
+    write   能否用 INSERT 语句追加写入。
+    upsert  周期任务按主键写入的方式：duplicate、conflict 由本程序写语句，dialect 交给 SeaTunnel 的
+            方言生成（MERGE 等），None 表示只能追加。
+    options 该产品必须附带的 SeaTunnel JDBC 选项。
+    """
+    return {"scheme": scheme, "driver": driver, "port": port, "quotes": quotes, "form": form, "scope": scope,
+            "write": write, "upsert": upsert, "options": options or {}}
+
+
+# 批任务的引擎进程固定使用的时区：不带时区的时间按字面值原样读写，与 Worker 所在时区无关。
+ENGINE_TIME_ZONE = "UTC"
+MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver"
+POSTGRESQL_DRIVER = "org.postgresql.Driver"
+SQLSERVER_DRIVER = "com.microsoft.sqlserver.jdbc.SQLServerDriver"
+BACKTICK, DOUBLE_QUOTE, BRACKETS = ("`", "`"), ('"', '"'), ("[", "]")
+# 驱动类、地址前缀与平台登记的数据库产品一致；引用符取各产品在默认会话设置下都能识别的写法
+# （SQL Server、Sybase 的方括号不依赖 QUOTED_IDENTIFIER）。
+PRODUCTS = {
+    "MYSQL": product("mysql", MYSQL_DRIVER, 3306, BACKTICK, scope="database", upsert="duplicate"),
+    "MARIADB": product("mariadb", "org.mariadb.jdbc.Driver", 3306, BACKTICK, scope="database", upsert="duplicate"),
+    "TIDB": product("mysql", MYSQL_DRIVER, 4000, BACKTICK, scope="database", upsert="duplicate"),
+    # OceanBase 只适配 MySQL 租户；SeaTunnel 要求显式给出兼容模式。它的驱动默认把写入的时间从引擎进程的
+    # 时区换算到服务端时区（实测 2.4.12：服务端为东八区时 DATETIME 整体多 8 小时），这里把驱动认定的
+    # 服务端时区固定为引擎进程的时区（见 ENGINE_TIME_ZONE），读写都不换算。
+    "OCEANBASE": product("oceanbase", "com.oceanbase.jdbc.Driver", 2881, BACKTICK, scope="database",
+                         upsert="duplicate",
+                         options={"compatible_mode": "mysql", "properties": {"serverTimezone": ENGINE_TIME_ZONE}}),
+    "GBASE8A": product("gbase", "com.gbase.jdbc.Driver", 5258, BACKTICK, scope="database"),
+    # Doris、StarRocks 经 MySQL 协议读取。Doris 作为目标时改走 Stream Load（见 doris_sink）；
+    # StarRocks 的表模型平台尚不能核对，不作为目标。
+    "DORIS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database", write=False),
+    "STARROCKS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database", write=False),
+    "CLICKHOUSE": product("clickhouse", "com.clickhouse.jdbc.ClickHouseDriver", 8123, BACKTICK, scope="database"),
+    "HIVE": product("hive2", "org.apache.hive.jdbc.HiveDriver", 10000, BACKTICK, scope="database", write=False),
+    "TDENGINE": product("taos-ws", "com.taosdata.jdbc.ws.WebSocketDriver", 6041, BACKTICK, scope="database",
+                        write=False),
+    "POSTGRESQL": product("postgresql", POSTGRESQL_DRIVER, 5432, DOUBLE_QUOTE, upsert="conflict"),
+    # Greenplum 的 ON CONFLICT 依赖版本和分布键，只追加。
+    "GREENPLUM": product("postgresql", POSTGRESQL_DRIVER, 5432, DOUBLE_QUOTE),
+    "KINGBASE": product("kingbase8", "com.kingbase8.Driver", 54321, DOUBLE_QUOTE, upsert="conflict"),
+    "HIGHGO": product("highgo", "com.highgo.jdbc.Driver", 5866, DOUBLE_QUOTE, upsert="conflict"),
+    "UXDB": product("uxdb", "com.uxsino.uxdb.Driver", 5432, DOUBLE_QUOTE, upsert="conflict"),
+    "OPENGAUSS": product("opengauss", "org.opengauss.Driver", 5432, DOUBLE_QUOTE, upsert="dialect"),
+    "OSCAR": product("oscar", "com.oscar.Driver", 2003, DOUBLE_QUOTE),
+    "DB2": product("db2", "com.ibm.db2.jcc.DB2Driver", 50000, DOUBLE_QUOTE, upsert="dialect"),
+    "DM": product("dm", "dm.jdbc.driver.DmDriver", 5236, DOUBLE_QUOTE, form="dm", upsert="dialect"),
+    "ORACLE": product("oracle", "oracle.jdbc.driver.OracleDriver", 1521, DOUBLE_QUOTE, form="oracle",
+                      upsert="dialect"),
+    "SQLSERVER": product("sqlserver", SQLSERVER_DRIVER, 1433, BRACKETS, form="sqlserver", upsert="dialect"),
+    # SQL Server 2000、2005 没有 MERGE，只追加。
+    "SQLSERVER2000": product("sqlserver", SQLSERVER_DRIVER, 1433, BRACKETS, form="sqlserver"),
+    "SYBASE": product("sybase", "com.sybase.jdbc4.jdbc.SybDriver", 5000, BRACKETS, form="sybase"),
+    "SQLITE3": product("sqlite", "org.sqlite.JDBC", 0, DOUBLE_QUOTE, form="sqlite", upsert="conflict"),
+    "INFLUXDB3": product("arrow-flight-sql", "org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver", 8181,
+                         DOUBLE_QUOTE, form="flight", write=False),
 }
-# Doris 只作为目标：数据经 FE 的 HTTP 端口 Stream Load 导入，绑定里的 JDBC 地址只用来核对库名和查询端口。
+# Doris 目标：数据经 FE 的 HTTP 端口 Stream Load 导入，绑定里的 JDBC 地址只用来核对库名和查询端口。
 DORIS = "DORIS"
-DORIS_QUERY = ("mysql", None, 9030)
+HOST = r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])"
+ORACLE_URL = re.compile(rf"jdbc:oracle:thin:@(?://)?({HOST})(?::([0-9]{{1,5}}))?[:/]([A-Za-z0-9_.$#-]{{1,128}})")
+SQLSERVER_URL = re.compile(rf"jdbc:sqlserver://({HOST})(?::([0-9]{{1,5}}))?((?:;[A-Za-z]+=[^;{{}}]*)*);?")
+SYBASE_URL = re.compile(rf"jdbc:sybase:Tds:({HOST}):([0-9]{{1,5}})/([A-Za-z0-9_]{{1,128}})(\?.*)?")
+SQLITE_URL = re.compile(r"jdbc:sqlite:(/[A-Za-z0-9_./-]{1,1024})")
+CREDENTIAL_KEYS = {"user", "username", "password", "passwd", "token", "accesstoken", "authorization"}
+# MySQL 协议的驱动默认按 Worker 进程的时区收发时间，并给会话加上严格模式，越界或超长的值会让任务失败。
+# 下列地址参数会改变这两点：时区参数使写入的 DATETIME 整体偏移，关闭严格模式后越界值被静默改写。
+MYSQL_PROTOCOL = {"mysql", "mariadb", "oceanbase", "gbase"}
+SESSION_KEYS = {"servertimezone", "connectiontimezone", "forceconnectiontimezonetosession", "preserveinstants",
+                "timezone", "uselegacydatetimecode", "usetimezone", "jdbccomplianttruncation", "sessionvariables"}
 FE_NODE = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})")
 PLAN_FIELDS = {
     "sourceDatabaseId", "targetDatabaseId", "sourceProduct", "targetProduct", "sourceSchema",
-    "sourceTable", "targetSchema", "targetTable", "columns", "batchSize", "upsertKeys",
+    "sourceTable", "targetSchema", "targetTable", "columns", "sourceColumns", "batchSize", "upsertKeys",
 }
 # 实时同步：计划的 mode 固定为 CDC，其余字段与批计划不同，两种计划各自按固定字段精确匹配。
 CDC_MODE = "CDC"
@@ -152,26 +222,108 @@ def validate_plan(plan):
         database_id = plan[side + "DatabaseId"]
         if not isinstance(database_id, str) or not DATABASE_ID.fullmatch(database_id) or int(database_id) >= 2**63:
             raise InvalidPlan("同步计划的数据源编号无效")
-        product = plan[side + "Product"]
-        if not isinstance(product, str) or product not in DRIVERS and (side == "source" or product != DORIS):
+        name = plan[side + "Product"]
+        if (not isinstance(name, str) or name not in PRODUCTS
+                or side == "target" and name != DORIS and not PRODUCTS[name]["write"]):
             raise InvalidPlan("同步计划的数据库产品无效")
         if not identifier(plan[side + "Schema"]) or not identifier(plan[side + "Table"]):
             raise InvalidPlan("同步计划的库名或表名无效")
-    if not identifiers(plan["columns"], 1, 1600):
+    # columns 是目标表的字段名，sourceColumns 是同一位置上来源表的字段名（两边只允许大小写不同）。
+    if (not identifiers(plan["columns"], 1, 1600) or not identifiers(plan["sourceColumns"], 1, 1600)
+            or len(plan["sourceColumns"]) != len(plan["columns"])):
         raise InvalidPlan("字段列表无效")
     # 空列表表示追加；周期任务由平台按目标表主键给出写入键，键必须来自同步字段。
     keys = plan["upsertKeys"]
     if not identifiers(keys, 0, len(plan["columns"])) or not set(keys) <= set(plan["columns"]):
         raise InvalidPlan("按主键写入的键字段无效")
+    if keys and plan["targetProduct"] != DORIS and PRODUCTS[plan["targetProduct"]]["upsert"] is None:
+        raise InvalidPlan("目标库只支持追加写入，不能用于周期任务")
     if type(plan["batchSize"]) is not int or not 1 <= plan["batchSize"] <= 10000:
         raise InvalidPlan("批次大小须为 1 至 10000")
 
 
+def query_keys(query):
+    return {key.lower() for key, _ in parse_qsl(query, keep_blank_values=True)}
+
+
+def parse_address(name, spec, url, schema):
+    """按产品的地址形态核对 JDBC 地址，返回 (主机, 端口, 库)。
+
+    path       jdbc:<前缀>://主机[:端口]/<库>[?参数]
+    dm         jdbc:dm://主机[:端口][/<库>][?参数]
+    flight     jdbc:arrow-flight-sql://主机:端口/?database=<库>
+    oracle     jdbc:oracle:thin:@主机:端口:SID 或 jdbc:oracle:thin:@//主机:端口/服务名
+    sqlserver  jdbc:sqlserver://主机[:端口];databaseName=<库>[;参数]
+    sybase     jdbc:sybase:Tds:主机:端口/<库>[?参数]
+    sqlite     jdbc:sqlite:/绝对路径
+    """
+    mismatch = InvalidPlan("Worker JDBC 地址与发布计划不符")
+    separate = InvalidPlan("Worker 凭据须独立于 JDBC 地址")
+    form = spec["form"]
+    if form == "oracle":
+        matched = ORACLE_URL.fullmatch(url)
+        if matched is None:
+            raise mismatch
+        return matched.group(1).lower(), int(matched.group(2) or spec["port"]), matched.group(3)
+    if form == "sqlserver":
+        matched = SQLSERVER_URL.fullmatch(url)
+        if matched is None:
+            raise mismatch
+        settings = {}
+        for item in filter(None, matched.group(3).split(";")):
+            key, _, value = item.partition("=")
+            if key.lower() in settings:
+                raise mismatch
+            settings[key.lower()] = value
+        if settings.keys() & CREDENTIAL_KEYS:
+            raise separate
+        database = settings.get("databasename") or settings.get("database")
+        if not database or not re.fullmatch(r"[A-Za-z0-9_$#-]{1,128}", database):
+            raise mismatch
+        return matched.group(1).lower(), int(matched.group(2) or spec["port"]), database
+    if form == "sybase":
+        matched = SYBASE_URL.fullmatch(url)
+        if matched is None:
+            raise mismatch
+        if query_keys((matched.group(4) or "?")[1:]) & CREDENTIAL_KEYS:
+            raise separate
+        return matched.group(1).lower(), int(matched.group(2)), matched.group(3)
+    if form == "sqlite":
+        matched = SQLITE_URL.fullmatch(url)
+        if matched is None or ".." in matched.group(1).split("/"):
+            raise mismatch
+        return "localhost", 0, matched.group(1)
+    address = urlsplit(url[5:])
+    try:
+        port = address.port
+    except ValueError:
+        raise mismatch from None
+    if (address.scheme != spec["scheme"] or not address.hostname or address.username is not None
+            or address.password is not None or address.fragment):
+        raise mismatch
+    keys = query_keys(address.query)
+    if keys & CREDENTIAL_KEYS:
+        raise separate
+    if spec["scheme"] in MYSQL_PROTOCOL and keys & SESSION_KEYS:
+        raise InvalidPlan("Worker JDBC 地址不能设置时区、会话变量或关闭截断检查的参数")
+    database = unquote(address.path, errors="strict")[1:]
+    if form == "flight":
+        values = [value for key, value in parse_qsl(address.query) if key.lower() == "database"]
+        if address.path not in ("", "/") or len(values) != 1 or not identifier(values[0]):
+            raise mismatch
+        database = values[0]
+    elif form == "path" and (not address.path.startswith("/") or not database):
+        raise mismatch
+    if spec["scope"] == "database" and database != schema:
+        raise mismatch
+    return address.hostname.lower().rstrip("."), port or spec["port"], database
+
+
 def connection(bindings, plan, side):
-    product = plan[side + "Product"]
+    name = plan[side + "Product"]
     schema = plan[side + "Schema"]
     binding = bindings.get(plan[side + "DatabaseId"])
-    if not isinstance(binding, dict) or binding.get("product") != product:
+    if not isinstance(binding, dict) or binding.get("product") != name:
         raise InvalidPlan("Worker 未配置与计划产品匹配的数据连接")
     schemas = binding.get("schemas")
     if not identifiers(schemas, 1, 256) or schema not in schemas:
@@ -179,21 +331,18 @@ def connection(bindings, plan, side):
     url, username, password = (binding.get(key) for key in ("jdbcUrl", "username", "password"))
     if not isinstance(username, str) or not username.strip() or not isinstance(password, str):
         raise InvalidPlan("Worker 连接凭据不完整")
-    scheme, driver, default_port = DORIS_QUERY if product == DORIS else DRIVERS[product]
     if not isinstance(url, str) or not url.startswith("jdbc:") or any(ord(ch) < 33 for ch in url):
         raise InvalidPlan("Worker JDBC 地址无效")
-    address = urlsplit(url[5:])
-    if (address.scheme != scheme or not address.hostname or address.username is not None
-            or address.password is not None or address.fragment or not address.path.startswith("/")
-            or not address.path[1:] or product != "POSTGRESQL" and address.path != "/" + schema):
-        raise InvalidPlan("Worker JDBC 地址与发布计划不符")
-    if any(key.lower() in {"user", "username", "password", "passwd"} for key, _ in parse_qsl(address.query)):
-        raise InvalidPlan("Worker 凭据须独立于 JDBC 地址")
-    database_path = unquote(address.path, errors="strict")
-    endpoint = (scheme, address.hostname.lower().rstrip("."), address.port or default_port, database_path, schema)
-    if product == DORIS:
-        return doris_sink(binding, plan, address.port or default_port, username, password), endpoint
-    return {"plugin_name": "Jdbc", "url": url, "driver": driver, "username": username, "password": password}, endpoint
+    spec = PRODUCTS[name]
+    host, port, database = parse_address(name, spec, url, schema)
+    # 第四项保留前导斜杠，实时同步从中取 PostgreSQL 的库名。
+    endpoint = (spec["scheme"], host, port, "/" + database, schema)
+    if name == DORIS and side == "target":
+        return doris_sink(binding, plan, port, username, password), endpoint
+    settings = {"plugin_name": "Jdbc", "url": url, "driver": spec["driver"], "username": username,
+                "password": password}
+    settings.update(spec["options"])
+    return settings, endpoint
 
 
 def doris_sink(binding, plan, query_port, username, password):
@@ -218,13 +367,22 @@ def doris_sink(binding, plan, query_port, username, password):
 
 
 def quote(product, name):
-    delimiter = '"' if product == "POSTGRESQL" else "`"
-    return f"{delimiter}{name}{delimiter}"
+    opening, closing = PRODUCTS[product]["quotes"]
+    return f"{opening}{name}{closing}"
 
 
 def table_sql(plan, side):
     product = plan[side + "Product"]
     return ".".join(quote(product, plan[side + suffix]) for suffix in ("Schema", "Table"))
+
+
+def source_query(plan):
+    """读取语句。字段名与目标不同时用目标字段名作别名，下游按目标字段名生成写入语句。"""
+    product = plan["sourceProduct"]
+    projection = ", ".join(
+        quote(product, origin) if origin == target else f"{quote(product, origin)} AS {quote(product, target)}"
+        for origin, target in zip(plan["sourceColumns"], plan["columns"]))
+    return f"SELECT {projection} FROM {table_sql(plan, 'source')}"
 
 
 def sink_statement(plan):
@@ -238,7 +396,7 @@ def sink_statement(plan):
         return statement
     # 占位符只出现在 VALUES 中并与字段一一对应，冲突分支引用待写入行，不增加参数。
     updates = [quote(product, name) for name in columns if name not in keys]
-    if product == "POSTGRESQL":
+    if PRODUCTS[product]["upsert"] == "conflict":
         conflict = ", ".join(quote(product, name) for name in keys)
         action = ("DO UPDATE SET " + ", ".join(f"{name} = EXCLUDED.{name}" for name in updates)
                   if updates else "DO NOTHING")
@@ -256,11 +414,21 @@ def make_job(plan, bindings):
     sink, target_endpoint = connection(bindings, plan, "target")
     if source_endpoint == target_endpoint and plan["sourceTable"] == plan["targetTable"]:
         raise InvalidPlan("来源和目标是同一个物理表")
-    source_projection = ", ".join(quote(plan["sourceProduct"], name) for name in plan["columns"])
-    source["query"] = f"SELECT {source_projection} FROM {table_sql(plan, 'source')}"
-    if plan["targetProduct"] != DORIS:
-        sink.update({"query": sink_statement(plan), "batch_size": plan["batchSize"], "max_retries": 0,
-                     "schema_save_mode": "IGNORE", "data_save_mode": "APPEND_DATA"})
+    source["query"] = source_query(plan)
+    target = plan["targetProduct"]
+    if target != DORIS:
+        sink.update({"batch_size": plan["batchSize"], "max_retries": 0, "data_save_mode": "APPEND_DATA"})
+        if plan["upsertKeys"] and PRODUCTS[target]["upsert"] == "dialect":
+            # Oracle、达梦、SQL Server、DB2、openGauss 的按主键写入需要 MERGE 等方言语句，
+            # 由 SeaTunnel 按目标字段名和主键生成；来源语句已把字段名对齐到目标。
+            # 表路径按 SeaTunnel 的约定：库名取自地址；库内另有模式的产品把模式写在表名前。
+            scoped = PRODUCTS[target]["scope"] == "schema"
+            sink.update({"generate_sink_sql": True, "database": target_endpoint[3][1:] or plan["targetSchema"],
+                         "table": f"{plan['targetSchema']}.{plan['targetTable']}" if scoped else plan["targetTable"],
+                         "primary_keys": plan["upsertKeys"], "enable_upsert": True,
+                         "schema_save_mode": "ERROR_WHEN_SCHEMA_NOT_EXIST"})
+        else:
+            sink.update({"query": sink_statement(plan), "schema_save_mode": "IGNORE"})
     return {"env": {"job.mode": "BATCH", "parallelism": 1, "job.retry.times": 0},
             "source": [source], "transform": [], "sink": [sink]}
 
@@ -286,7 +454,7 @@ def run_engine(config, work):
                f"-DJvmOption={options}"]
     environment = {"SEATUNNEL_HOME": str(SEATUNNEL_HOME), "JAVA_HOME": str(JAVA_HOME),
                    "HAZELCAST_CONFIG": str(hazelcast), "SEATUNNEL_CONFIG": str(engine),
-                   "PATH": str(JAVA_HOME / "bin") + ":/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": "UTC"}
+                   "PATH": str(JAVA_HOME / "bin") + ":/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": ENGINE_TIME_ZONE}
     # 引擎可能打印作业配置或 JDBC 错误内容，DS 只接收包装程序的状态日志。
     with subprocess.Popen(command, cwd=work, env=environment, stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) as child:

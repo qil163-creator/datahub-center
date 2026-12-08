@@ -46,7 +46,7 @@ chmod 0600 .env
 | 入口 | 容器网络地址 | 用途 |
 | --- | --- | --- |
 | FE SQL | `doris-fe:9030` | 平台登记 Doris 产品的 JDBC 连接，MySQL 协议 |
-| FE HTTP | `doris-fe:8030` | DataX 的 `dorisLoadUrls` 以及 Stream Load |
+| FE HTTP | `doris-fe:8030` | 整库同步连接绑定的 `dorisFeNodes` 以及 Stream Load |
 | BE HTTP | `172.30.75.31:8040` | Worker 跟随 FE 重定向后，实际发送数据 |
 | BE 心跳 | `172.30.75.31:9050` | FE 注册和管理 BE，单实例模板中的固定地址 |
 
@@ -186,7 +186,7 @@ for id in "$df_id" "$ds_id"; do
 done
 ```
 
-有 HTTP 响应代表监听端口可达，实际授权和数据写入以上面的两行核对为准。最后回到 [DS 整库同步验收](dolphinscheduler.md)在向导跑真实任务，DataX 目标 Doris 开启 `doriswriter` 时将受管任务的 FE load 地址填为 `doris-fe:8030`。
+有 HTTP 响应代表监听端口可达，实际授权和数据写入以上面的两行核对为准。最后回到 [DS 整库同步验收](dolphinscheduler.md#4-把-ds-登记到-dataforge-并验收整库同步) 在向导跑真实任务，Doris 目标的连接绑定把 `dorisFeNodes` 填为 `doris-fe:8030`。
 
 ## 5. 保存与恢复
 
