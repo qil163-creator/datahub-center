@@ -217,8 +217,10 @@ def identifiers(value, minimum, maximum):
 
 
 def validate_plan(plan):
-    if not isinstance(plan, dict) or plan.keys() not in (PLAN_FIELDS, PLAN_FIELDS | {"createTable"}):
+    if not isinstance(plan, dict) or not PLAN_FIELDS <= plan.keys() <= PLAN_FIELDS | {"createTable", "dirtyDataStrategy"}:
         raise InvalidPlan("同步计划字段无效")
+    if "dirtyDataStrategy" in plan and (plan["targetProduct"] != DORIS or plan["dirtyDataStrategy"] != "IGNORE"):
+        raise InvalidPlan("仅 Doris 批量 Stream Load 支持显式忽略其拒绝的行")
     for side in ("source", "target"):
         database_id = plan[side + "DatabaseId"]
         if not isinstance(database_id, str) or not DATABASE_ID.fullmatch(database_id) or int(database_id) >= 2**63:
@@ -747,7 +749,7 @@ def doris_sink(binding, plan, query_port, username, password):
         if matched is None or not 1 <= int(matched.group(1)) <= 65535:
             raise InvalidPlan("Doris FE 的 HTTP 地址须使用主机和端口")
     # 开启两阶段提交，数据在 SeaTunnel 提交后才对查询可见；标签前缀每次运行唯一，重跑不会撞上旧标签。
-    # 严格模式加零容错：任何一行转换失败都让导入失败，而不是把值写成 NULL。
+    # 始终启用严格转换，默认拒绝容错。只有平台显式授权的 IGNORE 才允许跳过被 Doris 拒绝的行。
     # 表模型由平台在发布时核对：DUPLICATE KEY 表追加，UNIQUE KEY 表由 Doris 按键覆盖，这里不需要写入键。
     return {"plugin_name": "Doris", "fenodes": ",".join(nodes), "query-port": query_port,
             "username": username, "password": password,
@@ -756,7 +758,7 @@ def doris_sink(binding, plan, query_port, username, password):
             "doris.batch.size": plan["batchSize"],
             "schema_save_mode": "ERROR_WHEN_SCHEMA_NOT_EXIST", "data_save_mode": "APPEND_DATA",
             "doris.config": {"format": "json", "read_json_by_line": "true",
-                             "strict_mode": "true", "max_filter_ratio": "0"}}
+                             "strict_mode": "true", "max_filter_ratio": "1" if plan.get("dirtyDataStrategy") == "IGNORE" else "0"}}
 
 
 def quote(product, name):

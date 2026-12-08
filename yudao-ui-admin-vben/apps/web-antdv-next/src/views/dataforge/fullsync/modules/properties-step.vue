@@ -20,17 +20,19 @@ const props = defineProps<{
   /** 手动和周期任务可用的 Worker 分组。 */
   batchWorkerGroups: string[];
   config: FullSyncConfig;
-  /** 不能选择周期执行的原因，可以选择时为空。 */
+  /** 当前配置无法发布周期任务的原因。 */
   periodicUnavailable: string;
-  /** 不能选择实时同步的原因，可以选择时为空。 */
+  /** 当前配置无法发布实时任务的原因。 */
   realtimeUnavailable: string;
   /** 实时同步可用的 Worker 分组。 */
   realtimeWorkerGroups: string[];
+  targetProduct?: string;
 }>();
 const emit = defineEmits<{ 'update:config': [config: FullSyncConfig] }>();
 const realtime = computed(() => props.config.executionMethod === 'REALTIME');
 const workerGroups = computed(() => realtime.value ? props.realtimeWorkerGroups : props.batchWorkerGroups);
 const workerOptions = computed(() => workerGroups.value.map((group) => ({ label: group, value: group })));
+let previousCron = '';
 function patch<K extends keyof FullSyncConfig>(
   key: K,
   value: FullSyncConfig[K],
@@ -40,13 +42,14 @@ function patch<K extends keyof FullSyncConfig>(
 function setExecutionMethod(value: unknown) {
   if (value !== 'MANUAL' && value !== 'CRON' && value !== 'REALTIME') return;
   if (value === props.config.executionMethod) return;
-  if (value === 'CRON' && props.periodicUnavailable) return;
-  if (value === 'REALTIME' && props.realtimeUnavailable) return;
-  emit('update:config', switchExecutionMethod(
+  if (props.config.executionMethod === 'CRON') previousCron = props.config.cron ?? '';
+  const config = switchExecutionMethod(
     props.config,
     value,
     value === 'REALTIME' ? props.realtimeWorkerGroups : props.batchWorkerGroups,
-  ));
+  );
+  if (value === 'CRON' && !config.cron) config.cron = previousCron;
+  emit('update:config', config);
 }
 function setStartupMode(value: unknown) {
   if (value === 'INITIAL' || value === 'LATEST') patch('cdcStartupMode', value);
@@ -89,29 +92,28 @@ const executionMethods = computed(() => [
   {
     value: 'MANUAL',
     label: '手动执行',
-    disabled: false,
-    description: '仅可执行一次，向目标表追加数据。遇到写入或脏数据错误时停止。',
+    description: '手动启动一次全量同步，向目标表追加数据。',
   },
   {
     value: 'CRON',
     label: '周期执行（Cron）',
-    disabled: !!props.periodicUnavailable,
     description: props.periodicUnavailable || '源表和目标表须有相同的非空主键，按主键插入或更新。',
   },
   {
     value: 'REALTIME',
     label: '实时同步（CDC）',
-    disabled: !!props.realtimeUnavailable,
     description: props.realtimeUnavailable || '两端须有相同的非空主键。再次启动会从断点继续，表结构变更和清空表操作不会同步。',
   },
 ]);
-const policies = [
+const policies = computed(() => [
   {
     key: 'error',
     label: '错误处理策略',
     help: '建表、连接或写入发生错误时',
     options: [
-      { label: '错误继续执行', value: 'CONTINUE', description: '当前同步任务不支持跳过失败步骤。' },
+      { label: '错误继续执行', value: 'CONTINUE', description: realtime.value
+        ? '实时同步使用单个常驻作业，仅可在草稿中保存此策略。'
+        : '一张表失败后继续处理其余表，并记录失败结果。' },
       { label: '停止任务', value: 'STOP', description: '记录错误并结束本次执行。已配置重试时，按重试规则处理。' },
     ],
   },
@@ -120,20 +122,24 @@ const policies = [
     label: '脏数据处理策略',
     help: '字段值违反目标表约束时',
     options: [
-      { label: '忽略', value: 'IGNORE', description: '当前同步任务不支持直接丢弃异常行。' },
+      { label: '忽略', value: 'IGNORE', description: !realtime.value && props.targetProduct === 'DORIS'
+        ? '跳过 Doris 写入时拒绝的记录，继续写入其余数据。'
+        : '仅手动或周期写入 Doris 时可跳过被拒绝的记录。当前配置可保存为草稿。' },
       { label: '停止任务', value: 'STOP', description: '目标库报告数据写入错误时，停止执行并记录错误。' },
-      { label: '继续执行', value: 'CONTINUE', description: '当前同步任务不支持单独记录异常行后继续写入。' },
+      { label: '继续执行', value: 'CONTINUE', description: '记录异常行后继续写入。当前引擎仅支持将此策略保存到草稿。' },
     ],
   },
-] as const;
+] as const);
 function policyValue(key: 'dirty' | 'error') {
   if (key === 'dirty') return props.config.dirtyDataStrategy ?? 'STOP';
   return props.config.errorContinue ? 'CONTINUE' : 'STOP';
 }
 function changePolicy(key: 'dirty' | 'error', value: unknown) {
-  if (value !== 'STOP') return;
-  if (key === 'error') patch('errorContinue', false);
-  else patch('dirtyDataStrategy', 'STOP');
+  if (key === 'error') {
+    if (value === 'STOP' || value === 'CONTINUE') patch('errorContinue', value === 'CONTINUE');
+  } else if (value === 'STOP' || value === 'IGNORE' || value === 'CONTINUE') {
+    patch('dirtyDataStrategy', value);
+  }
 }
 const retryFields = [
   { key: 'retryTimes', label: '失败重试次数', unit: '次', max: 1000 },
@@ -154,7 +160,7 @@ const retryFields = [
           @update:value="setExecutionMethod"
         >
           <span v-for="method in executionMethods" :key="method.value" :title="method.description">
-            <Radio :value="method.value" :disabled="method.disabled" :aria-description="method.description">
+            <Radio :value="method.value" :aria-description="method.description">
               {{ method.label }}
             </Radio>
           </span>
@@ -220,7 +226,6 @@ const retryFields = [
             v-for="option in policy.options"
             :key="option.value"
             class="fws-policy-option"
-            :disabled="option.value !== 'STOP'"
             :value="option.value"
           >
             <span class="fws-policy-name">{{ option.label }}</span>

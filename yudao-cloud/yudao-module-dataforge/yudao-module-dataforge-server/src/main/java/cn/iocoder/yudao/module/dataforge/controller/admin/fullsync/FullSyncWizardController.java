@@ -184,6 +184,17 @@ public class FullSyncWizardController {
         return success(wizardService.offline(id, req));
     }
 
+    @PostMapping("/{id}/unpublish")
+    @LogRecord(type = "数据开发-整库同步", subType = "取消发布", bizNo = "{{#id}}",
+            success = "取消发布了整库同步【{getFullSyncWizardName{#id}}】", extra = "BUSINESS_OPERATION",
+            successCondition = "{{#_ret.code == 0}}")
+    @Operation(summary = "取消发布并恢复可编辑草稿")
+    @PreAuthorize("@ss.hasPermission('dataforge:full-sync:release')")
+    public CommonResult<FullSyncWizardRespVO> unpublish(@PathVariable("id") Long id,
+            @Valid @RequestBody FullSyncWizardCommandReqVO req) {
+        return success(wizardService.unpublish(id, req));
+    }
+
     @PostMapping("/{id}/reconcile")
     @Operation(summary = "核对整库同步工作流、调度、人工实例或实时启停的未知回执")
     @PreAuthorize("@ss.hasPermission('dataforge:full-sync:release')")

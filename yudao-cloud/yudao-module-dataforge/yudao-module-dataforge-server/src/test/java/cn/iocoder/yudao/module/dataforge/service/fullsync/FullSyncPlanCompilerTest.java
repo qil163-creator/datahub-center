@@ -101,6 +101,59 @@ class FullSyncPlanCompilerTest {
     }
 
     @Test
+    void continuingOnFailureFreezesIndependentBatchNodesForManualAndCron() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        tablePair("items", "ods_items");
+        var config = config();
+        var single = compiler.compile(9L, config);
+        config.setErrorContinue(true);
+        assertFalse(compiler.compile(9L, config).frozenAs(single.fingerprint()));
+        config.setSourceSelectedTables(List.of("orders", "items"));
+        config.setConfigMap(Map.of("orders", target("ods_orders"), "items", target("ods_items")));
+        for (boolean cron : List.of(false, true)) {
+            if (cron) periodic(config);
+            config.setErrorContinue(false);
+            var stop = compiler.compile(9L, config);
+            assertEquals(List.of(stop.nodes().getFirst().id()), stop.nodes().getLast().upstream());
+            config.setErrorContinue(true);
+            var proceed = compiler.compile(9L, config);
+            assertEquals(2, proceed.nodes().size());
+            assertTrue(proceed.nodes().stream().allMatch(node -> node.upstream().isEmpty()));
+            assertFalse(proceed.frozenAs(stop.fingerprint()));
+        }
+    }
+
+    @Test
+    void blocksUnimplementedDirtyRowRetentionAndCdcBranchingBeforeInspectingTables() {
+        when(runtime.environmentCode("SEATUNNEL")).thenReturn(58L);
+        var config = config();
+        config.setDirtyDataStrategy("CONTINUE");
+        assertTrue(assertThrows(ServiceException.class, () -> compiler.compile(9L, config))
+                .getMessage().contains("留存"));
+        config.setDirtyDataStrategy("STOP");
+        config.setExecutionMethod("REALTIME");
+        config.setTaskType(1);
+        config.setErrorContinue(true);
+        assertTrue(assertThrows(ServiceException.class, () -> compiler.compile(9L, config))
+                .getMessage().contains("实时"));
+        verifyNoInteractions(databases, access, catalogs, connections);
+    }
+
+    @Test
+    void rejectsIgnoreForOtherTargetsBeforeInspectingTables() {
+        useSeaTunnelWorker();
+        usePostgresConnections();
+        var config = config();
+        config.setDirtyDataStrategy("IGNORE");
+        assertTrue(assertThrows(ServiceException.class, () -> compiler.compile(9L, config))
+                .getMessage().contains("Doris"));
+        verifyNoInteractions(databases);
+    }
+
+    @Test
     void periodicTasksUpsertByMatchingNonNullPrimaryKeys() {
         useSeaTunnelWorker();
         allow("POSTGRESQL");
@@ -199,12 +252,22 @@ class FullSyncPlanCompilerTest {
         assertEquals("DORIS", appended.get("targetProduct"));
         assertEquals("public", appended.get("targetSchema"));
         assertEquals(List.of(), appended.get("upsertKeys"));
+        assertFalse(appended.containsKey("dirtyDataStrategy"));
+        var strict = compiler.compile(9L, manual);
+        manual.setDirtyDataStrategy("IGNORE");
+        var ignoring = compiler.compile(9L, manual);
+        assertFalse(ignoring.frozenAs(strict.fingerprint()));
+        assertEquals("IGNORE", JsonUtils.parseMap(ignoring.nodes().getFirst().parameters()
+                .get("rawScript").toString()).get("dirtyDataStrategy"));
         assertThrows(ServiceException.class, () -> compiler.compile(9L, periodic));
 
         // UNIQUE KEY 表按键覆盖：周期任务可以写，键须与来源主键一致。
         doris.setCreateSql(ddl.replace("DUPLICATE", "UNIQUE"));
+        periodic.setDirtyDataStrategy("IGNORE");
         var plan = compiler.compile(9L, periodic);
         assertTrue(plan.repeatable());
+        assertEquals("IGNORE", JsonUtils.parseMap(plan.nodes().getFirst().parameters()
+                .get("rawScript").toString()).get("dirtyDataStrategy"));
         assertEquals(List.of("id"), JsonUtils.parseMap(plan.nodes().getFirst().parameters().get("rawScript").toString())
                 .get("upsertKeys"));
         assertThrows(ServiceException.class, () -> compiler.compile(9L, manual));

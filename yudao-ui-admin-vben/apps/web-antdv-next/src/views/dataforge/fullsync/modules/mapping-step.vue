@@ -32,6 +32,7 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ 'update:config': [config: FullSyncConfig] }>();
 interface MappingRow extends FullSyncTableProperties {
+  position: number;
   source: string;
   sourceComment: string;
   targetTable: string;
@@ -99,13 +100,14 @@ watch(() => props.config.sourceSelectedTables, (tables) => {
   selected.value = selected.value.filter((source) => tables.includes(source));
 });
 const rows = computed<MappingRow[]>(() =>
-  props.config.sourceSelectedTables.map((source) => {
+  props.config.sourceSelectedTables.map((source, index) => {
     const item = props.config.tableProperties?.[source];
     const mapping = props.config.configMap?.[source];
     const targetTable = item?.targetTable ?? mapping?.targetTableName ?? '';
     const existing = targetByName.value.get(targetTable);
     return {
       ...item,
+      position: index + 1,
       source,
       sourceComment:
         item?.sourceComment ??
@@ -370,13 +372,13 @@ const validationIssue = computed(() => {
     const source = row.source;
     const label = `${source}目标物理表名称`;
     if (!validTarget(row.targetTable) || !props.config.configMap?.[source]?.targetTableName?.trim()) {
-      return { source, label, message: `请为 ${source} 选择一个有效的目标表` };
+      return { source, label, message: `请为第 ${row.position} 行选择有效的目标表` };
     }
     const target = createMissing.value ? row.targetTable.toLowerCase() : row.targetTable;
-    if (targets.has(target)) return { source, label, message: `${source} 的目标表已被其他来源表使用` };
+    if (targets.has(target)) return { source, label, message: `第 ${row.position} 行的目标表已被其他来源表使用` };
     targets.add(target);
     const error = isNewTable(row.targetTable) && validateCreateComment(row.targetComment);
-    if (error) return { source, label: `${source}目标中文表名称`, message: `${source} 的目标中文表名称${error}` };
+    if (error) return { source, label: `${source}目标中文表名称`, message: `第 ${row.position} 行的目标中文表名称${error}` };
   }
   if (createMissing.value) {
     const issue = findAppendColumnIssue(props.config.appendColumns, props.product);
@@ -394,7 +396,6 @@ function clearValidation() {
   if (reported.value) message.destroy(toastKey);
   reported.value = '';
   markedControl?.removeAttribute('aria-invalid');
-  markedControl?.closest('td')?.classList.remove('fsm-invalid-cell');
   markedControl = undefined;
 }
 async function reportValidation(text: string) {
@@ -404,7 +405,7 @@ async function reportValidation(text: string) {
   message.warning({ content: text, key: toastKey, duration: 3 });
   if (!issue || issue.message !== text) return;
   if (issue.source && !visibleRows.value.some((row) => row.source === issue.source)) query.value = '';
-  if (issue.append) appendSection.value?.expand();
+  if ('append' in issue) appendSection.value?.expand();
   await nextTick();
   if (reported.value !== text) return;
   const element = Array.from(panel.value?.querySelectorAll<HTMLElement>('[aria-label]') ?? [])
@@ -414,12 +415,11 @@ async function reportValidation(text: string) {
   if (!input) return;
   markedControl = input;
   input.setAttribute('aria-invalid', 'true');
-  input.closest('td')?.classList.add('fsm-invalid-cell');
   input.scrollIntoView?.({ block: 'nearest', inline: 'center' });
   input.focus({ preventScroll: true });
 }
-watch(() => validationIssue.value?.message, (_next, previous) => {
-  if (reported.value && reported.value === previous) clearValidation();
+watch([() => validationIssue.value?.label, () => validationIssue.value?.message], (_next, [, previousMessage]) => {
+  if (reported.value && reported.value === previousMessage) clearValidation();
 });
 onDeactivated(clearValidation);
 onBeforeUnmount(clearValidation);
@@ -521,8 +521,8 @@ defineExpose({ targetsReady, validationIssue, reportValidation });
       size="small"
       table-layout="fixed"
     >
-      <template #bodyCell="{ column, record, index }">
-        <template v-if="column.key === 'index'">{{ index + 1 }}</template>
+      <template #bodyCell="{ column, record }">
+        <template v-if="column.key === 'index'">{{ record.position }}</template>
         <template v-else-if="column.key === 'source'">
           <span class="fsm-table-name" :title="record.source">{{ record.source }}</span>
         </template>

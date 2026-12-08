@@ -5,8 +5,11 @@ import cn.hutool.json.JSONObject;
 import cn.iocoder.yudao.framework.dolphinscheduler.DolphinSchedulerClient;
 import cn.iocoder.yudao.framework.dolphinscheduler.model.WorkflowDefinitionParameters;
 import cn.iocoder.yudao.framework.dolphinscheduler.request.CreateScheduleRequest;
+import cn.iocoder.yudao.framework.dolphinscheduler.request.CreateWorkflowDefinitionRequest;
 import cn.iocoder.yudao.framework.dolphinscheduler.request.QueryWorkflowInstanceListRequest;
 import cn.iocoder.yudao.framework.dolphinscheduler.request.TriggerWorkflowDefinitionRequest;
+import cn.iocoder.yudao.framework.dolphinscheduler.request.UpdateScheduleRequest;
+import cn.iocoder.yudao.framework.dolphinscheduler.request.UpdateWorkflowDefinitionRequest;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWizardConfigVO;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fullsync.FullSyncWizardDO;
 import cn.iocoder.yudao.module.dataforge.service.integration.IntegrationRuntimeProperties;
@@ -16,10 +19,12 @@ import org.springframework.stereotype.Component;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** 以向导冻结的受管身份调用 DolphinScheduler。 */
 @Component
@@ -27,6 +32,7 @@ class FullSyncDsRuntime {
 
     private static final ZoneId SCHEDULE_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String RUN_PARAM = "full_sync_request_id";
+    private static final int INSTANCE_PAGE_SIZE = 100;
     /** 实时同步的启动序号与断点链起点；启动器据此推导 Zeta 作业编号并决定全新提交还是从断点恢复。 */
     static final String STREAM_RUN_PARAM = "full_sync_run";
     static final String STREAM_BASE_PARAM = "full_sync_base";
@@ -40,6 +46,28 @@ class FullSyncDsRuntime {
 
     Long createWorkflow(FullSyncWizardDO row, FullSyncWizardConfigVO config,
                         List<WorkflowDefinitionParameters.Node> nodes, Long environmentCode) {
+        var request = workflowRequest(row, config, nodes, environmentCode);
+        var data = checked(client.workflowDefinition().createWorkflowDefinition(row.getDsProjectCode(), request))
+                .getJSONObject("data");
+        Long workflowCode = data == null ? null : data.getLong("code");
+        if (workflowCode == null || workflowCode <= 0) {
+            throw new IllegalStateException("DS 未返回工作流编码");
+        }
+        return workflowCode;
+    }
+
+    void updateWorkflow(FullSyncWizardDO row, FullSyncWizardConfigVO config,
+                        List<WorkflowDefinitionParameters.Node> nodes, Long environmentCode) {
+        var graph = workflowRequest(row, config, nodes, environmentCode);
+        var request = new UpdateWorkflowDefinitionRequest().setName(graph.getName()).setDescription(graph.getDescription())
+                .setGlobalParams(graph.getGlobalParams()).setLocations(graph.getLocations()).setTimeout(graph.getTimeout())
+                .setTaskRelationJson(graph.getTaskRelationJson()).setTaskDefinitionJson(graph.getTaskDefinitionJson())
+                .setExecutionType(graph.getExecutionType()).setReleaseState("OFFLINE");
+        checked(client.workflowDefinition().updateWorkflowDefinition(row.getDsProjectCode(), row.getDsWorkflowCode(), request));
+    }
+
+    private CreateWorkflowDefinitionRequest workflowRequest(FullSyncWizardDO row, FullSyncWizardConfigVO config,
+                        List<WorkflowDefinitionParameters.Node> nodes, Long environmentCode) {
         String name = workflowName(row, config);
         var codes = checked(client.taskDefinition().genTaskCodeList(row.getDsProjectCode(), nodes.size()))
                 .getJSONArray("data");
@@ -49,18 +77,11 @@ class FullSyncDsRuntime {
         // 实时同步的失败重试由 Zeta 在作业内从断点恢复；DS 重跑节点只会重复提交，所以节点不重试，
         // 并用串行抛弃保证同一任务不会并行出现两个守护实例。
         boolean realtime = FullSyncPlanCompiler.METHOD_REALTIME.equals(config.getExecutionMethod());
-        var request = WorkflowDefinitionParameters.build(name, "整库同步 " + row.getId(), nodes, codes.toList(Long.class),
+        return WorkflowDefinitionParameters.build(name, "整库同步 " + row.getId(), nodes, codes.toList(Long.class),
                 new WorkflowDefinitionParameters.Execution(config.getTaskPriority(), row.getDsWorkerGroup(),
                         environmentCode, realtime ? 0 : config.getRetryTimes(), config.getRetryInterval(),
                         realtime ? 0 : config.getDelayTime(),
                         realtime ? "SERIAL_DISCARD" : config.getExecutionStrategy()));
-        var data = checked(client.workflowDefinition().createWorkflowDefinition(row.getDsProjectCode(), request))
-                .getJSONObject("data");
-        Long workflowCode = data == null ? null : data.getLong("code");
-        if (workflowCode == null || workflowCode <= 0) {
-            throw new IllegalStateException("DS 未返回工作流编码");
-        }
-        return workflowCode;
     }
 
     private String workflowName(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
@@ -88,13 +109,25 @@ class FullSyncDsRuntime {
     }
 
     boolean online(FullSyncWizardDO row) {
+        return online(workflowByCode(row).getStr("releaseState"));
+    }
+
+    boolean matchesWorkflowPlan(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
+        String name = workflowByCode(row).getStr("name");
+        if (name == null || name.isBlank()) {
+            throw new IllegalStateException("DS 工作流版本名称不可核验");
+        }
+        return workflowName(row, config).equals(name);
+    }
+
+    private JSONObject workflowByCode(FullSyncWizardDO row) {
         var data = checked(client.workflowDefinition().queryWorkflowDefinitionByCode(
                 row.getDsProjectCode(), row.getDsWorkflowCode())).getJSONObject("data");
         var workflow = data == null ? null : data.getJSONObject("workflowDefinition");
-        if (workflow == null || !Objects.equals(row.getDsWorkflowCode(), workflow.getLong("code"))) {
+        if (row.getDsWorkflowCode() == null || workflow == null || !row.getDsWorkflowCode().equals(workflow.getLong("code"))) {
             throw new IllegalStateException("DS 工作流身份不可核验");
         }
-        return online(workflow.getStr("releaseState"));
+        return workflow;
     }
 
     record Schedule(Integer id, boolean online) {
@@ -123,20 +156,33 @@ class FullSyncDsRuntime {
     }
 
     Integer createSchedule(FullSyncWizardDO row, FullSyncWizardConfigVO config, Long environmentCode) {
-        ZonedDateTime now = ZonedDateTime.now(SCHEDULE_ZONE);
-        var schedule = new JSONObject().set("startTime", now.toInstant().toEpochMilli())
-                .set("endTime", now.plusYears(10).toInstant().toEpochMilli())
-                .set("crontab", config.getCron()).set("timezoneId", SCHEDULE_ZONE.getId());
-        var request = new CreateScheduleRequest().setWorkflowDefinitionCode(row.getDsWorkflowCode())
-                .setSchedule(schedule.toString()).setWarningType("NONE").setFailureStrategy("END")
-                .setWorkerGroup(row.getDsWorkerGroup()).setTenantCode(row.getDsTenantCode())
-                .setEnvironmentCode(environmentCode).setWorkflowInstancePriority(config.getTaskPriority());
+        var request = scheduleRequest(row, config, environmentCode);
         var data = checked(client.schedule().createSchedule(row.getDsProjectCode(), request)).getJSONObject("data");
         Integer id = data == null ? null : data.getInt("id");
         if (id == null || id <= 0) {
             throw new IllegalStateException("DS 未返回调度编号");
         }
         return id;
+    }
+
+    void updateSchedule(FullSyncWizardDO row, int scheduleId, FullSyncWizardConfigVO config, Long environmentCode) {
+        var schedule = scheduleRequest(row, config, environmentCode);
+        var request = new UpdateScheduleRequest().setSchedule(schedule.getSchedule()).setWarningType(schedule.getWarningType())
+                .setFailureStrategy(schedule.getFailureStrategy()).setWorkerGroup(schedule.getWorkerGroup())
+                .setTenantCode(schedule.getTenantCode()).setEnvironmentCode(schedule.getEnvironmentCode())
+                .setWorkflowInstancePriority(schedule.getWorkflowInstancePriority());
+        checked(client.schedule().updateSchedule(row.getDsProjectCode(), scheduleId, request));
+    }
+
+    private CreateScheduleRequest scheduleRequest(FullSyncWizardDO row, FullSyncWizardConfigVO config, Long environmentCode) {
+        ZonedDateTime now = ZonedDateTime.now(SCHEDULE_ZONE);
+        var schedule = new JSONObject().set("startTime", now.toInstant().toEpochMilli())
+                .set("endTime", now.plusYears(10).toInstant().toEpochMilli())
+                .set("crontab", config.getCron()).set("timezoneId", SCHEDULE_ZONE.getId());
+        return new CreateScheduleRequest().setWorkflowDefinitionCode(row.getDsWorkflowCode())
+                .setSchedule(schedule.toString()).setWarningType("NONE").setFailureStrategy(failureStrategy(config))
+                .setWorkerGroup(row.getDsWorkerGroup()).setTenantCode(row.getDsTenantCode())
+                .setEnvironmentCode(environmentCode).setWorkflowInstancePriority(config.getTaskPriority());
     }
 
     void setSchedule(FullSyncWizardDO row, int scheduleId, boolean enable) {
@@ -154,7 +200,7 @@ class FullSyncDsRuntime {
         var params = new JSONObject().set(RUN_PARAM, row.getSubmitRequestId());
         startParams.forEach((key, value) -> params.set(key, String.valueOf(value)));
         var request = new TriggerWorkflowDefinitionRequest().setWorkflowDefinitionCode(row.getDsWorkflowCode())
-                .setScheduleTime("").setFailureStrategy("END").setWarningType("NONE").setExecType("START_PROCESS")
+                .setScheduleTime("").setFailureStrategy(failureStrategy(config)).setWarningType("NONE").setExecType("START_PROCESS")
                 .setWorkflowInstancePriority(config.getTaskPriority()).setWorkerGroup(row.getDsWorkerGroup())
                 .setTenantCode(row.getDsTenantCode()).setEnvironmentCode(environmentCode)
                 .setStartParams(params.toString()).setDryRun(0);
@@ -175,19 +221,18 @@ class FullSyncDsRuntime {
         }
     }
 
-    /** 列出本工作流尚未结束的实例；实时任务据此判断是否已在运行。只看最近 100 个实例，活动实例总在其中。 */
+    /** 暂停中的旧实例仍可恢复，也必须阻止编辑或再次启动。 */
     List<ActiveInstance> activeInstances(FullSyncWizardDO row) {
         var active = new ArrayList<ActiveInstance>();
-        for (JSONObject instance : recentInstances(row)) {
-            Integer id = instance.getInt("id");
+        visitInstances(row, instance -> {
             String state = instance.getStr("state");
-            if (id == null || id <= 0 || state == null) {
+            if (state == null || state.isBlank()) {
                 throw new IllegalStateException("DS 实例状态不可核验");
             }
             if (!FINISHED_STATES.contains(state)) {
-                active.add(new ActiveInstance(id, state));
+                active.add(new ActiveInstance(instance.getInt("id"), state));
             }
-        }
+        });
         return active;
     }
 
@@ -195,36 +240,62 @@ class FullSyncDsRuntime {
         checked(client.executor().controlWorkflowInstance(row.getDsProjectCode(), instanceId, "STOP"));
     }
 
-    private List<JSONObject> recentInstances(FullSyncWizardDO row) {
-        var query = new QueryWorkflowInstanceListRequest().setWorkflowDefinitionCode(row.getDsWorkflowCode())
-                .setPageNo(1).setPageSize(100);
-        var data = checked(client.workflowInstance().queryWorkflowInstanceList(row.getDsProjectCode(), query))
-                .getJSONObject("data");
-        var items = data == null ? null : data.getJSONArray("totalList");
-        if (items == null) {
-            throw new IllegalStateException("DS 实例查询未返回分页结果");
+    private static String failureStrategy(FullSyncWizardConfigVO config) {
+        return Boolean.TRUE.equals(config.getErrorContinue()) ? "CONTINUE" : "END";
+    }
+
+    private void visitInstances(FullSyncWizardDO row, Consumer<JSONObject> visit) {
+        var seen = new HashSet<Integer>();
+        Long total = null;
+        for (int page = 1; ; page++) {
+            var query = new QueryWorkflowInstanceListRequest().setWorkflowDefinitionCode(row.getDsWorkflowCode())
+                    .setPageNo(page).setPageSize(INSTANCE_PAGE_SIZE);
+            var data = checked(client.workflowInstance().queryWorkflowInstanceList(row.getDsProjectCode(), query))
+                    .getJSONObject("data");
+            var items = data == null ? null : data.getJSONArray("totalList");
+            if (items == null) {
+                throw new IllegalStateException("DS 实例查询未返回分页结果");
+            }
+            Long pageTotal = data.getLong("total");
+            if (page > 1 && !Objects.equals(total, pageTotal)) {
+                throw new IllegalStateException("DS 实例列表已变化，请重新核对");
+            }
+            total = pageTotal;
+            for (Object item : items) {
+                var instance = new JSONObject(item);
+                Integer id = instance.getInt("id");
+                Long code = instance.getLong("workflowDefinitionCode");
+                if (id == null || id <= 0 || code == null || !seen.add(id)) {
+                    throw new IllegalStateException("DS 实例身份或分页不可核验");
+                }
+                if (code.equals(row.getDsWorkflowCode())) {
+                    visit.accept(instance);
+                }
+            }
+            if (total != null && seen.size() == total || total == null && items.size() < INSTANCE_PAGE_SIZE) {
+                return;
+            }
+            if (items.size() != INSTANCE_PAGE_SIZE || total != null && seen.size() > total) {
+                throw new IllegalStateException("DS 实例分页数量不可核验");
+            }
         }
-        return items.stream().map(JSONObject::new)
-                .filter(instance -> Objects.equals(row.getDsWorkflowCode(), instance.getLong("workflowDefinitionCode")))
-                .toList();
     }
 
     Integer findTriggeredInstance(FullSyncWizardDO row) {
-        Integer matched = null;
-        for (JSONObject instance : recentInstances(row)) {
+        var matches = new ArrayList<Integer>(1);
+        visitInstances(row, instance -> {
             JSONArray params = instance.getJSONArray("globalParams");
             if (params == null || params.stream().map(JSONObject::new).noneMatch(param ->
                     RUN_PARAM.equals(param.getStr("prop"))
                             && Objects.equals(row.getSubmitRequestId(), param.getStr("value")))) {
-                continue;
+                return;
             }
-            Integer id = instance.getInt("id");
-            if (id == null || id <= 0 || matched != null) {
+            if (!matches.isEmpty()) {
                 throw new IllegalStateException("DS 实例身份不唯一");
             }
-            matched = id;
-        }
-        return matched;
+            matches.add(instance.getInt("id"));
+        });
+        return matches.isEmpty() ? null : matches.getFirst();
     }
 
     Long environmentCode(String engine) {

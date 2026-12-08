@@ -56,12 +56,11 @@
   padding: 8px 10px;
   line-height: 20px;
   color: #303133;
-  background: linear-gradient(90deg, #f1f6ff, #fff);
+  background: linear-gradient(90deg, #f7f8fa, #fff);
 }
 
-.fws-properties .fws-policy-option.ant-radio-wrapper-disabled {
-  color: #777d87;
-  background: linear-gradient(90deg, #f6f6f7, #fff);
+.fws-properties .fws-policy-option.ant-radio-wrapper-checked {
+  background: linear-gradient(90deg, #f1f6ff, #fff);
 }
 
 .fws-properties .fws-policy-option > .ant-radio {

@@ -5,7 +5,7 @@ import type {
   Wizard,
 } from '#/api/dataforge/fullsync';
 
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
@@ -14,6 +14,7 @@ import { formatDate } from '@vben/utils';
 
 import {
   Alert,
+  Button,
   ConfigProvider,
   Spin,
   Table,
@@ -23,18 +24,21 @@ import {
 import {
   FULL_SYNC_ENGINE_LABEL,
   fullSyncExecutionMethodLabels,
+  fullSyncPublicationLabel,
   getDatabaseOptions,
   getResponsibleUsers,
   getWizard,
   hasFullSyncInstanceHistory,
-  isPublishedFullSync,
   isRealtimeFullSync,
   LIST_PATH,
 } from '#/api/dataforge/fullsync';
 import DetailBackButton from '#/components/detail-back-button/index.vue';
+import ListPagination from '#/components/list-pagination/index.vue';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
 import InstanceHistory from './modules/instance-history.vue';
+import MappingDetailDialog from './modules/mapping-detail-dialog.vue';
+import { formatBucketRule, formatPartitionRule } from './modules/target-layout-rules';
 import { useFullSyncScope } from './use-scope';
 
 import '#/components/detail-fill-table.css';
@@ -71,41 +75,80 @@ const hasInstanceHistory = computed(() => !!task.value && hasFullSyncInstanceHis
 const realtime = computed(() => !!task.value && isRealtimeFullSync(task.value));
 const tabs = computed(() => [
   { key: 'mappings', label: '多表映射' },
+  { key: 'append', label: '追加字段' },
   { key: 'info', label: '基本信息' },
   ...(hasInstanceHistory.value ? [{ key: 'instances', label: '同步实例' }] : []),
 ]);
-const publicationState = computed(() => {
-  if (!task.value) return '';
-  if (task.value.status === 'UNKNOWN') return '结果待核对';
-  if (task.value.status === 'SUBMITTING') return '处理中';
-  if (task.value.status === 'FAILED') return '提交失败';
-  if (task.value.status === 'DRAFT') return '草稿';
-  return isPublishedFullSync(task.value) ? '已上线' : '已下线';
-});
+const publicationState = computed(() => task.value ? fullSyncPublicationLabel(task.value) : '');
 const mappingColumns = [
   { key: 'index', title: '编号', width: 50 },
-  { key: 'source', title: '来源物理表名称', width: 240 },
-  { key: 'sourceComment', title: '来源中文表名称', width: 240 },
-  { key: 'targetTable', title: '目标物理表名称', width: 240 },
-  { key: 'targetComment', title: '目标中文表名称', width: 240 },
+  { key: 'source', title: '来源物理表名称', width: 200, ellipsis: true },
+  { key: 'sourceComment', title: '来源中文表名称', width: 160, ellipsis: true },
+  { key: 'targetTable', title: '目标物理表名称', width: 200, ellipsis: true },
+  { key: 'targetComment', title: '目标中文表名称', width: 160, ellipsis: true },
+  { key: 'partition', title: '分区规则', width: 115, ellipsis: true },
+  { key: 'bucket', title: '分桶规则', width: 115, ellipsis: true },
+  { key: 'replicas', title: '副本数量', width: 85 },
+  { key: 'action', title: '操作', width: 90, fixed: 'end' as const },
 ];
-const mappings = computed(
-  () =>
-    config.value?.sourceSelectedTables.map((source, index) => ({
-      source,
-      index: index + 1,
-      ...config.value?.tableProperties?.[source],
-      targetTable:
-        config.value?.configMap?.[source]?.targetTableName ||
-        config.value?.tableProperties?.[source]?.targetTable ||
-        source,
-      targetComment:
-        config.value?.configMap?.[source]?.targetTableComment ??
-        config.value?.tableProperties?.[source]?.targetComment,
-    })) || [],
-);
+const fieldColumns = [
+  { key: 'index', title: '编号', width: 50 },
+  { key: 'name', title: '字段名称', width: 180, ellipsis: true },
+  { key: 'description', title: '字段描述', width: 200, ellipsis: true },
+  { key: 'type', title: '数据类型', width: 110 },
+  { key: 'length', title: '属性长度', width: 90 },
+  { key: 'scale', title: '小数位', width: 80 },
+  { key: 'value', title: '默认值', width: 150, ellipsis: true },
+];
+const mappingPager = reactive({ page: 1, size: 10 });
+const fieldPager = reactive({ page: 1, size: 10 });
+const isFields = computed(() => tab.value === 'append');
+const isList = computed(() => tab.value === 'mappings' || isFields.value);
+const pager = computed(() => isFields.value ? fieldPager : mappingPager);
+const listTable = ref<InstanceType<typeof Table>>();
 const db = (databaseId: unknown) =>
   databases.value.find((entry) => String(entry.id) === String(databaseId));
+const pagedMappings = computed(() => {
+  const current = config.value;
+  if (!current) return [];
+  const product = db(current.targetDatabaseId)?.productId ?? '';
+  const offset = (mappingPager.page - 1) * mappingPager.size;
+  return current.sourceSelectedTables
+    .slice(offset, offset + mappingPager.size)
+    .map((source, index) => {
+      const properties = current.tableProperties?.[source] ?? {};
+      const mapping = current.configMap?.[source];
+      const targetTable = properties.targetTable ?? mapping?.targetTableName ?? source;
+      const existing = !current.autoCreateTargetTables;
+      const inherited = '沿用已有表';
+      const partition = properties.partitionRule || (product && formatPartitionRule(properties, product))
+        || properties.partitionColumn || (existing ? inherited : '不分区');
+      const bucket = properties.bucketRule || formatBucketRule(properties, product)
+        || (existing ? inherited : product === 'CLICKHOUSE' ? '不适用' : product ? '随机分桶' : '默认');
+      return {
+        index: offset + index + 1, source, sourceComment: properties.sourceComment,
+        targetTable, targetComment: properties.targetComment ?? mapping?.targetTableComment,
+        partition, bucket,
+        replicas: properties.replicaCount ?? (existing ? inherited : product === 'CLICKHOUSE' ? '不适用' : '默认'),
+      };
+    });
+});
+const selectedSource = ref<string>();
+const selectedMapping = computed(() => pagedMappings.value.find((row) => row.source === selectedSource.value));
+const fields = computed(() => config.value?.appendColumns ?? []);
+const pagedFields = computed(() => {
+  const offset = (fieldPager.page - 1) * fieldPager.size;
+  return fields.value.slice(offset, offset + fieldPager.size).map((field, index) => ({
+    ...field, index: offset + index + 1, value: field.value ?? field.defaultValue,
+  }));
+});
+type DetailRow = (typeof pagedFields.value)[number] | (typeof pagedMappings.value)[number];
+const pageRows = computed<DetailRow[]>(() => isFields.value ? pagedFields.value : pagedMappings.value);
+async function changeListPage(page: number, size: number) {
+  Object.assign(pager.value, { page, size });
+  await nextTick();
+  listTable.value?.scrollTo?.({ top: 0 });
+}
 const format = (value?: number) =>
   value ? formatDate(value, 'YYYY-MM-DD HH:mm') : '-';
 const basicInfo = computed(() => {
@@ -126,6 +169,9 @@ const basicInfo = computed(() => {
     ['目标库类型', db(c.targetDatabaseId)?.type],
     ['执行引擎', FULL_SYNC_ENGINE_LABEL],
     ['执行方式', fullSyncExecutionMethodLabels[method]],
+    ['错误处理策略', c.errorContinue ? '错误继续执行' : '停止任务'],
+    ['脏数据处理策略', { CONTINUE: '继续执行', IGNORE: '忽略', STOP: '停止任务' }[c.dirtyDataStrategy ?? 'STOP']],
+    ['目标表不存在时自动建表', c.autoCreateTargetTables ? '是' : '否'],
     ...(method === 'CRON' ? [
       ['调度周期', c.cron],
       ['调度状态', c.scheduleEnabled ? '已开启' : '未开启'],
@@ -173,11 +219,16 @@ async function load() {
   }
 }
 function recordValue(record: object, key: unknown) {
-  return (record as Record<string, unknown>)[String(key)] || '-';
+  const value = (record as Record<string, unknown>)[String(key)];
+  if (value === '') return key === 'value' ? '空字符串' : '-';
+  return value ?? '-';
 }
 watch(
   scope,
   () => {
+    mappingPager.page = 1;
+    fieldPager.page = 1;
+    selectedSource.value = undefined;
     task.value = undefined;
     databases.value = [];
     users.value = [];
@@ -200,7 +251,7 @@ watch(() => route.query.tab, (value) => {
     }"
   >
     <Page auto-content-height content-class="qdata-fullsync">
-      <div class="fs-page">
+      <div class="fs-page" :class="{ 'fs-detail-list-page': isList }">
         <Alert
           v-if="!id || !allowed"
           type="warning"
@@ -244,6 +295,8 @@ watch(() => route.query.tab, (value) => {
               <div>{{ format(task.createTime) }}</div>
               <div class="fs-description-label">更新时间</div>
               <div>{{ format(task.updateTime) }}</div>
+              <div class="fs-description-label">备注</div>
+              <div class="fs-description-wide">{{ config.remark || '-' }}</div>
             </div>
           </section>
         </Spin>
@@ -259,20 +312,36 @@ watch(() => route.query.tab, (value) => {
               {{ item.label }}
             </button>
           </nav>
-          <Table
-            v-if="tab === 'mappings'"
-            class="fs-bordered-table detail-fill-table"
-            :columns="mappingColumns"
-            :data-source="mappings"
-            row-key="source"
-            :pagination="false"
-            :scroll="{ x: 'max-content' }"
-            bordered
-          >
-            <template #bodyCell="{ column, record }">
-              {{ recordValue(record, column.key) }}
-            </template>
-          </Table>
+          <template v-if="isList">
+            <Table
+              :key="tab"
+              ref="listTable"
+              class="fs-bordered-table detail-fill-table"
+              :columns="isFields ? fieldColumns : mappingColumns"
+              :data-source="pageRows"
+              :row-key="isFields ? 'index' : 'source'"
+              :pagination="false"
+              :locale="{ emptyText: isFields ? '暂无追加字段' : '暂无表映射' }"
+              :scroll="{ x: isFields ? 860 : 1175 }"
+              table-layout="fixed"
+              bordered
+            >
+              <template #bodyCell="{ column, record }">
+                <Button v-if="column.key === 'action' && 'source' in record" type="link" size="small" @click="selectedSource = record.source">
+                  配置详情
+                </Button>
+                <template v-else>{{ recordValue(record, column.key) }}</template>
+              </template>
+            </Table>
+            <ListPagination
+              :current="pager.page"
+              :page-size="pager.size"
+              :page-size-options="[10, 20, 50, 100]"
+              :total="isFields ? fields.length : config.sourceSelectedTables.length"
+              :aria-label="isFields ? '追加字段分页' : '多表映射分页'"
+              @change="changeListPage"
+            />
+          </template>
           <InstanceHistory
             v-else-if="tab === 'instances' && hasInstanceHistory && task"
             :task-id="task.id"
@@ -288,12 +357,21 @@ watch(() => route.query.tab, (value) => {
         </section>
       </div>
     </Page>
+    <MappingDetailDialog v-if="selectedMapping" :mapping="selectedMapping" @close="selectedSource = undefined" />
   </ConfigProvider>
 </template>
 
 <style scoped>
 .fs-page {
   gap: 16px;
+}
+
+.fs-detail-list-page {
+  height: 100%;
+}
+
+.fs-detail-list-page .fs-detail-main {
+  min-height: 230px;
 }
 
 .fs-detail-header,
@@ -314,6 +392,7 @@ watch(() => route.query.tab, (value) => {
 }
 
 .fs-tabs {
+  flex-shrink: 0;
   margin-bottom: 20px;
 }
 

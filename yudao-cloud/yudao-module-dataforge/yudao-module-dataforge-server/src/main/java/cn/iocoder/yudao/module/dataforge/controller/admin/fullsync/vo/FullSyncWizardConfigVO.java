@@ -58,10 +58,11 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @Schema(description = "实时同步是否把来源的删除同步到目标；false 时保留目标行。仅实时同步有值")
     private Boolean cdcSyncDelete;
 
-    @Schema(description = "出错后是否继续；整库同步在发生错误时立即停止，只接受 false")
+    @Schema(description = "批任务中单表节点失败后是否继续其他独立表；false 时按表顺序执行并在失败时停止")
     @NotNull
     private Boolean errorContinue = false;
 
+    @Schema(description = "脏数据策略：STOP 停止，IGNORE 容忍 Doris 批加载拒绝的记录，CONTINUE 要求逐行留存后继续；发布时校验运行能力")
     @Pattern(regexp = "IGNORE|STOP|CONTINUE")
     @NotNull
     private String dirtyDataStrategy = "STOP";

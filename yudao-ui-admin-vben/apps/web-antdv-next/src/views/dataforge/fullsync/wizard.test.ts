@@ -2,7 +2,7 @@ import type { App } from 'vue';
 
 import type { FullSyncConfig } from '#/api/dataforge/fullsync';
 
-import { createApp, defineComponent, h } from 'vue';
+import { createApp, defineComponent, h, nextTick } from 'vue';
 
 import { message } from 'antdv-next';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -39,7 +39,6 @@ vi.mock('#/api/dataforge/database', () => ({
     : Promise.resolve([{ tableName: 'sync_source' }]),
 }));
 vi.mock('#/api/dataforge/databasetype', () => ({ getDatabaseTypeSimpleList: () => Promise.resolve([]) }));
-vi.mock('#/components/cron-tab', () => ({ CronTab: {} }));
 
 const base = '/dataforge/full-sync/wizard';
 const unavailableReason = '请配置 SeaTunnel 运行程序、专用 DS 环境、受管 Worker 分组和数据连接';
@@ -99,6 +98,25 @@ async function targetNotice(title: string) {
   });
 }
 
+async function propertiesError(text: string) {
+  return vi.waitFor(() => {
+    const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')]
+      .filter((node) => node.textContent?.includes(text));
+    expect(dialogs).toHaveLength(1);
+    expect(host.querySelector('.fws-error')).toBeNull();
+    expect([...document.querySelectorAll('.ant-message-notice')].some((el) => el.textContent?.includes(text))).toBe(false);
+    return dialogs[0]!;
+  });
+}
+
+async function dismissPropertiesError(dialog: HTMLElement) {
+  const buttons = dialog.querySelectorAll<HTMLButtonElement>('.ant-modal-footer button');
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]?.textContent?.trim()).toBe('知道了');
+  buttons[0]!.click();
+  await vi.waitFor(() => expect(dialog.isConnected && !dialog.closest('[style*="display: none"]')).toBe(false));
+}
+
 function radio(label: string) {
   const wrapper = [...host.querySelectorAll('label')].find((item) =>
     item.querySelector('input[type="radio"]') && item.textContent?.trim() === label);
@@ -138,6 +156,7 @@ beforeEach(() => {
   host = document.createElement('div');
   document.body.append(host);
   api.get.mockImplementation(async (path: string) => {
+    if (saved.id && path === `${base}/${saved.id}`) return saved;
     if (path === `${base}/capabilities`) {
       if (!caps) throw new Error('引擎能力读取失败');
       return caps;
@@ -183,14 +202,14 @@ it('目标表加载中、加载失败或为空时阻止下一步，重试后校�
   const filter = host.querySelector<HTMLInputElement>('[aria-label="筛选来源表"]')!;
   filter.value = 'no_match';
   filter.dispatchEvent(new Event('input', { bubbles: true }));
-  await vi.waitFor(() => expect(host.querySelector('tbody input[type="checkbox"]')).toBeNull());
+  await vi.waitFor(() => expect(host.querySelector('.ant-table-row[data-row-key="sync_source"]')).toBeNull());
   next.click();
   await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-invalid')).toBe('true'));
   expect(filter.value).toBe('');
   expect(host.querySelector('.fws-error')).toBeNull();
   next.click();
   await vi.waitFor(() => expect([...document.querySelectorAll('.ant-message-notice')].filter((el) =>
-    el.textContent?.includes('请为 sync_source 选择一个有效的目标表'))).toHaveLength(1));
+    el.textContent?.includes('请为第 1 行选择有效的目标表'))).toHaveLength(1));
   expect(api.put).not.toHaveBeenCalled();
   host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click();
   await vi.waitFor(() => expect(button('自动匹配目标表').disabled).toBe(false));
@@ -230,7 +249,8 @@ it.each(['DORIS', 'STARROCKS', 'CLICKHOUSE'])('手动同步到 %s 时可从空�
       configMap: { sync_source: { targetTableName: 'sync_source' } }, engine: 'SEATUNNEL' }),
   })));
   await vi.waitFor(() => expect(radio('SeaTunnel').checked).toBe(true));
-  expect(radio('周期执行（Cron）').disabled).toBe(true);
+  expect(radio('周期执行（Cron）').disabled).toBe(false);
+  expect(radio('周期执行（Cron）').closest('[title]')?.getAttribute('title')).toContain('自动建表仅支持手动执行');
 });
 
 it('自动建表时不能把目标端的同名视图当作缺失的表', async () => {
@@ -246,7 +266,7 @@ it('自动建表时不能把目标端的同名视图当作缺失的表', async (
   await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-invalid')).toBe('true'));
   expect(host.querySelector('.fws-error')).toBeNull();
   button('上一步').click();
-  await vi.waitFor(() => expect(document.querySelector('.ant-message-notice')?.textContent || '').not.toContain('请为 sync_source'));
+  await vi.waitFor(() => expect(document.querySelector('.ant-message-notice')?.textContent || '').not.toContain('请为第 1 行'));
   expect(api.put).not.toHaveBeenCalled();
 });
 
@@ -274,8 +294,10 @@ it('收起的追加字段自动展开并聚焦无效默认值，修正后才允�
     input.dispatchEvent(new Event('input', { bubbles: true }));
   };
   fill(name, 'origin');
+  await nextTick();
   const value = host.querySelector<HTMLInputElement>('[aria-label="第 1 个追加字段的默认值"]')!;
   fill(value, 'a'.repeat(256));
+  await nextTick();
   const toggle = host.querySelector<HTMLButtonElement>('.fsm-append-area button[aria-expanded]')!;
   toggle.click();
   await vi.waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('false'));
@@ -321,13 +343,14 @@ it('重新打开 SeaTunnel 草稿时，已撤下的 Worker 分组不能用于发
   api.params.id = '18';
   await mount();
   button('发布').click();
-  await vi.waitFor(() => expect(host.textContent).toContain('请选择可执行当前目标同步的 Worker 分组。'));
+  const dialog = await propertiesError('请选择可执行当前目标同步的 Worker 分组。');
+  await dismissPropertiesError(dialog);
   expect(api.put).not.toHaveBeenCalled();
   expect(api.post).not.toHaveBeenCalled();
   button('保存草稿').click();
   await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`${base}/18/step`, expect.objectContaining({
     expectedRevision: '2', config: expect.objectContaining({ workerGroup: 'removed-worker' }),
-  })));
+  }), { silentError: true }));
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -380,66 +403,163 @@ it('在属性步骤改为实时同步后保存，提交实时任务类型、默�
       executionMethod: 'REALTIME', taskType: 1, cron: '', delayTime: 0, executionStrategy: 'SERIAL_DISCARD',
       cdcStartupMode: 'INITIAL', cdcSyncDelete: true, workerGroup: 'seatunnel-cdc', scheduleEnabled: false,
     }),
-  })));
+  }), { silentError: true }));
 });
 
 it('实时同步草稿使用批任务 Worker 分组时不能发布', async () => {
   api.params.id = '21';
   await mount();
   button('发布').click();
-  await vi.waitFor(() => expect(host.textContent).toContain('请选择可运行实时同步的 Worker 分组。'));
+  await propertiesError('请选择可运行实时同步的 Worker 分组。');
   expect(api.put).not.toHaveBeenCalled();
 });
 
-it('执行预检通过时列出需人工确认的事项，发布后提示到任务列表启动', async () => {
+it('第四步点击发布自动保存并预检，通过后提交并提醒启动前确认事项', async () => {
   const success = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
   const warning = vi.spyOn(message, 'warning').mockImplementation(() => undefined as never);
   validation = { valid: true, messages: [], notices: ['平台账号无法确认复制权限，请确认 Worker 连接所用账号'] };
   api.params.id = '20';
   await mount();
-  button('执行预检').click();
-  await vi.waitFor(() => expect(host.textContent).toContain('执行预检通过，草稿已保存'));
-  expect(host.textContent).toContain('以下事项需要人工确认');
-  expect(host.textContent).toContain('平台账号无法确认复制权限，请确认 Worker 连接所用账号');
-  expect(api.post).toHaveBeenCalledWith(`${base}/20/validate`);
-
+  expect(button('执行预检')).toBeUndefined();
   button('发布').click();
-  await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith(`${base}/20/submit`, { expectedRevision: '3', trigger: false }));
   await vi.waitFor(() => expect(success).toHaveBeenCalledWith('任务已发布，可在任务列表启动实时同步'));
+  expect(api.put).toHaveBeenCalledTimes(1);
+  expect(api.put.mock.invocationCallOrder[0]).toBeLessThan(api.post.mock.invocationCallOrder[0]!);
+  expect(api.post.mock.calls).toEqual([
+    [`${base}/20/validate`, undefined, { silentError: true }],
+    [`${base}/20/submit`, { expectedRevision: '3', trigger: false }, { silentError: true }],
+  ]);
   expect(warning).toHaveBeenCalledWith('启动前请确认：平台账号无法确认复制权限，请确认 Worker 连接所用账号', 10);
 });
 
-it('执行预检未通过时显示来源库缺失的前置条件，不发布', async () => {
+it('发布遇到来源库预检错误时只弹一次，关闭后再次发布会重新预检', async () => {
   validation = { valid: false, messages: ['来源库未开启 wal_level=logical'], notices: ['平台账号无法确认复制权限'] };
   api.params.id = '20';
   await mount();
   button('发布').click();
-  await vi.waitFor(() => expect(host.textContent).toContain('来源库未开启 wal_level=logical'));
-  expect(host.textContent).not.toContain('以下事项需要人工确认');
-  expect(api.post).not.toHaveBeenCalledWith(`${base}/20/submit`, expect.anything());
+  const dialog = await propertiesError('来源库未开启 wal_level=logical');
+  expect(dialog.textContent).not.toContain('平台账号无法确认复制权限');
+  expect(api.post.mock.calls.map(([path]) => path)).toEqual([`${base}/20/validate`]);
+  await dismissPropertiesError(dialog);
+
+  validation = { valid: true, messages: [] };
+  button('发布').click();
+  await vi.waitFor(() => expect(api.post.mock.calls.map(([path]) => path)).toEqual([
+    `${base}/20/validate`, `${base}/20/validate`, `${base}/20/submit`,
+  ]));
 });
 
-it('所选连接方向不支持实时同步时不能选择，已选实时同步的草稿不能发布', async () => {
+it('发布时保存失败仅显示一次业务错误，关闭后保留输入并可重试发布', async () => {
+  const detail = '整库同步向导步骤校验失败：请为 SeaTunnel 配置专用 DS 环境、已部署执行脚本的 Worker 分组及受管数据连接';
+  api.params.id = '22';
+  api.put.mockRejectedValueOnce({ code: 1_500_013_028, msg: detail });
+  await mount();
+
+  const delay = host.querySelector<HTMLInputElement>('[placeholder="请输入延迟执行时间"]')!;
+  delay.value = '7';
+  delay.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+  const publish = button('发布');
+  publish.click();
+  publish.click();
+  const dialog = await propertiesError(detail);
+  expect(api.put).toHaveBeenCalledTimes(1);
+  expect(api.put).toHaveBeenCalledWith(`${base}/22/step`, expect.objectContaining({
+    config: expect.objectContaining({ delayTime: 7 }),
+  }), { silentError: true });
+  expect(api.post).not.toHaveBeenCalled();
+  await dismissPropertiesError(dialog);
+  expect(publish.disabled).toBe(false);
+  expect(delay.value).toBe('7');
+
+  publish.click();
+  await vi.waitFor(() => expect(api.post.mock.calls.map(([path]) => path)).toEqual([
+    `${base}/22/validate`, `${base}/22/submit`,
+  ]));
+  expect(api.put).toHaveBeenCalledTimes(2);
+  expect([...document.querySelectorAll('[role="dialog"]')].filter((el) => !el.closest('[style*="display: none"]'))).toHaveLength(0);
+});
+
+it('发布请求失败单独提示并静默核对任务状态', async () => {
+  api.params.id = '22';
+  api.post.mockResolvedValueOnce(validation).mockRejectedValueOnce(new Error('调度平台连接失败'));
+  await mount();
+  button('发布').click();
+  const dialog = await propertiesError('调度平台连接失败');
+  expect(dialog.textContent).toContain('发布未确认');
+  await vi.waitFor(() => expect(api.get).toHaveBeenLastCalledWith(`${base}/22`, { silentError: true }));
+  await dismissPropertiesError(dialog);
+  expect(button('发布').disabled).toBe(false);
+});
+
+it('所选连接方向不支持实时同步时仍可选择并保存草稿，预检发布时指出限制', async () => {
   caps = [{ ...capability, realtimeTargetsBySource: { MYSQL: ['POSTGRESQL'] } }];
   const reason = '实时同步暂不支持从 PostgreSQL 同步到 PostgreSQL';
   api.params.id = '22';
   await mount();
-  expect(radio('实时同步（CDC）').disabled).toBe(true);
+  expect(radio('实时同步（CDC）').disabled).toBe(false);
   expect(radio('实时同步（CDC）').closest('[title]')?.getAttribute('title')).toBe(reason);
+  radio('实时同步（CDC）').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('启动方式'));
+  button('保存草稿').click();
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`${base}/22/step`, expect.objectContaining({
+    config: expect.objectContaining({ executionMethod: 'REALTIME', taskType: 1 }),
+  }), { silentError: true }));
   app.unmount();
 
-  api.params.id = '20';
   await mount();
+  expect(radio('实时同步（CDC）').checked).toBe(true);
   button('发布').click();
-  await vi.waitFor(() => expect(host.textContent).toContain(`${reason}，请改用其他执行方式。`));
-  expect(api.put).not.toHaveBeenCalled();
+  await propertiesError(reason);
+  expect(api.put).toHaveBeenCalledTimes(1);
+  expect(api.post).not.toHaveBeenCalled();
 });
 
-it('没有实时 Worker 分组时实时同步不可选，页面不显示环境提示', async () => {
+it('没有实时 Worker 分组时可以选择实时同步，发布时显示环境提示', async () => {
   caps = [{ ...capability, realtimeWorkerGroups: [] }];
   api.params.id = '22';
   await mount();
-  expect(radio('实时同步（CDC）').disabled).toBe(true);
+  expect(radio('实时同步（CDC）').disabled).toBe(false);
   expect(radio('实时同步（CDC）').closest('[title]')?.getAttribute('title')).toBe('当前没有可运行实时同步的 Worker 分组');
   expect(host.textContent).not.toContain('当前没有可运行实时同步的 Worker 分组');
+  radio('实时同步（CDC）').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('启动方式'));
+  button('发布').click();
+  await propertiesError('当前没有可运行实时同步的 Worker 分组');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it('目标库不支持周期运行时仍可保存配置，重开后回显 Cron 和两组策略', async () => {
+  caps = [{ ...capability, periodicTargetProducts: [] }];
+  api.params.id = '22';
+  await mount();
+  radio('周期执行（Cron）').click();
+  const cron = await vi.waitFor(() => {
+    const input = host.querySelector<HTMLInputElement>('#fws-cron');
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  cron.value = '0 15 9 * * ?';
+  cron.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+  const policy = (group: string, text: string) =>
+    [...host.querySelectorAll(`[aria-labelledby="fws-policy-${group}"] label`)]
+      .find((item) => item.querySelector('.fws-policy-name')?.textContent === text)!.querySelector('input')!;
+  policy('error', '错误继续执行').click();
+  await nextTick();
+  policy('dirty', '忽略').click();
+  await nextTick();
+  button('保存草稿').click();
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`${base}/22/step`, expect.objectContaining({
+    config: expect.objectContaining({ executionMethod: 'CRON', taskType: 3, cron: '0 15 9 * * ?',
+      errorContinue: true, dirtyDataStrategy: 'IGNORE' }),
+  }), { silentError: true }));
+  app.unmount();
+  await mount();
+  expect(host.querySelector<HTMLInputElement>('#fws-cron')?.value).toBe('0 15 9 * * ?');
+  expect(policy('error', '错误继续执行').checked).toBe(true);
+  expect(policy('dirty', '忽略').checked).toBe(true);
+  button('发布').click();
+  await propertiesError('SeaTunnel Zeta 同步到 PostgreSQL 时仅支持手动执行。');
+  expect(api.post).not.toHaveBeenCalled();
 });

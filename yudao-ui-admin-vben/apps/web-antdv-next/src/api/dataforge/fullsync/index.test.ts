@@ -8,6 +8,7 @@ import {
   deleteWizard,
   FULL_SYNC_ENGINE_LABEL,
   fullSyncExecutionMethodLabels,
+  fullSyncPublicationLabel,
   getDatabaseOptions,
   getDatabaseTables,
   getFullSyncCapabilities,
@@ -25,6 +26,7 @@ import {
   scheduleWizard,
   stopWizardInstance,
   streamWizard,
+  unpublishWizard,
   validateWizard,
 } from './index';
 
@@ -57,6 +59,7 @@ describe('整库同步配置契约', () => {
     expect(request.put).toHaveBeenCalledWith(
       `/dataforge/full-sync/wizard/${id}/step`,
       { id, step: 4, config, expectedRevision: revision },
+      { silentError: true },
     );
     expect(config.executionMode).toBe('DOLPHIN_SEATUNNEL');
     expect(config.engine).toBe('SEATUNNEL');
@@ -69,6 +72,14 @@ describe('整库同步配置契约', () => {
     expect(request.post).toHaveBeenCalledTimes(1);
   });
 
+  it.each([1, 2, 3])('第 %i 步保存沿用请求错误提示', async (step) => {
+    const config = createDefaultConfig();
+    await saveWizardStep('10', step, config, '2');
+    expect(request.put).toHaveBeenCalledWith('/dataforge/full-sync/wizard/10/step', {
+      id: '10', step, config, expectedRevision: '2',
+    });
+  });
+
   it('预检、发布、运行、调度与下线分别使用真实向导接口', async () => {
     const id = '90071992547409931';
     const revision = '90071992547409932';
@@ -76,17 +87,21 @@ describe('整库同步配置契约', () => {
 
     await validateWizard(id);
     await publishWizard(id, revision);
+    await publishWizard(id, revision, { silentError: true });
     await scheduleWizard(id, revision, true);
     await runWizardOnce(id, revision);
     await offlineWizard(id, revision);
+    await unpublishWizard(id, revision);
     await reconcileWizard(id, revision);
 
     expect(request.post.mock.calls).toEqual([
-      [`${prefix}/validate`],
-      [`${prefix}/submit`, { expectedRevision: revision, trigger: false }],
+      [`${prefix}/validate`, undefined, { silentError: true }],
+      [`${prefix}/submit`, { expectedRevision: revision, trigger: false }, undefined],
+      [`${prefix}/submit`, { expectedRevision: revision, trigger: false }, { silentError: true }],
       [`${prefix}/schedule`, { enabled: true, expectedRevision: revision }],
       [`${prefix}/run`, { expectedRevision: revision }],
       [`${prefix}/offline`, { expectedRevision: revision }],
+      [`${prefix}/unpublish`, { expectedRevision: revision }],
       [`${prefix}/reconcile`, { expectedRevision: revision }],
     ]);
   });
@@ -176,6 +191,9 @@ describe('整库同步配置契约', () => {
     expect(hasFullSyncInstanceHistory(wizard)).toBe(false);
     expect(hasFullSyncInstanceHistory(realtime)).toBe(true);
     expect(isPublishedFullSync(realtime)).toBe(true);
+    expect(fullSyncPublicationLabel(realtime)).toBe('已发布');
+    expect(fullSyncPublicationLabel({ ...realtime, status: 'DRAFT' })).toBe('草稿');
+    expect(fullSyncPublicationLabel({ ...realtime, config: { ...realtime.config, taskStatus: 0 } })).toBe('已下线');
     expect(isPublishedFullSync({ ...realtime, config: { ...realtime.config, taskStatus: 0 } })).toBe(false);
     expect(isPublishedFullSync({ ...realtime, status: 'UNKNOWN' })).toBe(false);
     expect(FULL_SYNC_ENGINE_LABEL).toBe('SeaTunnel Zeta');

@@ -30,6 +30,7 @@ import {
   ConfigProvider,
   Input,
   message,
+  Modal,
   Select,
   Spin,
   TextArea,
@@ -153,8 +154,7 @@ const tableError = ref('');
 const saving = ref(false);
 const failed = ref(false);
 const error = ref('');
-const validationNotice = ref('');
-const validationNotes = ref<string[]>([]);
+const taskError = ref<{ title: string; reasons: string[] }>();
 const optionError = ref('');
 const sourceType = ref<string>();
 const targetType = ref<string>();
@@ -380,8 +380,7 @@ async function load() {
   loading.value = true;
   failed.value = false;
   error.value = '';
-  validationNotice.value = '';
-  validationNotes.value = [];
+  taskError.value = undefined;
   optionError.value = '';
   tableError.value = '';
   sourceChecked.value = [];
@@ -453,7 +452,7 @@ async function load() {
     if (current()) loading.value = false;
   }
 }
-function validation(checkWorkerGroup: boolean) {
+function validation(checkExecutionEnvironment: boolean) {
   if (!config.value.taskName.trim()) return '请输入任务名称';
   if (config.value.taskName.trim().length > 100) return '任务名称最多100个字符';
   if (config.value.responsibleUserId === undefined) return '请选择责任人';
@@ -492,7 +491,7 @@ function validation(checkWorkerGroup: boolean) {
     }
   }
   if (step.value === 3 && config.value.executionMethod === 'CRON') {
-    if (periodicUnavailable.value) return periodicUnavailable.value;
+    if (checkExecutionEnvironment && periodicUnavailable.value) return periodicUnavailable.value;
     if (!config.value.cron?.trim()) return '请配置调度周期';
     try {
       getCronPreview(config.value.cron, 'quartz');
@@ -500,25 +499,45 @@ function validation(checkWorkerGroup: boolean) {
       return error instanceof Error ? error.message : '请检查 Cron 表达式';
     }
   }
-  if (step.value === 3 && config.value.executionMethod === 'REALTIME' && realtimeUnavailable.value) {
-    return `${realtimeUnavailable.value}，请改用其他执行方式。`;
+  if (checkExecutionEnvironment && config.value.executionMethod === 'REALTIME' && realtimeUnavailable.value) {
+    return realtimeUnavailable.value;
   }
-  if (checkWorkerGroup && workerGroups.value.length > 0 && !workerGroups.value.includes(config.value.workerGroup ?? '')) {
+  if (checkExecutionEnvironment && workerGroups.value.length > 0 && !workerGroups.value.includes(config.value.workerGroup ?? '')) {
     return config.value.executionMethod === 'REALTIME'
       ? '请选择可运行实时同步的 Worker 分组。'
       : '请选择可执行当前目标同步的 Worker 分组。';
   }
   return '';
 }
-async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'next') {
+function showTaskError(title: string, reasons: string[], fallback: string) {
+  const details = [...new Set(reasons.map((reason) => reason.trim()).filter(Boolean))];
+  taskError.value = { title, reasons: details.length ? details : [fallback] };
+}
+
+function requestErrorReason(cause: unknown): string {
+  if (typeof cause === 'string') return cause.trim();
+  if (!cause || typeof cause !== 'object') return '';
+  const failure = cause as {
+    data?: { msg?: unknown };
+    message?: unknown;
+    msg?: unknown;
+    response?: { data?: { message?: unknown; msg?: unknown } };
+  };
+  const reason = failure.response?.data?.msg ?? failure.data?.msg ?? failure.msg
+    ?? failure.response?.data?.message ?? failure.message;
+  return typeof reason === 'string' ? reason.trim() : '';
+}
+
+async function saveStep(action: 'draft' | 'next' | 'publish' = 'next') {
   if (!writable.value || tableLoading.value || optionError.value || mappingUnavailable.value) return;
   if (action === 'publish' && !canRelease.value) return;
-  const issue = validation(action === 'publish' || action === 'validate');
-  error.value = step.value === 2 ? '' : issue;
-  validationNotice.value = '';
-  validationNotes.value = [];
+  const finalStep = step.value === 3;
+  const issue = validation(action === 'publish');
+  error.value = '';
   if (issue) {
     if (step.value === 2) await mappingStep.value?.reportValidation(issue);
+    else if (finalStep) taskError.value = { title: '请检查任务配置', reasons: [issue] };
+    else error.value = issue;
     return;
   }
   const current = saver.begin();
@@ -540,30 +559,26 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
     const created = !existing.value;
     existing.value = result;
     config.value = result.config;
-    if (action === 'validate' || action === 'publish') {
+    if (action === 'publish') {
       stage = 'validate';
       const checked = await validateWizard(result.id);
       if (!current()) return;
       if (!checked.valid) {
-        error.value = checked.messages.join('；') || '执行预检未通过';
+        showTaskError('执行预检未通过', checked.messages, '请检查任务配置和执行环境后重新发布。');
         return;
       }
       // 不阻止发布、但需要人工确认的事项，例如平台账号无法确认 Worker 所用账号的复制权限。
       const notes = checked.notices ?? [];
-      if (action === 'validate') {
-        validationNotice.value = checked.messages.join('；') || '执行预检通过，草稿已保存';
-        validationNotes.value = notes;
-        return;
-      }
       stage = 'publish';
-      const published = await publishWizard(result.id, result.revision);
+      const published = await publishWizard(result.id, result.revision, { silentError: true });
       if (!current()) return;
       existing.value = published;
       config.value = published.config;
       if (published.status !== 'SUBMITTED' || published.config.taskStatus !== 1) {
-        error.value = published.lastError || (published.status === 'UNKNOWN'
+        const reason = published.lastError || (published.status === 'UNKNOWN'
           ? '发布结果待核对，请刷新任务详情确认后再操作'
           : '未能发布任务，请核对配置和执行环境');
+        taskError.value = { title: '发布未确认', reasons: [reason] };
         return;
       }
       message.success({
@@ -598,16 +613,23 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
         query: { mode: 'edit', step: '2' },
       });
     }
-  } catch {
+  } catch (cause) {
     if (current()) {
-      error.value = {
+      const fallback = {
         publish: '发布未确认，请刷新任务详情核对当前状态',
         save: '配置保存失败，请检查后重试',
         validate: '草稿已保存，执行预检失败，请重试',
       }[stage];
+      if (finalStep) {
+        const reason = requestErrorReason(cause);
+        const title = { publish: '发布未确认', save: '草稿保存失败', validate: '执行预检未通过' }[stage];
+        showTaskError(title, stage === 'publish' ? [reason, fallback] : [reason], fallback);
+      } else {
+        error.value = fallback;
+      }
       if (stage === 'publish' && existing.value) {
         try {
-          const latest = await getWizard(existing.value.id);
+          const latest = await getWizard(existing.value.id, { silentError: true });
           if (current()) {
             existing.value = latest;
             config.value = latest.config;
@@ -621,10 +643,6 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
     if (current()) saving.value = false;
   }
 }
-watch(config, () => {
-  validationNotice.value = '';
-  validationNotes.value = [];
-}, { deep: true, flush: 'sync' });
 function previous() {
   if (!busy.value && step.value > 0) {
     step.value--;
@@ -658,6 +676,7 @@ function transfer(toSelected: boolean) {
 watch(
   scope,
   () => {
+    taskError.value = undefined;
     if (!active.value || route.name !== 'DataforgeFullSyncWizard') return;
     if (
       preservedRouteId === routeId.value &&
@@ -697,21 +716,6 @@ watch(
             v-if="error"
             type="error"
             :title="error"
-            show-icon
-            class="fws-error"
-          />
-          <Alert
-            v-else-if="validationNotice"
-            type="success"
-            :title="validationNotice"
-            show-icon
-            class="fws-error"
-          />
-          <Alert
-            v-if="!error && validationNotes.length > 0"
-            type="warning"
-            title="以下事项需要人工确认"
-            :description="validationNotes.join('；')"
             show-icon
             class="fws-error"
           />
@@ -965,6 +969,7 @@ watch(
                 :periodic-unavailable="periodicUnavailable"
                 :realtime-unavailable="realtimeUnavailable"
                 :realtime-worker-groups="realtimeWorkerGroups(engineCapability)"
+                :target-product="selectedTarget?.productId"
                 @update:config="replaceConfig"
               />
             </fieldset>
@@ -995,9 +1000,6 @@ watch(
               <Button :disabled="!writable || !!optionError" @click="saveStep('draft')">
                 保存草稿
               </Button>
-              <Button :disabled="!writable || !!optionError" @click="saveStep('validate')">
-                执行预检
-              </Button>
               <Button
                 v-if="canRelease"
                 type="primary"
@@ -1012,5 +1014,23 @@ watch(
         </div>
       </div>
     </Page>
+    <Modal
+      v-if="taskError"
+      open
+      centered
+      :title="taskError.title"
+      :width="480"
+      @cancel="taskError = undefined"
+    >
+      <div class="max-h-[50dvh] overflow-y-auto whitespace-pre-line [overflow-wrap:anywhere]">
+        <p v-if="taskError.reasons.length === 1">{{ taskError.reasons[0] }}</p>
+        <ul v-else class="list-disc space-y-1 pl-5">
+          <li v-for="reason in taskError.reasons" :key="reason">{{ reason }}</li>
+        </ul>
+      </div>
+      <template #footer>
+        <Button type="primary" @click="taskError = undefined">知道了</Button>
+      </template>
+    </Modal>
   </ConfigProvider>
 </template>

@@ -358,6 +358,132 @@ class FullSyncWizardServiceTest {
     }
 
     @Test
+    void unpublishConfirmsOfflineAndRepublishesEditedDraftOnItsOriginalWorkflow() {
+        var stored = store(published(config()));
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.online(any())).thenReturn(true, false, false, true);
+        assertThrows(RuntimeException.class, () -> service.delete(9L, 2L));
+        var draft = service.unpublish(9L, command(2L, null));
+        assertEquals("DRAFT", draft.getStatus());
+        assertEquals(0, draft.getConfig().getTaskStatus());
+        assertEquals(333L, draft.getDsWorkflowCode());
+        verify(runtime).release(any(), eq(false));
+
+        var edited = config();
+        edited.setTaskName("更新后的配置");
+        var save = new FullSyncWizardSaveReqVO();
+        save.setConfig(edited);
+        save.setStep(4);
+        save.setExpectedRevision(draft.getRevision());
+        // MyBatis 对 saveStep 的局部更新保留既有工作流编号。
+        doAnswer(call -> {
+            var update = call.<FullSyncWizardDO>getArgument(0);
+            if (update.getDsWorkflowCode() == null) {
+                update.setDsWorkflowCode(stored.get().getDsWorkflowCode());
+                update.setDsProjectCode(stored.get().getDsProjectCode());
+            }
+            stored.set(BeanUtils.toBean(update, FullSyncWizardDO.class));
+            return 1;
+        }).when(mapper).updateById(any(FullSyncWizardDO.class));
+        var saved = service.saveStep(9L, save);
+        var plan = new FullSyncPlanCompiler.Plan(100L, "default", "datahub", 77L, List.of(), "new-plan", true);
+        when(planCompiler.compile(eq(9L), any())).thenReturn(plan);
+        var publish = new FullSyncWizardSubmitReqVO();
+        publish.setExpectedRevision(saved.getRevision());
+        var result = service.submit(9L, publish);
+        assertEquals("SUBMITTED", result.getStatus());
+        assertEquals(1, result.getConfig().getTaskStatus());
+        assertEquals("更新后的配置", result.getConfig().getTaskName());
+        assertEquals(333L, result.getDsWorkflowCode());
+        verify(runtime).updateWorkflow(any(), any(), eq(plan.nodes()), eq(77L));
+        verify(runtime, never()).createWorkflow(any(), any(), any(), any());
+        assertThrows(RuntimeException.class, () -> service.delete(9L, result.getRevision()));
+    }
+
+    @Test
+    void unpublishRefusesStaleRevisionActiveScheduleAndRunningInstances() {
+        var current = published(config());
+        when(mapper.selectById(9L)).thenReturn(current);
+        assertThrows(RuntimeException.class, () -> service.unpublish(9L, command(1L, null)));
+        verifyNoInteractions(runtime);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(8, true),
+                new FullSyncDsRuntime.Schedule(8, false));
+        assertThrows(RuntimeException.class, () -> service.unpublish(9L, command(2L, null)));
+        when(runtime.activeInstances(any())).thenReturn(List.of(new FullSyncDsRuntime.ActiveInstance(11, "RUNNING_EXECUTION")));
+        assertThrows(RuntimeException.class, () -> service.unpublish(9L, command(2L, null)));
+        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
+        verify(runtime, never()).release(any(), anyBoolean());
+    }
+
+    @Test
+    void interruptedUnpublishReconcilesToDraftOnlyAfterRemoteConfirmation() {
+        var stored = store(published(config()));
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.online(any())).thenReturn(true, false);
+        doThrow(new IllegalStateException("response lost")).when(runtime).release(any(), eq(false));
+        assertThrows(RuntimeException.class, () -> service.unpublish(9L, command(2L, null)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        assertThrows(RuntimeException.class, () -> service.delete(9L, stored.get().getRevision()));
+        var result = service.reconcile(9L, command(stored.get().getRevision(), null));
+        assertEquals("DRAFT", result.getStatus());
+        assertFalse(result.getConfig().getScheduleEnabled());
+        service.delete(9L, result.getRevision());
+        verify(mapper).deleteById(9L);
+        verify(runtime, times(1)).release(any(), anyBoolean());
+    }
+
+    @Test
+    void failedRevisionOfOfflineDefinitionCanBeReconciledWithoutPublishingTheOldDefinition() {
+        var row = published(config());
+        row.setStatus("DRAFT");
+        var stored = store(row);
+        var plan = new FullSyncPlanCompiler.Plan(100L, "default", "datahub", 77L, List.of(), "new-plan", true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(planCompiler.compile(eq(9L), any())).thenReturn(plan);
+        doThrow(new IllegalStateException("update response lost")).when(runtime).updateWorkflow(any(), any(), any(), any());
+        var request = new FullSyncWizardSubmitReqVO();
+        request.setExpectedRevision(row.getRevision());
+        assertThrows(RuntimeException.class, () -> service.submit(9L, request));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        assertEquals("DRAFT", service.reconcile(9L, command(stored.get().getRevision(), null)).getStatus());
+        verify(runtime, never()).release(any(), anyBoolean());
+        verify(runtime, never()).trigger(any(), any(), any());
+    }
+
+    @Test
+    void everyDirtyRowPolicyCanBeSavedAsAManualScheduledOrRealtimeDraft() {
+        var row = draft();
+        when(mapper.lock(9L)).thenReturn(row);
+        when(mapper.selectById(9L)).thenReturn(row);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(4);
+        request.setExpectedRevision(2L);
+        var scheduled = config();
+        scheduled.setExecutionMethod("CRON");
+        scheduled.setTaskType(3);
+        scheduled.setCron("0 0 3 * * ?");
+        var policies = List.of("STOP", "IGNORE", "CONTINUE");
+        var modes = List.of(config(), scheduled, realtimeConfig());
+        for (var mode : modes) {
+            for (var policy : policies) {
+                mode.setErrorContinue(true);
+                mode.setDirtyDataStrategy(policy);
+                request.setConfig(mode);
+                service.saveStep(9L, request);
+            }
+        }
+        var writes = org.mockito.ArgumentCaptor.forClass(FullSyncWizardDO.class);
+        verify(mapper, times(9)).updateById(writes.capture());
+        for (int i = 0; i < writes.getAllValues().size(); i++) {
+            var saved = JsonUtils.parseObject(writes.getAllValues().get(i).getConfigJson(), FullSyncWizardConfigVO.class);
+            assertEquals(modes.get(i / policies.size()).getExecutionMethod(), saved.getExecutionMethod());
+            assertEquals(policies.get(i % policies.size()), saved.getDirtyDataStrategy());
+            assertTrue(saved.getErrorContinue());
+        }
+        verifyNoInteractions(planCompiler, runtime, cdcPrecheck);
+    }
+
+    @Test
     void validationOfRealtimeTaskReportsSourcePrerequisitesAndKeepsNoticesSeparate() {
         var wizard = draft();
         wizard.setConfigJson(JsonUtils.toJsonString(realtimeConfig()));

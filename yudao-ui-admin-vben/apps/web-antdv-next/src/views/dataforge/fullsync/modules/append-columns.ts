@@ -15,7 +15,7 @@ export function validateCreateComment(value: string): string {
   return '';
 }
 
-type AppendField = '名称' | '属性长度' | '小数位' | '数据类型' | '描述' | '默认值';
+type AppendField = '名称' | '小数位' | '属性长度' | '描述' | '数据类型' | '默认值';
 export function findAppendColumnIssue(columns: readonly FullSyncAppendColumn[] = [], product?: string) {
   const issue = (index: number, field: AppendField, message: string) => ({
     label: `第 ${index + 1} 个追加字段的${field}`, message,

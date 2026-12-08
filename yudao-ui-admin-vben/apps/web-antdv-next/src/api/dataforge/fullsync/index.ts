@@ -178,7 +178,7 @@ export interface FullSyncEngineCapability {
   autoCreateTargetProducts?: string[];
   periodicTargetProducts?: string[];
   targetsBySource?: Record<string, string[]>;
-  /** 部署了 CDC 启动器、可访问 Zeta 服务的 Worker 分组；为空时不能选择实时同步。 */
+  /** 部署了 CDC 启动器、可访问 Zeta 服务的 Worker 分组；为空时实时同步无法发布。 */
   realtimeWorkerGroups?: string[];
   /** 实时同步支持的方向：来源产品 → 可选目标产品。 */
   realtimeTargetsBySource?: Record<string, string[]>;
@@ -209,6 +209,15 @@ export function hasFullSyncInstanceHistory(wizard: Wizard) {
 }
 export function isPublishedFullSync(wizard: Wizard) {
   return wizard.status === 'SUBMITTED' && wizard.config.taskStatus === 1;
+}
+export function fullSyncPublicationLabel(wizard: Wizard) {
+  return {
+    DRAFT: '草稿',
+    FAILED: '提交失败',
+    SUBMITTED: isPublishedFullSync(wizard) ? '已发布' : '已下线',
+    SUBMITTING: '处理中',
+    UNKNOWN: '结果待核对',
+  }[wizard.status];
 }
 export function createDefaultConfig(): FullSyncConfig {
   return {
@@ -247,8 +256,8 @@ export function getWizardPage(params: WizardPageParams) {
 export function getFullSyncCapabilities() {
   return requestClient.get<FullSyncEngineCapability[]>(`${base}/capabilities`);
 }
-export function getWizard(id: Id) {
-  return requestClient.get<Wizard>(`${base}/${encodeURIComponent(String(id))}`);
+export function getWizard(id: Id, options?: { silentError?: boolean }) {
+  return requestClient.get<Wizard>(`${base}/${encodeURIComponent(String(id))}`, options);
 }
 export function createWizard(config: FullSyncConfig) {
   return requestClient.post<Wizard>(base, { step: 1, config });
@@ -259,10 +268,11 @@ export function saveWizardStep(
   config: FullSyncConfig,
   expectedRevision: Id,
 ) {
-  return requestClient.put<Wizard>(
-    `${base}/${encodeURIComponent(String(id))}/step`,
-    { id, step, config, expectedRevision },
-  );
+  const url = `${base}/${encodeURIComponent(String(id))}/step`;
+  const data = { id, step, config, expectedRevision };
+  return step === 4
+    ? requestClient.put<Wizard>(url, data, { silentError: true })
+    : requestClient.put<Wizard>(url, data);
 }
 export function deleteWizard(id: Id, expectedRevision: Id) {
   return requestClient.delete<boolean>(
@@ -273,12 +283,15 @@ export function deleteWizard(id: Id, expectedRevision: Id) {
 export function validateWizard(id: Id) {
   return requestClient.post<FullSyncValidation>(
     `${base}/${encodeURIComponent(String(id))}/validate`,
+    undefined,
+    { silentError: true },
   );
 }
-export function publishWizard(id: Id, expectedRevision: Id) {
+export function publishWizard(id: Id, expectedRevision: Id, options?: { silentError?: boolean }) {
   return requestClient.post<Wizard>(
     `${base}/${encodeURIComponent(String(id))}/submit`,
     { expectedRevision, trigger: false },
+    options,
   );
 }
 export function scheduleWizard(id: Id, expectedRevision: Id, enabled: boolean) {
@@ -303,6 +316,12 @@ export function runWizardOnce(id: Id, expectedRevision: Id) {
 export function offlineWizard(id: Id, expectedRevision: Id) {
   return requestClient.post<Wizard>(
     `${base}/${encodeURIComponent(String(id))}/offline`,
+    { expectedRevision },
+  );
+}
+export function unpublishWizard(id: Id, expectedRevision: Id) {
+  return requestClient.post<Wizard>(
+    `${base}/${encodeURIComponent(String(id))}/unpublish`,
     { expectedRevision },
   );
 }

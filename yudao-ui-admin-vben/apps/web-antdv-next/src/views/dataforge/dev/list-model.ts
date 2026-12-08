@@ -1,5 +1,7 @@
 import type { DataforgeDevApi } from '#/api/dataforge/dev';
 
+export { cronSummary } from '#/components/cron-tab/cron-summary';
+
 /** 周期编辑只使用字符串；接口空值在加载表单时规范化为 undefined。 */
 export type TaskFormModel = Omit<DataforgeDevApi.Task, 'cronExpression'> & {
   cronExpression?: string;
@@ -128,48 +130,6 @@ export function buildDirectoryTree(
       return matched || children.length > 0 ? [{ ...item, children }] : [];
     });
   return filter(roots);
-}
-
-export function cronSummary(value?: null | string) {
-  if (!value) return '未配置调度周期';
-  const [seconds, minutes, hours, day, month, week] = value.trim().split(/\s+/);
-  if (
-    seconds === '0' &&
-    minutes === '*' &&
-    hours === '*' &&
-    day === '*' &&
-    month === '*' &&
-    week === '?'
-  )
-    return '每分钟执行';
-  if (
-    seconds === '0' &&
-    minutes?.startsWith('0/') &&
-    hours === '*' &&
-    day === '*' &&
-    month === '*' &&
-    week === '?'
-  )
-    return `每 ${minutes.slice(2)} 分钟执行`;
-  if (
-    seconds === '0' &&
-    minutes === '0' &&
-    hours === '*' &&
-    day === '*' &&
-    month === '*' &&
-    week === '?'
-  )
-    return '每小时执行';
-  if (
-    seconds === '0' &&
-    /^\d+$/.test(minutes ?? '') &&
-    /^\d+$/.test(hours ?? '') &&
-    day === '*' &&
-    month === '*' &&
-    week === '?'
-  )
-    return `每天 ${hours!.padStart(2, '0')}:${minutes!.padStart(2, '0')} 执行`;
-  return value;
 }
 
 export const TASK_STATUS_OPTIONS = [

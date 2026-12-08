@@ -35,6 +35,7 @@ import {
 import {
   deleteWizard,
   FULL_SYNC_ENGINE_LABEL,
+  fullSyncPublicationLabel,
   getDatabaseOptions,
   getResponsibleUsers,
   getWizard,
@@ -43,14 +44,15 @@ import {
   hasFullSyncInstanceHistory,
   isPublishedFullSync,
   isRealtimeFullSync,
-  offlineWizard,
   publishWizard,
   reconcileWizard,
   runWizardOnce,
   scheduleWizard,
   streamWizard,
+  unpublishWizard,
 } from '#/api/dataforge/fullsync';
 import { ConnectionIcon } from '#/components/connection-icon';
+import { cronSummary } from '#/components/cron-tab/cron-summary';
 import ListPagination from '#/components/list-pagination/index.vue';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
@@ -99,10 +101,9 @@ function databaseInfo(id?: Id): Pick<DatabaseOption, 'iconPath' | 'name' | 'prod
     type: '未知类型',
   };
 }
-const creatorName = (id?: string) =>
-  users.value.find((user) => String(user.id) === id)?.nickname || id || '-';
-const creatorPhone = (id?: string) =>
-  users.value.find((user) => String(user.id) === id)?.mobile;
+const usersById = computed(() => new Map(users.value.map((user) => [String(user.id), user])));
+const creatorName = (id?: Id) => usersById.value.get(String(id))?.nickname || id?.toString();
+const creatorPhone = (id?: Id) => usersById.value.get(String(id))?.mobile;
 const editable = (row: Wizard) => ['DRAFT', 'FAILED'].includes(row.status);
 // 周期任务的开关控制 DolphinScheduler 调度，实时任务的开关控制启动和停止，两者使用不同的接口和权限。
 const canSchedule = (row: Wizard) => can('schedule') && isPublishedFullSync(row) &&
@@ -112,11 +113,9 @@ const pending = computed(() => !!pendingSchedule.value || !!pendingOperation.val
 const canRun = (row: Wizard) =>
   can('run') && isPublishedFullSync(row) && !isRealtimeFullSync(row) &&
   (row.dsInstanceId == null || row.repeatable === true);
-const canOffline = (row: Wizard) =>
-  can('release') && isPublishedFullSync(row) && !row.config.scheduleEnabled;
-const canRepublish = (row: Wizard) =>
-  can('release') && row.status === 'SUBMITTED' &&
-  row.config.taskStatus === 0 && row.dsWorkflowCode != null;
+const isOffline = (row: Wizard) =>
+  row.status === 'SUBMITTED' && row.config.taskStatus === 0 && row.dsWorkflowCode != null;
+const canPublish = (row: Wizard) => can('release') && (row.status === 'DRAFT' || isOffline(row));
 const canReconcile = (row: Wizard) => can('release') && row.status === 'UNKNOWN';
 const streamStatus = (row: Wizard) => streamInstances.value[String(row.id)];
 const streamEnded = (row: Wizard) => ['FAILURE', 'STOPPED', 'SUCCESS'].includes(streamStatus(row) ?? '');
@@ -126,6 +125,22 @@ const streamActive = (row: Wizard) => {
   const status = streamStatus(row);
   return status ? !streamEnded(row) : row.config.scheduleEnabled === true;
 };
+function unpublishUnavailable(row: Wizard) {
+  if (row.dsWorkflowCode == null) return '没有已发布的工作流';
+  if (row.config.scheduleEnabled) return isRealtimeFullSync(row) ? '请先停止实时同步' : '请先关闭周期调度';
+  if (isRealtimeFullSync(row) && streamActive(row)) return '请等待同步实例结束';
+  return '';
+}
+const canUnpublish = (row: Wizard) => can('release') &&
+  row.status === 'SUBMITTED' && !unpublishUnavailable(row);
+function publicationHint(row: Wizard) {
+  const status = fullSyncPublicationLabel(row);
+  const reason = isPublishedFullSync(row) && unpublishUnavailable(row);
+  if (reason) return `${status} · ${reason}`;
+  if (canPublish(row)) return `${status} · 点击发布`;
+  if (canUnpublish(row)) return `${status} · 点击取消发布`;
+  return status;
+}
 // 期望在运行但实例已经结束：同步因失败或外部停止而中断，可以从断点恢复。
 const canResume = (row: Wizard) => canStream(row) && row.config.scheduleEnabled === true && streamEnded(row);
 const canResync = (row: Wizard) => canStream(row) && !streamActive(row);
@@ -155,15 +170,14 @@ function streamLabel(row: Wizard) {
 }
 const scheduleText = (row: Wizard) => {
   if (isRealtimeFullSync(row)) return '实时同步';
-  return row.config.executionMethod === 'CRON' ? row.config.cron || '未配置调度周期' : '手动执行';
+  return row.config.executionMethod === 'CRON' ? cronSummary(row.config.cron) : '手动执行';
 };
-const wizardState = (row: Wizard) => ({
-  DRAFT: '草稿',
-  FAILED: '提交失败',
-  SUBMITTED: row.config.taskStatus === 1 ? '已上线' : '已下线',
-  SUBMITTING: '处理中',
-  UNKNOWN: '结果待核对',
-})[row.status] ?? row.status;
+function scheduleTitle(row: Wizard) {
+  const summary = scheduleText(row);
+  const cron = row.config.cron;
+  return row.config.executionMethod === 'CRON' && cron && summary !== cron
+    ? `${summary}（${cron}）` : summary;
+}
 const isToggling = (row: Wizard) => pendingSchedule.value?.id === String(row.id);
 const strategy = (value?: string) =>
   ({
@@ -171,7 +185,7 @@ const strategy = (value?: string) =>
     SERIAL_WAIT: '串行等待',
     SERIAL_DISCARD: '串行抛弃',
     SERIAL_PRIORITY: '串行优先',
-  })[value ?? 'PARALLEL'] || value;
+  })[value || 'SERIAL_WAIT'] || value;
 async function load() {
   if (!active.value || !can('query')) return;
   const current = request.begin();
@@ -295,16 +309,16 @@ async function toggle(
 }
 function performRuntimeAction(
   row: Wizard,
-  action: 'offline' | 'publish' | 'reconcile' | 'resume' | 'resync' | 'run',
+  action: 'publish' | 'reconcile' | 'resume' | 'resync' | 'run' | 'unpublish',
 ) {
   const operation = {
-    offline: {
-      allowed: canOffline, label: '下线', request: offlineWizard,
-      detail: '下线后无法发起新执行。', success: '任务已下线',
+    unpublish: {
+      allowed: canUnpublish, label: '取消发布', request: unpublishWizard,
+      detail: '任务将返回草稿，可重新编辑配置。', success: '已取消发布，任务已返回草稿',
     },
     publish: {
-      allowed: canRepublish, label: '重新发布', request: publishWizard,
-      detail: '重新上线已发布的配置，周期调度需单独开启。', success: '任务已重新发布',
+      allowed: canPublish, label: isOffline(row) ? '重新发布' : '发布', request: publishWizard,
+      detail: '将校验并发布当前配置。', success: '任务已发布',
     },
     reconcile: {
       allowed: canReconcile, label: '核对结果', request: reconcileWizard,
@@ -342,7 +356,11 @@ function performRuntimeAction(
       try {
         const updated = await operation.request(row.id, row.revision);
         if (scope.value !== capturedScope) return;
-        if (updated.status === 'SUBMITTED' || (action === 'reconcile' && updated.status !== 'UNKNOWN')) {
+        if (action === 'publish' || action === 'unpublish') {
+          const done = action === 'publish' ? isPublishedFullSync(updated) : updated.status === 'DRAFT';
+          if (done) message.success(operation.success);
+          else message.error(updated.lastError || `${operation.label}结果待核对，请查看最新任务状态。`);
+        } else if (updated.status === 'SUBMITTED' || (action === 'reconcile' && updated.status !== 'UNKNOWN')) {
           message.success(operation.success);
         }
       } catch {
@@ -355,7 +373,7 @@ function performRuntimeAction(
   });
 }
 function remove(items: Wizard[]) {
-  if (items.length === 0) return;
+  if (!items.length || pending.value || !can('delete') || !items.every(editable)) return;
   const capturedScope = scope.value;
   Modal.confirm({
     title: '删除整库同步任务',
@@ -364,10 +382,12 @@ function remove(items: Wizard[]) {
     okButtonProps: { danger: true },
     cancelText: '取消',
     async onOk() {
-      if (scope.value !== capturedScope || !can('delete')) return;
+      if (scope.value !== capturedScope || !can('delete') || pending.value) return;
+      const attempt = { id: items[0]!.id };
+      pendingOperation.value = attempt;
       try {
         for (const row of items) {
-          if (scope.value !== capturedScope) return;
+          if (scope.value !== capturedScope || !can('delete')) return;
           await deleteWizard(row.id, row.revision);
         }
         if (scope.value === capturedScope) {
@@ -382,6 +402,7 @@ function remove(items: Wizard[]) {
           selected.value = [];
           await load();
         }
+        if (pendingOperation.value === attempt) pendingOperation.value = undefined;
       }
     },
   });
@@ -400,25 +421,25 @@ const [Grid, gridApi] = useVbenVxeGrid<Wizard>({
         slots: { default: 'info' },
       },
       { field: 'link', title: '数据链路 (源 -> 目标)', minWidth: 370, slots: { default: 'link' } },
-      { field: 'state', title: '运行状态', width: 156, slots: { default: 'state' } },
+      { field: 'state', title: '运行状态', width: 148, align: 'left', slots: { default: 'state' } },
       {
         field: 'schedule',
         title: '策略与调度',
-        width: 120,
+        width: 208,
         align: 'left',
         slots: { default: 'schedule' },
       },
       {
         field: 'responsible',
         title: '责任人',
-        width: 100,
+        width: 116,
         align: 'left',
         slots: { default: 'responsible' },
       },
       {
         field: 'creator',
         title: '创建人',
-        width: 100,
+        width: 116,
         align: 'left',
         slots: { default: 'creator' },
       },
@@ -526,7 +547,7 @@ watch(
               <TableAction
                 :actions="[
                   { label: '新增', type: 'primary', icon: ACTION_ICON.ADD, ifShow: can('create'), onClick: () => openWizard() },
-                  { label: '批量删除', type: 'primary', danger: true, icon: ACTION_ICON.DELETE, ifShow: can('delete'), disabled: !selected.length, onClick: () => remove(rows.filter((row) => selected.includes(String(row.id)))) },
+                  { label: '批量删除', type: 'primary', danger: true, icon: ACTION_ICON.DELETE, ifShow: can('delete'), disabled: pending || !selected.length, onClick: () => remove(rows.filter((row) => selected.includes(String(row.id)))) },
                 ]"
               />
               <NativeVxeButton
@@ -582,12 +603,22 @@ watch(
                 </div>
               </template>
               <template #state="{ row }">
-                <div class="fs-state">
-                  任务状态: <span>{{ wizardState(row) }}</span>
-                </div>
-                <template v-if="isRealtimeFullSync(row)">
-                  <div class="fs-state">
-                    实时同步:
+                <div class="fs-cell-lines">
+                  <div class="fs-state" :title="publicationHint(row)">
+                    <span>任务状态:</span>
+                    <Switch
+                      :aria-label="`任务状态：${fullSyncPublicationLabel(row)}`"
+                      size="small"
+                      :checked="isPublishedFullSync(row)"
+                      :disabled="pending || !(isPublishedFullSync(row) ? canUnpublish(row) : canPublish(row))"
+                      @change="(checked) => performRuntimeAction(row, checked ? 'publish' : 'unpublish')"
+                    />
+                    <span v-if="row.status === 'FAILED' || row.status === 'SUBMITTING' || row.status === 'UNKNOWN'" class="fs-state-note">
+                      {{ fullSyncPublicationLabel(row) }}
+                    </span>
+                  </div>
+                  <div v-if="isRealtimeFullSync(row)" class="fs-state">
+                    <span>实时同步:</span>
                     <Switch
                       aria-label="实时同步"
                       size="small"
@@ -596,50 +627,43 @@ watch(
                       :disabled="pending || !canStream(row)"
                       @change="(value) => toggle(row, Boolean(value))"
                     />
+                    <span v-if="isPublishedFullSync(row)" class="fs-state-note">{{ streamLabel(row) }}</span>
                   </div>
-                  <div v-if="isPublishedFullSync(row)" class="fs-state">
-                    运行状态: <span>{{ streamLabel(row) }}</span>
+                  <div
+                    v-else
+                    class="fs-state"
+                    :title="row.config.executionMethod === 'CRON' ? undefined : '手动执行任务无需开启调度'"
+                  >
+                    <span>调度状态:</span>
+                    <Switch
+                      aria-label="调度状态"
+                      size="small"
+                      :checked="row.config.executionMethod === 'CRON' && row.config.scheduleEnabled === true"
+                      :loading="isToggling(row)"
+                      :disabled="pending || !canSchedule(row)"
+                      @change="(value) => toggle(row, Boolean(value))"
+                    />
                   </div>
-                </template>
-                <div
-                  v-else
-                  class="fs-state"
-                  :title="
-                    row.config.executionMethod === 'CRON'
-                      ? undefined
-                      : '手动执行任务无需开启调度'
-                  "
-                >
-                  调度状态:
-                  <Switch
-                    aria-label="调度状态"
-                    size="small"
-                    :checked="
-                      row.config.executionMethod === 'CRON' &&
-                      row.config.scheduleEnabled === true
-                    "
-                    :loading="isToggling(row)"
-                    :disabled="pending || !canSchedule(row)"
-                    @change="(value) => toggle(row, Boolean(value))"
-                  />
                 </div>
               </template>
               <template #schedule="{ row }">
-                <div>{{ strategy(row.config.executionStrategy) }}</div>
-                <div class="fs-schedule">
-                  <ReferenceIcon name="clock" />{{ scheduleText(row) }}
+                <div class="fs-cell-lines">
+                  <span>{{ strategy(row.config.executionStrategy) }}</span>
+                  <div class="fs-schedule" :title="scheduleTitle(row)">
+                    <ReferenceIcon name="clock" /><span>{{ scheduleText(row) }}</span>
+                  </div>
                 </div>
               </template>
               <template #responsible="{ row }">
-                <div>{{ row.config.responsibleName || '-' }}</div>
-                <div class="fs-second-line">
-                  {{ row.config.responsiblePhone || '-' }}
+                <div class="fs-cell-lines fs-contact">
+                  <span :title="row.config.responsibleName">{{ row.config.responsibleName || '—' }}</span>
+                  <span :title="row.config.responsiblePhone">{{ row.config.responsiblePhone || '—' }}</span>
                 </div>
               </template>
               <template #creator="{ row }">
-                <div>{{ creatorName(row.creator) }}</div>
-                <div v-if="creatorPhone(row.creator)" class="fs-second-line">
-                  {{ creatorPhone(row.creator) }}
+                <div class="fs-cell-lines fs-contact">
+                  <span :title="creatorName(row.creator)">{{ creatorName(row.creator) || '—' }}</span>
+                  <span :title="creatorPhone(row.creator)">{{ creatorPhone(row.creator) || '—' }}</span>
                 </div>
               </template>
               <template #createTime="{ row }">
@@ -664,7 +688,7 @@ watch(
                       type: 'link',
                       icon: ACTION_ICON.CONFIG,
                       ifShow: can('update'),
-                      disabled: !editable(row),
+                      disabled: pending || !editable(row),
                       onClick: () => openWizard(row),
                     },
                   ]"
@@ -701,22 +725,6 @@ watch(
                       onClick: () => details(row, 'instances'),
                     },
                     {
-                      label: '下线',
-                      type: 'link',
-                      icon: 'lucide:circle-arrow-down',
-                      ifShow: can('release') && isPublishedFullSync(row),
-                      disabled: pending || !canOffline(row),
-                      onClick: () => performRuntimeAction(row, 'offline'),
-                    },
-                    {
-                      label: '重新发布',
-                      type: 'link',
-                      icon: ACTION_ICON.PUBLISH,
-                      ifShow: canRepublish(row),
-                      disabled: pending,
-                      onClick: () => performRuntimeAction(row, 'publish'),
-                    },
-                    {
                       label: '核对结果',
                       type: 'link',
                       icon: ACTION_ICON.AUDIT,
@@ -730,7 +738,7 @@ watch(
                       danger: true,
                       icon: ACTION_ICON.DELETE,
                       ifShow: can('delete'),
-                      disabled: !editable(row),
+                      disabled: pending || !editable(row),
                       onClick: () => remove([row]),
                     },
                   ]"

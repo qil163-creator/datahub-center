@@ -129,6 +129,12 @@ public class FullSyncWizardService {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
         FullSyncWizardConfigVO config = requestConfig(req.getConfig());
+        if (old.getDsWorkflowCode() != null) {
+            var prior = parseConfig(old);
+            if (Objects.equals(prior.getTargetDatabaseId(), config.getTargetDatabaseId())) {
+                config.setNativeCreateTargets(prior.getNativeCreateTargets());
+            }
+        }
         validateStep(config, req.getStep());
         FullSyncWizardDO update = new FullSyncWizardDO();
         update.setId(id);
@@ -157,6 +163,9 @@ public class FullSyncWizardService {
         try {
             validateStep(config, 4);
             var plan = planCompiler.compile(id, config);
+            if ("IGNORE".equals(config.getDirtyDataStrategy())) {
+                notices.add("仅跳过 Doris Stream Load 拒绝的行，符合条件的行仍写入目标表。来源读取或连接失败时按表级错误策略处理。");
+            }
             var sourceTables = databaseService.getTableList(config.getSourceDatabaseId());
             sourceCount = sourceTables == null ? 0 : sourceTables.size();
             if (plan.realtime()) {
@@ -193,16 +202,29 @@ public class FullSyncWizardService {
         var config = parseConfig(current);
         validateStep(config, 4);
         var plan = compile(id, config);
-        if (current.getDsWorkflowCode() != null) {
+        boolean reviseDefinition = STATUS_DRAFT.equals(current.getStatus()) && current.getDsWorkflowCode() != null;
+        if (reviseDefinition) {
+            if (!Objects.equals(current.getDsProjectCode(), plan.projectCode())) {
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "原工作流属于其他调度项目，请核对项目配置");
+            }
+            requireInactive(current);
+            if (runtime.online(current)) {
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "原工作流已在调度器上线，请先核对发布状态");
+            }
+        } else if (current.getDsWorkflowCode() != null) {
             requireFrozenPlan(current, config, plan);
             if (STATUS_SUBMITTED.equals(current.getStatus()) && config.getTaskStatus() == 1) {
                 return toResp(current, List.of());
             }
         }
         requireCdcReady(plan, config);
+        config.setNativePlanFingerprint(plan.fingerprint());
+        boolean newCheckpointRequired = reviseDefinition && plan.realtime()
+                && current.getStreamRunNo() != null && current.getStreamRunNo() > 0
+                && !runtime.matchesWorkflowPlan(current, config);
         var prepared = transactionTemplate.execute(status -> {
-            var row = begin(id, expected, "PUBLISH", STATUS_DRAFT, STATUS_SUBMITTED);
-            config.setNativePlanFingerprint(plan.fingerprint());
+            var row = begin(id, expected, reviseDefinition ? "REVISE" : "PUBLISH", STATUS_DRAFT, STATUS_SUBMITTED);
+            if (newCheckpointRequired) row.setStreamBaseRunNo(0);
             config.setNativePlanRepeatable(plan.repeatable());
             config.setNativeCreateTargets(plan.createTargets().isEmpty() ? null : plan.createTargets());
             config.setTaskStatus(0);
@@ -218,6 +240,8 @@ public class FullSyncWizardService {
             if (prepared.getDsWorkflowCode() == null) {
                 prepared.setDsWorkflowCode(runtime.createWorkflow(prepared, config, plan.nodes(), plan.environmentCode()));
                 persistRemoteReferences(prepared);
+            } else if (reviseDefinition) {
+                runtime.updateWorkflow(prepared, config, plan.nodes(), plan.environmentCode());
             }
             runtime.release(prepared, true);
             if (!runtime.online(prepared)) {
@@ -254,6 +278,8 @@ public class FullSyncWizardService {
             Integer scheduleId = existing.id();
             if (enable && scheduleId == null) {
                 scheduleId = runtime.createSchedule(prepared, config, environment);
+            } else if (enable && !existing.online()) {
+                runtime.updateSchedule(prepared, scheduleId, config, environment);
             }
             if (scheduleId != null) {
                 prepared.setDsScheduleId(scheduleId);
@@ -325,6 +351,10 @@ public class FullSyncWizardService {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "实时同步已在运行或正在停止，请刷新后查看");
         }
         boolean reset = Boolean.TRUE.equals(request.getReset());
+        if (!reset && current.getStreamRunNo() != null && current.getStreamRunNo() > 0
+                && Integer.valueOf(0).equals(current.getStreamBaseRunNo())) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "实时同步配置已变更，请在更多菜单选择「重新同步」以使用新的断点");
+        }
         var prepared = transactionTemplate.execute(status -> {
             var row = begin(id, request.getExpectedRevision(), "STREAM_ON", STATUS_SUBMITTED);
             int run = (row.getStreamRunNo() == null ? 0 : row.getStreamRunNo()) + 1;
@@ -397,6 +427,43 @@ public class FullSyncWizardService {
         return get(id);
     }
 
+    public FullSyncWizardRespVO unpublish(Long id, FullSyncWizardCommandReqVO request) {
+        var current = require(id);
+        checkCommandRevision(current, request.getExpectedRevision());
+        if (!STATUS_SUBMITTED.equals(current.getStatus()) || current.getDsWorkflowCode() == null) {
+            throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
+        }
+        var config = parseConfig(current);
+        if (Boolean.TRUE.equals(config.getScheduleEnabled())) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, realtime(config)
+                    ? "请先停止实时同步，再取消发布" : "请先关闭周期调度，再取消发布");
+        }
+        requireInactive(current);
+        var prepared = prepareControl(id, request, "UNPUBLISH");
+        try {
+            if (runtime.online(prepared)) {
+                runtime.release(prepared, false);
+            }
+            if (runtime.online(prepared)) {
+                throw new IllegalStateException("DS 尚未确认取消发布");
+            }
+            requireInactive(prepared);
+            completeAsDraft(prepared, config, STATUS_SUBMITTING);
+        } catch (RuntimeException failure) {
+            throw uncertain(prepared, failure);
+        }
+        return get(id);
+    }
+
+    private void requireInactive(FullSyncWizardDO row) {
+        if (runtime.findSchedule(row).online()) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请先关闭该工作流的周期调度");
+        }
+        if (!activeInstances(row).isEmpty()) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "还有未结束的同步实例，请在实例结束后重试");
+        }
+    }
+
     /** 以远端真实工作流、调度记录及唯一启动参数处理未知回执，不重新执行写操作。 */
     public FullSyncWizardRespVO reconcile(Long id, FullSyncWizardCommandReqVO request) {
         var row = require(id);
@@ -434,6 +501,14 @@ public class FullSyncWizardService {
                 // 超过等待时间仍查不到实例，说明这次启动没有生效；下次启动换新的序号，断点链不受影响。
             }
             boolean online = runtime.online(row);
+            if (("UNPUBLISH".equals(action) || "REVISE".equals(action)) && !online) {
+                requireInactive(row);
+                completeAsDraft(row, config, row.getStatus());
+                return get(id);
+            }
+            if ("REVISE".equals(action) && !runtime.matchesWorkflowPlan(row, config)) {
+                throw new IllegalStateException("尚未确认已发布的是当前配置");
+            }
             boolean active;
             if (realtime) {
                 // 实时任务没有 DS 定时调度，是否在运行只看有没有未进入停止流程的活动实例。
@@ -457,7 +532,7 @@ public class FullSyncWizardService {
 
     private boolean knownOutcome(String action, boolean online, boolean scheduleOnline) {
         return switch (action) {
-            case "PUBLISH" -> online;
+            case "PUBLISH", "REVISE", "UNPUBLISH" -> online;
             case "OFFLINE" -> !online && !scheduleOnline;
             case "SCHEDULE_ON" -> online && scheduleOnline;
             case "SCHEDULE_OFF" -> !scheduleOnline;
@@ -740,10 +815,22 @@ public class FullSyncWizardService {
     }
 
     private void complete(FullSyncWizardDO row, FullSyncWizardConfigVO config, String previousStatus) {
+        complete(row, config, previousStatus, STATUS_SUBMITTED);
+    }
+
+    private void completeAsDraft(FullSyncWizardDO row, FullSyncWizardConfigVO config, String previousStatus) {
+        config.setTaskStatus(0);
+        config.setScheduleEnabled(false);
+        config.setNativePlanFingerprint(null);
+        config.setNativePlanRepeatable(null);
+        complete(row, config, previousStatus, STATUS_DRAFT);
+    }
+
+    private void complete(FullSyncWizardDO row, FullSyncWizardConfigVO config, String previousStatus, String newStatus) {
         transactionTemplate.executeWithoutResult(status -> {
             var current = requireForUpdate(row.getId());
             requireOperation(current, row, previousStatus);
-            current.setStatus(STATUS_SUBMITTED);
+            current.setStatus(newStatus);
             current.setRevision(row.getRevision() + 1);
             current.setConfigJson(JsonUtils.toJsonString(config));
             current.setDsWorkflowCode(row.getDsWorkflowCode());

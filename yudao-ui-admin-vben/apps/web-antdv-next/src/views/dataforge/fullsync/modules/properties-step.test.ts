@@ -39,18 +39,41 @@ function mount(initial: Partial<FullSyncConfig> = {}) {
   return config;
 }
 
-it('仅允许保存实际支持的异常策略，也可纠正旧草稿中的其他策略', async () => {
+it('两组策略均可切换，保留已保存的选项及另一组的配置', async () => {
   const config = mount({ errorContinue: true, dirtyDataStrategy: 'IGNORE' });
-  for (const group of host.querySelectorAll('.fws-policy-options')) {
-    const radios = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
-    const enabled = radios.filter((radio) => !radio.disabled);
-    expect(enabled).toHaveLength(1);
-    expect(enabled[0]?.closest('label')?.textContent).toContain('停止任务');
-    enabled[0]!.click();
-    await nextTick();
+  const options = (group: string) => [...host.querySelectorAll<HTMLInputElement>(
+    `[aria-labelledby="fws-policy-${group}"] input[type="radio"]`,
+  )];
+  const [errorContinue, errorStop] = options('error');
+  const [dirtyIgnore, dirtyStop, dirtyContinue] = options('dirty');
+  expect(errorContinue!.checked).toBe(true);
+  expect(dirtyIgnore!.checked).toBe(true);
+  expect([...options('error'), ...options('dirty')].every((option) => !option.disabled)).toBe(true);
+  errorStop!.click();
+  await nextTick();
+  expect(config.value).toMatchObject({ errorContinue: false, dirtyDataStrategy: 'IGNORE' });
+  errorContinue!.click();
+  await nextTick();
+  for (const [radio, value] of [[dirtyStop!, 'STOP'], [dirtyContinue!, 'CONTINUE'], [dirtyIgnore!, 'IGNORE']] as const) {
+    radio.click();
+    await vi.waitFor(() => expect(config.value).toMatchObject({ errorContinue: true, dirtyDataStrategy: value }));
   }
-  expect(config.value.errorContinue).toBe(false);
-  expect(config.value.dirtyDataStrategy).toBe('STOP');
+});
+
+it('Cron 草稿回显已保存的表达式，切换回来还原编辑中的表达式', async () => {
+  const config = mount({ executionMethod: 'CRON', taskType: 3, cron: '0 15 9 * * ?' });
+  const cron = () => host.querySelector<HTMLInputElement>('#fws-cron')!;
+  expect(cron().value).toBe('0 15 9 * * ?');
+  cron().value = '0 30 10 * * ?';
+  cron().dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect(config.value.cron).toBe('0 30 10 * * ?'));
+  const method = (label: string) => [...host.querySelectorAll('[aria-labelledby="fws-method-label"] label')]
+    .find((item) => item.textContent?.trim() === label)!.querySelector('input')!;
+  method('实时同步（CDC）').click();
+  await vi.waitFor(() => expect(config.value).toMatchObject({ executionMethod: 'REALTIME', cron: '' }));
+  expect(cron()).toBeNull();
+  method('周期执行（Cron）').click();
+  await vi.waitFor(() => expect(cron().value).toBe('0 30 10 * * ?'));
 });
 
 it('按后端默认值显示批次大小，修改后可在批任务和实时任务间保留', async () => {

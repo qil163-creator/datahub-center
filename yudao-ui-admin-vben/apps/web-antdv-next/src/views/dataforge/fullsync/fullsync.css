@@ -244,29 +244,37 @@
   background: #f0f6ff;
 }
 
-.fs-state {
-  display: flex;
+.fs-cell-lines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: 20px;
   gap: 6px;
   align-items: center;
-  padding-inline-start: 20px;
-  white-space: nowrap;
+  line-height: 20px;
 }
 
-.fs-state + .fs-state {
-  margin-top: 10px;
-}
-
-.fs-schedule,
-.fs-second-line {
+.fs-state,
+.fs-schedule {
   display: flex;
   gap: 5px;
   align-items: center;
-  margin-top: 12px;
+  white-space: nowrap;
 }
 
-.fs-schedule {
-  overflow-wrap: anywhere;
-  white-space: normal;
+.fs-state-note,
+.fs-schedule > span,
+.fs-contact > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fs-state-note {
+  color: hsl(var(--muted-foreground));
+}
+
+.fs-contact {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .fs-link {

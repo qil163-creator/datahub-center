@@ -18,6 +18,10 @@ const harness = vi.hoisted(() => ({
   stream: vi.fn(),
   instance: vi.fn(),
   run: vi.fn(),
+  publish: vi.fn(),
+  unpublish: vi.fn(),
+  error: vi.fn(),
+  success: vi.fn(),
   remove: vi.fn(),
   clear: vi.fn(),
   push: vi.fn(),
@@ -29,19 +33,17 @@ vi.mock('@vben/common-ui', () => ({
 }));
 vi.mock('@vben/icons', () => ({ IconifyIcon: defineComponent({ setup: () => () => h('i') }) }));
 vi.mock('@vben/utils', () => ({ formatDate: () => '-' }));
+vi.mock('#/api/request', () => ({ requestClient: {} }));
 vi.mock('./use-scope', () => ({
   useFullSyncScope: () => ({ active: ref(true), scope: ref('session') }),
 }));
 vi.mock('#/hooks/use-object-request', () => ({
   useObjectRequest: () => ({ begin: () => () => true }),
 }));
-vi.mock('#/api/dataforge/fullsync', () => ({
-  FULL_SYNC_ENGINE_LABEL: 'SeaTunnel Zeta',
-  hasFullSyncInstanceHistory: (task: { dsWorkflowCode?: string }) => task.dsWorkflowCode != null,
-  isPublishedFullSync: (row: any) => row.status === 'SUBMITTED' && row.config.taskStatus === 1,
-  isRealtimeFullSync: (row: any) => row.config.executionMethod === 'REALTIME',
-  offlineWizard: vi.fn(),
-  publishWizard: vi.fn(),
+vi.mock('#/api/dataforge/fullsync', async (importOriginal) => ({
+  ...await importOriginal<typeof import('#/api/dataforge/fullsync')>(),
+  publishWizard: harness.publish,
+  unpublishWizard: harness.unpublish,
   reconcileWizard: vi.fn(),
   runWizardOnce: harness.run,
   scheduleWizard: harness.schedule,
@@ -78,7 +80,7 @@ vi.mock('antdv-next', () => {
   return {
     Alert: Container, Button, Dropdown: Container, Input: Container, Menu: Container,
     MenuItem: Button, Select: Container, Switch, Tooltip: Container,
-    message: { success: vi.fn() },
+    message: { success: harness.success, error: harness.error },
     Modal: { confirm: (options: any) => { harness.confirm = options; } },
   };
 });
@@ -99,6 +101,7 @@ vi.mock('#/adapter/vxe-table', async () => {
             props.tableData.map((row) => slots.info?.({ row })),
             props.tableData.map((row) => slots.link?.({ row })),
             props.tableData.map((row) => slots.state?.({ row })),
+            props.tableData.map((row) => h('div', { class: 'test-strategy' }, slots.schedule?.({ row }))),
             props.tableData.map((row) =>
               h('div', { class: 'test-row-actions' }, slots.actions?.({ row })),
             ),
@@ -141,7 +144,13 @@ const started = { ...realtime, dsInstanceId: 901, config: { ...realtime.config, 
 const stopped = { ...started, config: { ...started.config, scheduleEnabled: false } };
 
 function stateSwitch(label: string) {
-  return host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+  return host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="${label}"]`)!;
+}
+function expectPublication(label: string, checked: boolean) {
+  const control = stateSwitch('任务状态');
+  expect(control.getAttribute('aria-checked')).toBe(String(checked));
+  expect(control.getAttribute('aria-label')).toContain(label);
+  expect(control.closest('.fs-state')?.getAttribute('title')).toContain(label);
 }
 function menu() {
   return [...host.querySelectorAll<HTMLButtonElement>('[data-more-action]')].map((item) => item.textContent);
@@ -177,6 +186,33 @@ describe('整库同步列表列布局', () => {
     expect(harness.options.gridOptions.columns).toContainEqual(
       expect.objectContaining({ field, align: 'left' }),
     );
+  });
+  it('策略与调度展示中文执行策略、每日执行时间，并可查看原始 Cron', async () => {
+    const cron = '0 15 9 * * ?';
+    harness.page.mockResolvedValue({ list: [{
+      ...published, config: { ...published.config, cron, executionStrategy: 'SERIAL_WAIT' },
+    }], total: 1 });
+    await refresh();
+    const cell = host.querySelector('.test-strategy')!;
+    expect(cell.textContent).toContain('串行等待');
+    const schedule = cell.querySelector('.fs-schedule')!;
+    expect(schedule.textContent).toContain('每天 09:15 执行');
+    expect(schedule.getAttribute('title')).toContain('每天 09:15 执行');
+    expect(schedule.getAttribute('title')).toContain(cron);
+  });
+  it('复杂 Cron 原样保留，手动和实时任务显示各自的执行方式', async () => {
+    const cron = '0 0 8 ? * MON-FRI';
+    harness.page.mockResolvedValue({ list: [
+      { ...published, config: { ...published.config, cron } },
+      { ...published, id: '2', config: { ...published.config, cron, executionMethod: 'MANUAL' } },
+      { ...realtime, id: '3' },
+    ], total: 3 });
+    await refresh();
+    const [periodic, manual, stream] = host.querySelectorAll('.test-strategy');
+    expect(periodic?.querySelector('.fs-schedule')?.getAttribute('title')).toContain(cron);
+    expect(manual?.textContent).toContain('手动执行');
+    expect(manual?.textContent).not.toContain(cron);
+    expect(stream?.textContent).toContain('实时同步');
   });
 });
 
@@ -218,7 +254,7 @@ describe('整库同步列表数据链路', () => {
 
 describe('整库同步列表运行状态', () => {
   it('已发布的 SeaTunnel 周期任务通过实际调度接口开关', async () => {
-    const task = published;
+    const task = { ...published, dsWorkflowCode: '501' };
     const scheduled = {
       ...task,
       config: { ...task.config, scheduleEnabled: true },
@@ -232,7 +268,8 @@ describe('整库同步列表运行状态', () => {
     await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
     await nextTick();
 
-    expect(stateSwitch('任务状态')).toBeNull();
+    expectPublication('已发布', true);
+    expect(stateSwitch('任务状态').disabled).toBe(false);
     stateSwitch('调度状态').click();
     await nextTick();
     expect(stateSwitch('调度状态').getAttribute('aria-busy')).toBe('true');
@@ -241,12 +278,26 @@ describe('整库同步列表运行状态', () => {
       expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('true');
     });
     expect(harness.schedule).toHaveBeenCalledWith(row.id, row.revision, true);
+    expect(stateSwitch('任务状态').disabled).toBe(true);
+    expect(stateSwitch('任务状态').closest('.fs-state')?.getAttribute('title')).toContain('请先关闭周期调度');
     expect(harness.save).not.toHaveBeenCalled();
+    expect(harness.unpublish).not.toHaveBeenCalled();
+    expect(harness.run).not.toHaveBeenCalled();
   });
   it('草稿不能开启调度', () => {
-    expect(stateSwitch('任务状态')).toBeNull();
+    expectPublication('草稿', false);
+    expect(stateSwitch('任务状态').disabled).toBe(false);
     expect(stateSwitch('调度状态').disabled).toBe(true);
     expect(harness.save).not.toHaveBeenCalled();
+    expect(harness.schedule).not.toHaveBeenCalled();
+  });
+  it('缺少调度权限时仍可取消发布，周期调度开关不可用', async () => {
+    harness.hasAccess.mockImplementation((codes) => !codes.includes('dataforge:full-sync:schedule'));
+    harness.page.mockResolvedValue({ list: [{ ...published, dsWorkflowCode: '501' }], total: 1 });
+    await refresh();
+    expect(stateSwitch('任务状态').disabled).toBe(false);
+    expect(stateSwitch('调度状态').disabled).toBe(true);
+    stateSwitch('调度状态').click();
     expect(harness.schedule).not.toHaveBeenCalled();
   });
 
@@ -302,8 +353,10 @@ describe('整库同步列表实时同步', () => {
     await refresh();
 
     expect(stateSwitch('调度状态')).toBeNull();
-    expect(host.textContent).toContain('未启动');
-    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    expectPublication('已发布', true);
+    expect(host.querySelectorAll('.fs-state')).toHaveLength(2);
+    expect(stateSwitch('实时同步').closest('.fs-state')?.textContent).toContain('未启动');
+    expect(menu()).toEqual(['重新同步', '同步实例', '删除任务']);
     expect(harness.instance).not.toHaveBeenCalled();
     stateSwitch('实时同步').click();
     await vi.waitFor(() => expect(stateSwitch('实时同步').getAttribute('aria-checked')).toBe('true'));
@@ -315,7 +368,7 @@ describe('整库同步列表实时同步', () => {
     expect(harness.instance).toHaveBeenCalledWith(row.id, 901, { silentError: true });
   });
 
-  it('运行中的实时任务关闭开关即停止，运行和停止期间不能重新同步或下线', async () => {
+  it('运行中的实时任务关闭开关即停止，运行和停止期间不能重新同步或取消发布', async () => {
     harness.page.mockResolvedValue({ list: [started], total: 1 });
     harness.detail.mockResolvedValue(started);
     harness.stream.mockImplementation(async () => {
@@ -325,9 +378,10 @@ describe('整库同步列表实时同步', () => {
     });
     await refresh();
     await vi.waitFor(() => expect(host.textContent).toContain('运行中'));
-    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    expect(menu()).toEqual(['重新同步', '同步实例', '删除任务']);
     expect(menuItem('重新同步').disabled).toBe(true);
-    expect(menuItem('下线').disabled).toBe(true);
+    expect(stateSwitch('任务状态').disabled).toBe(true);
+    expect(stateSwitch('任务状态').closest('.fs-state')?.getAttribute('title')).toContain('请先停止实时同步');
 
     stateSwitch('实时同步').click();
     await vi.waitFor(() => expect(stateSwitch('实时同步').getAttribute('aria-checked')).toBe('false'));
@@ -335,7 +389,7 @@ describe('整库同步列表实时同步', () => {
     expect(harness.stream).toHaveBeenCalledWith(row.id, row.revision, false);
     await vi.waitFor(() => expect(host.textContent).toContain('停止中'));
     expect(menuItem('重新同步').disabled).toBe(true);
-    expect(menuItem('下线').disabled).toBe(false);
+    expect(stateSwitch('任务状态').disabled).toBe(true);
   });
 
   it('停止过程中定时刷新实例状态，实例结束后显示已停止并允许重新同步', async () => {
@@ -364,7 +418,7 @@ describe('整库同步列表实时同步', () => {
     await refresh();
     await vi.waitFor(() => expect(host.textContent).toContain('已中断'));
 
-    expect(menu()).toEqual(['恢复运行', '重新同步', '同步实例', '下线', '删除任务']);
+    expect(menu()).toEqual(['恢复运行', '重新同步', '同步实例', '删除任务']);
     expect(stateSwitch('实时同步').getAttribute('aria-checked')).toBe('true');
     menuItem('恢复运行').click();
     expect(harness.stream).not.toHaveBeenCalled();
@@ -386,7 +440,7 @@ describe('整库同步列表实时同步', () => {
     await refresh();
     await vi.waitFor(() => expect(host.textContent).toContain('已停止'));
 
-    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    expect(menu()).toEqual(['重新同步', '同步实例', '删除任务']);
     menuItem('重新同步').click();
     expect(harness.confirm.content).toContain(warning);
     expect(harness.stream).not.toHaveBeenCalled();
@@ -403,7 +457,7 @@ describe('整库同步列表实时同步', () => {
     await nextTick();
 
     expect(host.textContent).toContain('已启动');
-    expect(menu()).toEqual(['重新同步', '同步实例', '下线', '删除任务']);
+    expect(menu()).toEqual(['重新同步', '同步实例', '删除任务']);
     expect(menuItem('重新同步').disabled).toBe(true);
     expect(stateSwitch('实时同步').disabled).toBe(false);
   });
@@ -416,7 +470,7 @@ describe('整库同步列表实时同步', () => {
     await vi.waitFor(() => expect(host.textContent).toContain('已停止'));
 
     expect(stateSwitch('实时同步').disabled).toBe(true);
-    expect(menu()).toEqual(['同步实例', '下线', '删除任务']);
+    expect(menu()).toEqual(['同步实例', '删除任务']);
     stateSwitch('实时同步').click();
     await nextTick();
     expect(harness.stream).not.toHaveBeenCalled();
@@ -436,19 +490,102 @@ describe('整库同步列表实时同步', () => {
     expect(harness.schedule).not.toHaveBeenCalled();
   });
 
-  it('未上线的实时任务不显示运行状态，开关不可用', async () => {
+  it('历史已下线的实时任务通过任务状态开关重新发布，保留同步实例且不启动同步', async () => {
     const offline = { ...realtime, config: { ...realtime.config, taskStatus: 0 } };
     harness.page.mockResolvedValue({ list: [offline], total: 1 });
     await refresh();
 
     expect(stateSwitch('实时同步').disabled).toBe(true);
     expect(host.textContent).not.toContain('运行状态');
-    expect(menu()).toEqual(['同步实例', '重新发布', '删除任务']);
+    expect(menu()).toEqual(['同步实例', '删除任务']);
+    expectPublication('已下线', false);
+    expect(menuItem('删除任务').disabled).toBe(true);
     expect(harness.instance).not.toHaveBeenCalled();
+    stateSwitch('任务状态').click();
+    expect(harness.confirm.okText).toBe('重新发布');
+    expect(harness.publish).not.toHaveBeenCalled();
+    harness.publish.mockResolvedValueOnce(realtime);
+    harness.page.mockResolvedValue({ list: [realtime], total: 1 });
+    await harness.confirm.onOk();
+    await nextTick();
+    expect(harness.publish).toHaveBeenCalledExactlyOnceWith(offline.id, offline.revision);
+    expectPublication('已发布', true);
+    expect(stateSwitch('实时同步').getAttribute('aria-checked')).toBe('false');
+    expect(harness.stream).not.toHaveBeenCalled();
+    expect(harness.schedule).not.toHaveBeenCalled();
   });
 });
 
 describe('整库同步列表行操作', () => {
+  it('通过任务状态开关确认发布及取消发布，任务按服务端状态切换且不启动同步', async () => {
+    const released = { ...published, dsWorkflowCode: '88', revision: '9007199254740995' };
+    const restored = { ...row, dsWorkflowCode: released.dsWorkflowCode, revision: '9007199254740996' };
+    const edit = () => host.querySelector<HTMLButtonElement>('[data-row-action="配置"]')!;
+    expectPublication('草稿', false);
+    expect(edit().disabled).toBe(false);
+    stateSwitch('任务状态').click();
+    expect(harness.confirm.title).toContain('发布');
+    expectPublication('草稿', false);
+    expect(harness.publish).not.toHaveBeenCalled();
+    let release!: (result: typeof released) => void;
+    harness.publish.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const submission = harness.confirm.onOk();
+    await nextTick();
+    expect(stateSwitch('任务状态').disabled).toBe(true);
+    expect(edit().disabled).toBe(true);
+    await harness.confirm.onOk();
+    expect(harness.publish).toHaveBeenCalledExactlyOnceWith(row.id, row.revision);
+    harness.page.mockResolvedValue({ list: [released], total: 1 });
+    release(released);
+    await submission;
+    await nextTick();
+    expect(harness.success).toHaveBeenCalledWith('任务已发布');
+    expectPublication('已发布', true);
+    expect(edit().disabled).toBe(true);
+    expect(menuItem('删除任务').disabled).toBe(true);
+    expect(menu()).toEqual(['执行一次', '同步实例', '删除任务']);
+    stateSwitch('任务状态').click();
+    expect(harness.confirm.title).toContain('取消发布');
+    expect(harness.unpublish).not.toHaveBeenCalled();
+    harness.unpublish.mockResolvedValueOnce(restored);
+    harness.page.mockResolvedValue({ list: [restored], total: 1 });
+    await harness.confirm.onOk();
+    await nextTick();
+    expect(harness.unpublish).toHaveBeenCalledExactlyOnceWith(row.id, released.revision);
+    expect(harness.success).toHaveBeenCalledWith('已取消发布，任务已返回草稿');
+    expectPublication('草稿', false);
+    expect(edit().disabled).toBe(false);
+    expect(menuItem('删除任务').disabled).toBe(false);
+    expect(menu()).toEqual(['同步实例', '删除任务']);
+    expect(harness.run).not.toHaveBeenCalled();
+    expect(harness.stream).not.toHaveBeenCalled();
+    expect(harness.schedule).not.toHaveBeenCalled();
+  });
+
+  it('撤销发布权限后确认不提交，重新读取列表后禁用任务状态开关', async () => {
+    stateSwitch('任务状态').click();
+    harness.hasAccess.mockImplementation((codes) => !codes.includes('dataforge:full-sync:release'));
+    await harness.confirm.onOk();
+    expect(harness.publish).not.toHaveBeenCalled();
+    harness.page.mockResolvedValue({ list: [{ ...row }], total: 1 });
+    await refresh();
+    expect(menuItem('发布')).toBeNull();
+    expect(stateSwitch('任务状态').disabled).toBe(true);
+  });
+
+  it('发布异常后不重复请求层错误提示，刷新为待核对并禁用删除', async () => {
+    stateSwitch('任务状态').click();
+    harness.publish.mockRejectedValueOnce(new Error('调度端未确认'));
+    harness.page.mockResolvedValue({ list: [{ ...row, status: 'UNKNOWN' }], total: 1 });
+    await harness.confirm.onOk();
+    await nextTick();
+    expect(harness.success).not.toHaveBeenCalled();
+    expect(harness.error).not.toHaveBeenCalled();
+    expect(menuItem('删除任务').disabled).toBe(true);
+    expectPublication('结果待核对', false);
+    expect(stateSwitch('任务状态').disabled).toBe(true);
+  });
+
   it('点击任务名称和详情都打开当前任务详情', () => {
     const buttons = [...host.querySelectorAll('button')];
     const title = buttons.find((button) => button.textContent?.trim() === row.config.taskName);
@@ -499,8 +636,8 @@ describe('整库同步列表行操作', () => {
     expect(items.map((menu) => menu.map((button) => [
       button.textContent, button.querySelector('svg')?.dataset.icon,
     ]))).toEqual([
-      [['执行一次', 'lucide:play'], history, ['下线', 'lucide:circle-arrow-down'], remove],
-      [history, ['重新发布', 'lucide:send'], remove],
+      [['执行一次', 'lucide:play'], history, remove],
+      [history, remove],
       [['核对结果', 'lucide:file-check'], remove],
     ]);
     for (const menu of items) {

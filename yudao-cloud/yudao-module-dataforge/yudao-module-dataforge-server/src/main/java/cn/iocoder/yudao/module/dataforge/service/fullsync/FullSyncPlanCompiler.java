@@ -194,6 +194,10 @@ class FullSyncPlanCompiler {
         EtlConnectionInfo target = connections.resolve(targetId);
         ProductTypeEnum sourceProduct = source.getProductType();
         ProductTypeEnum targetProduct = target.getProductType();
+        boolean ignoreRejectedRows = "IGNORE".equals(config.getDirtyDataStrategy());
+        if (ignoreRejectedRows && (realtime || targetProduct != ProductTypeEnum.DORIS)) {
+            throw invalid("脏数据「忽略」仅支持 Doris 批量写入时拒绝的记录；请选择「停止任务」或切换为 Doris 批任务");
+        }
         // 实时同步与周期任务一样按主键写入，可以重复执行。
         boolean repeatable = realtime || "CRON".equals(config.getExecutionMethod());
         var products = catalogs.products();
@@ -246,8 +250,8 @@ class FullSyncPlanCompiler {
             if (missing && targetNames.stream().anyMatch(targetName::equalsIgnoreCase)) {
                 throw invalid("目标表名称大小写与现有表不一致：" + targetName);
             }
-            boolean create = config.isAutoCreateTargetTables() && (config.getNativePlanFingerprint() == null
-                    ? missing : config.getNativeCreateTargets() != null && config.getNativeCreateTargets().contains(targetName));
+            boolean create = config.isAutoCreateTargetTables() && ((config.getNativePlanFingerprint() == null && missing)
+                    || (config.getNativeCreateTargets() != null && config.getNativeCreateTargets().contains(targetName)));
             if (config.isAutoCreateTargetTables() && !create && FullSyncCreateTable.hasRules(settings)) {
                 throw invalid("分区、分桶和副本设置只适用于将要创建的目标表：" + targetName);
             }
@@ -299,9 +303,11 @@ class FullSyncPlanCompiler {
             }
             var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
                     input.schema(), input.table(), output.schema(), output.table(), columns, sourceColumns, batchSize,
-                    upsertKeys, createTable);
+                    upsertKeys, createTable, ignoreRejectedRows ? "IGNORE" : null);
             String id = "table_" + (nodes.size() + 1);
-            List<String> upstream = nodes.isEmpty() ? List.of() : List.of(nodes.getLast().id());
+            // DS 的 CONTINUE 只调度独立分支，失败步骤的后继仍会被跳过。
+            List<String> upstream = nodes.isEmpty() || Boolean.TRUE.equals(config.getErrorContinue())
+                    ? List.of() : List.of(nodes.getLast().id());
             nodes.add(new WorkflowDefinitionParameters.Node(id, sourceName + " → " + targetName,
                     "SEATUNNEL", seaTunnelParameters(JsonUtils.toJsonString(job)), upstream));
         }
@@ -317,8 +323,9 @@ class FullSyncPlanCompiler {
         List<Object> before = List.of(wizardId, project, workerGroup, executionUser, environment,
                 Objects.toString(source.getConfigurationRevision(), ""),
                 Objects.toString(target.getConfigurationRevision(), ""), tableEvidence);
-        List<Object> after = List.of(config.getTaskPriority(), config.getExecutionStrategy(), config.getRetryTimes(),
-                config.getRetryInterval(), config.getDelayTime(), Objects.toString(config.getCron(), ""));
+        List<Object> after = new ArrayList<>(List.of(config.getTaskPriority(), config.getExecutionStrategy(), config.getRetryTimes(),
+                config.getRetryInterval(), config.getDelayTime(), Objects.toString(config.getCron(), "")));
+        if (Boolean.TRUE.equals(config.getErrorContinue())) after.add("CONTINUE");
         var parts = new ArrayList<>(before);
         parts.add(nodes);
         parts.addAll(after);
@@ -349,7 +356,8 @@ class FullSyncPlanCompiler {
                                 String targetProduct, String sourceSchema, String sourceTable, String targetSchema,
                                 String targetTable, List<String> columns, List<String> sourceColumns, int batchSize,
                                 List<String> upsertKeys,
-                                @JsonInclude(JsonInclude.Include.NON_NULL) FullSyncCreateTable createTable) {
+                                @JsonInclude(JsonInclude.Include.NON_NULL) FullSyncCreateTable createTable,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) String dirtyDataStrategy) {
     }
 
     /**
@@ -380,9 +388,18 @@ class FullSyncPlanCompiler {
                 || !blank(config.getTargetBeforeSqlScripts()) || !blank(config.getTargetAfterSqlScripts())
                 || !blank(config.getPartitionRule()) || !blank(config.getBucketRule())
                 || (!config.isAutoCreateTargetTables() && nonEmpty(config.getAppendColumns())) || nonEmpty(config.getTargetDistributedKeys())
-                || nonEmpty(config.getTableNameMapper()) || nonEmpty(config.getColumnNameMapper())
-                || Boolean.TRUE.equals(config.getErrorContinue()) || !"STOP".equals(config.getDirtyDataStrategy())) {
-            throw invalid("整库同步不支持覆盖表结构、清空、脚本、旧式分区分桶规则或忽略坏行；建表和追加字段请使用自动建表配置");
+                || nonEmpty(config.getTableNameMapper()) || nonEmpty(config.getColumnNameMapper())) {
+            throw invalid("整库同步不支持覆盖表结构、清空、脚本或旧式分区分桶规则；建表和追加字段请使用自动建表配置");
+        }
+        if ("CONTINUE".equals(config.getDirtyDataStrategy())) {
+            throw invalid("当前整库同步未配置逐行脏数据留存通道，无法发布脏数据「继续执行」策略");
+        }
+        if (config.getErrorContinue() == null
+                || !("STOP".equals(config.getDirtyDataStrategy()) || "IGNORE".equals(config.getDirtyDataStrategy()))) {
+            throw invalid("请选择有效的错误和脏数据处理策略");
+        }
+        if (Boolean.TRUE.equals(config.getErrorContinue()) && METHOD_REALTIME.equals(config.getExecutionMethod())) {
+            throw invalid("实时同步的多张表共用同一 CDC 作业，无法在某张表出错后单独继续其余表；请选择「错误停止执行」");
         }
         if (!Set.of("SERIAL_WAIT", "SERIAL_DISCARD", "SERIAL_PRIORITY").contains(config.getExecutionStrategy())) {
             throw invalid("整库同步只支持串行执行策略，避免多个全量任务并发写入");

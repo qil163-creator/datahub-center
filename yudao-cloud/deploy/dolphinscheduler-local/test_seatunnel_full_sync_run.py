@@ -255,6 +255,23 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         self.assertEqual(sink, periodic)
         self.assertNotIn("query", periodic)
 
+    def test_only_doris_batch_plans_can_allow_filtered_rows(self):
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_plan({**self.plan, "dirtyDataStrategy": "IGNORE"})
+        self.doris_plan()
+        for value in ("STOP", "CONTINUE", "", None):
+            with self.subTest(value=value), self.assertRaises(runner.InvalidPlan):
+                runner.validate_plan({**self.plan, "dirtyDataStrategy": value})
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_plan({**self.plan, "max_filter_ratio": 1})
+        for keys in ([], ["id"]):
+            plan = {**self.plan, "upsertKeys": keys, "dirtyDataStrategy": "IGNORE"}
+            runner.validate_plan(plan)
+            sink = runner.make_job(plan, self.bindings)["sink"][0]
+            self.assertTrue(sink["sink.enable-2pc"])
+            self.assertEqual("true", sink["doris.config"]["strict_mode"])
+            self.assertEqual("1", sink["doris.config"]["max_filter_ratio"])
+
     def test_doris_binding_requires_fe_http_nodes_and_the_published_database(self):
         binding = self.doris_plan()
         for nodes in (None, [], ["doris-fe"], ["doris-fe:0"], ["doris-fe:70000"], ["http://doris-fe:8030"],
@@ -643,6 +660,10 @@ class SeaTunnelStreamRunnerTest(unittest.TestCase):
     def guard(self, job, flag=None):
         with contextlib.redirect_stdout(self.output), contextlib.redirect_stderr(self.output):
             return runner.guard_stream(self.client, job, flag or Flag())
+
+    def test_cdc_rejects_batch_row_filtering(self):
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_stream_plan({**self.plan, "dirtyDataStrategy": "IGNORE"})
 
     def test_mysql_changes_are_routed_by_table_and_written_by_primary_key(self):
         runner.validate_stream_plan(self.plan)
