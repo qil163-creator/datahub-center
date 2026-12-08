@@ -2,9 +2,9 @@ import type { FullSyncConfig } from '#/api/dataforge/fullsync';
 
 import { describe, expect, it } from 'vitest';
 
-import { databaseChoices, reconcileTableSelection, targetProductsForSource, workerGroupsForTarget } from './selection';
+import { databaseChoices, managedWorkerGroups, reconcileTableSelection, targetProductsForSource } from './selection';
 
-describe('整库同步连接类型按执行引擎区分读写能力', () => {
+describe('整库同步连接类型按 SeaTunnel 能力区分读写方向', () => {
   const connections = [
     { id: '90071992547409931', name: '业务系统', type: 'MySQL 8', productId: 'MYSQL', categoryCode: 'RELATIONAL' },
     { id: '2', name: '时序数据', type: 'TDengine', productId: 'TDENGINE', categoryCode: 'TIME_SERIES' },
@@ -29,7 +29,7 @@ describe('整库同步连接类型按执行引擎区分读写能力', () => {
 
   it('已知源库时使用方向配对，不从其他源库的写入能力反推', () => {
     const capability = {
-      code: 'DBSWITCH' as const,
+      code: 'SEATUNNEL' as const,
       available: true,
       description: '',
       targetProducts: ['MYSQL', 'POSTGRESQL'],
@@ -41,20 +41,6 @@ describe('整库同步连接类型按执行引擎区分读写能力', () => {
     expect(targetProductsForSource({ ...capability, targetsBySource: undefined }, 'MYSQL')).toEqual(['MYSQL', 'POSTGRESQL']);
   });
 
-  it('同步到 Doris 时 DataX 使用专用 Worker 分组，其他目标沿用通用选择', () => {
-    const capability = {
-      code: 'DATAX' as const,
-      available: true,
-      description: '',
-      workerGroups: ['default'],
-      targetWorkerGroups: { DORIS: ['doris-loader'] },
-    };
-    expect(workerGroupsForTarget('DATAX', 'DORIS', capability)).toEqual(['doris-loader']);
-    expect(workerGroupsForTarget('DATAX', 'POSTGRESQL', capability)).toBeUndefined();
-    expect(workerGroupsForTarget('DATAX', 'DORIS')).toEqual([]);
-    expect(workerGroupsForTarget('DBSWITCH', 'DORIS', { ...capability, code: 'DBSWITCH' })).toEqual(['default']);
-  });
-
   it('受管 SeaTunnel 使用自己的 Worker 分组和连接方向', () => {
     const capability = {
       code: 'SEATUNNEL' as const,
@@ -63,10 +49,12 @@ describe('整库同步连接类型按执行引擎区分读写能力', () => {
       workerGroups: ['seatunnel-batch'],
       sourceProducts: ['POSTGRESQL'],
       targetProducts: ['POSTGRESQL'],
-      periodicTargetProducts: [],
+      periodicTargetProducts: ['POSTGRESQL'],
       targetsBySource: { POSTGRESQL: ['POSTGRESQL'] },
     };
-    expect(workerGroupsForTarget('SEATUNNEL', 'POSTGRESQL', capability)).toEqual(['seatunnel-batch']);
+    expect(managedWorkerGroups(capability)).toEqual(['seatunnel-batch']);
+    expect(managedWorkerGroups({ ...capability, workerGroups: undefined })).toEqual([]);
+    expect(managedWorkerGroups()).toEqual([]);
     expect(targetProductsForSource(capability, 'POSTGRESQL')).toEqual(['POSTGRESQL']);
     expect(targetProductsForSource(capability, 'DORIS')).toEqual([]);
   });

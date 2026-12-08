@@ -7,7 +7,7 @@
 | 全新 Linux 单机试装 | 一个 FE + 一个 BE，示例表一份副本 | 一台机器发生故障时，整套数仓都会中断。用于首装、冒烟与预发布 |
 | 生产复用已有 Doris 集群 | 跳过第 1–3 节的安装，在私网确认集群版本、端点和授权，直接按第 4–6 节接入 | 存算一体生产通常至少 3 个参与选举的 FE（含 Master）、3 个分布在独立故障域的 BE、3 份数据副本；确认容量、远端备份和恢复演练 |
 | 建模、查询与执行 | 项目连接类型选择 `Doris`，通过 FE MySQL 协议端口查询 | 以项目实现逐项验收建表、列变更、查询及普通写入。DB Switch 的 Doris 原生 Stream Load 精确比对 FE 与 BE 的 `Version`，已准入 `doris-4.0.8-rc02-bc8ea1bac6d` |
-| 数据中台「整库同步」写 Doris | DataX 受管入口支持 PostgreSQL、MySQL、MariaDB → 已存在的 Doris 普通 Duplicate Key 表，人工追加 | 需要 Worker 的 reader、`doriswriter`、受管入口、源目标 ID 和 FE HTTP 地址。DB Switch 引擎按具体产品组合、键模型、字段与运行能力另行校验 |
+| 数据中台「整库同步」写 Doris | 由 SeaTunnel Zeta 经 Stream Load 写入：PostgreSQL、MySQL、MariaDB → 已存在的 Doris 表。手动任务追加到 DUPLICATE KEY 表，周期任务按键覆盖 UNIQUE KEY 表 | Worker 需要 SeaTunnel 的 `connector-doris`、MySQL 驱动、受管启动器，以及带 `dorisFeNodes` 的连接绑定。原 DataX 受管入口和 DB Switch 引擎已停用，仅升级前已发布的任务可查看、停用调度和下线 |
 
 新建高可用集群时按官方流程逐机部署，在主 FE 上注册另外两个 Follower，各自首次用 `--helper` 加入，再逐台注册 BE。多机生产不要沿用下方单机的强制单副本和内存上限。FE 元数据和 BE 数据分别使用持久盘，规划 IOPS、数据增长、压缩、Compaction 及副本开销。官方建议的生产起点包含 FE 100 GB、BE 500 GB 的磁盘规划，最终以负载和保留策略确定。[集群规划](https://doris.apache.org/docs/4.x/install/preparation/cluster-planning/) · [存算一体集群部署](https://doris.apache.org/docs/4.x/install/deploy-manually/integrated-storage-compute-deploy-manually/) · [项目 Doris 能力范围](../doris-warehouse-adaptation.md)
 
@@ -268,6 +268,8 @@ printf '验收通过，表 ods.%s，2 行，合计 18，回执在 %s\n' "$probe"
 `curl --user` 与 `mysql -p` 会提示输入该账号密码，终端输入不回显。若返回 `Publish Timeout` 或 `Label Already Exists`，先用原标签查状态、按样例表核对数据，再决定如何处理。不要为同一批追加数据直接换标签重发。成功的表和回执可保留到交付验收；需要清理时只处理打印出来的那张专用验收表。[官方 Stream Load 返回字段与重试语义](https://doris.apache.org/docs/4.x/data-operate/import/import-way/stream-load-manual/)
 
 ## 6. 验收从数据中台经 DS 到 Doris
+
+> **本节的 DataX 步骤已停用：** 整库同步已统一由 SeaTunnel Zeta 执行，向导不再提供 DataX。新任务写入 Doris 的 Worker 安装、连接绑定（`dorisFeNodes`）、表模型和类型要求见 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md)；验收思路不变：用一张行数已知的源表和一张空的 Doris 目标表手动运行一次，在 DS 实例中查看 `SEATUNNEL` 节点，再到 Doris 核对行数。下面的步骤仅供核对升级前已发布的 DataX Doris 任务。
 
 1. 完成 [DS 与任务插件部署](dolphinscheduler.md) 中的 DataX Doris 步骤。Worker 需具备 `/opt/datax`、相应 reader、`doriswriter`、`/opt/java/openjdk/bin/java`、Python 3.8+ 和受管 `/opt/datahub/datax/bin/run`。给可执行的组配置 `datax-doris-worker-groups`，给已经挂载真实绑定的源、目标 ID 配置 `datax-doris-database-ids`。
 2. 在 Worker 的只读 `/opt/datahub/datax/conf/connections.json` 绑定实际源与 Doris 目标 ID；`datax.<Doris目标ID>.dorisLoadUrls` 填同一集群**FE** 的 `host:8030`。DS 和 DataForge 接收任务参数中的编号和投影，密码保存在受管 Worker 文件。先验证 Worker 到 FE SQL/HTTP、再验证 Worker 到所有返回的 BE HTTP 地址。

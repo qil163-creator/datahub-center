@@ -34,8 +34,11 @@ vi.mock('#/hooks/use-object-request', () => ({
   useObjectRequest: () => ({ begin: () => () => true }),
 }));
 vi.mock('#/api/dataforge/fullsync', () => ({
-  fullSyncEngineLabel: () => 'DataX',
+  fullSyncEngineLabel: () => 'SeaTunnel Zeta',
   hasFullSyncInstanceHistory: (task: { dsWorkflowCode?: string }) => task.dsWorkflowCode != null,
+  isActiveFullSync: (row: any) => (row.managed ?? false) && row.config.executionMode === 'DOLPHIN_SEATUNNEL',
+  isConvertibleFullSyncDraft: (row: any) => ['DRAFT', 'FAILED'].includes(row.status) && row.dsWorkflowCode == null,
+  isRetiredFullSyncMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH'].includes(mode),
   isManagedExecutionMode: (mode: string) => ['DOLPHIN_DATAX', 'DOLPHIN_DBSWITCH', 'DOLPHIN_SEATUNNEL'].includes(mode),
   isManagedFullSync: (row: any) => row.managed ?? row.nativeDatax ?? false,
   isPublishedFullSync: (row: any) => row.status === 'SUBMITTED' && row.config.taskStatus === 1,
@@ -79,30 +82,34 @@ vi.mock('antdv-next', () => {
     Modal: { confirm: (options: any) => { harness.confirm = options; } },
   };
 });
-vi.mock('#/adapter/vxe-table', async () => ({
-  ACTION_ICON: (await import('#/components/table-action/icons')).ACTION_ICON,
-  NativeVxeButton: defineComponent({ setup: () => () => h('button') }),
-  TableAction: (await import('#/components/table-action/testing')).TableActionStub,
-  useVbenVxeGrid: (options: any) => {
-    harness.options = options;
-    return [
-      defineComponent({
-        props: { tableData: { type: Array, default: () => [] } },
-        setup: (props, { slots }) => () => h('div', [
-          h('div', { class: 'test-toolbar' }, slots['toolbar-tools']?.()),
-          props.tableData.map((row) => slots.info?.({ row })),
-          props.tableData.map((row) => slots.link?.({ row })),
-          props.tableData.map((row) => slots.state?.({ row })),
-          props.tableData.map((row) =>
-            h('div', { class: 'test-row-actions' }, slots.actions?.({ row })),
-          ),
-          slots.pager?.(),
-        ]),
-      }),
-      { grid: { clearCheckboxRow: harness.clear }, setLoading: vi.fn() },
-    ];
-  },
-}));
+vi.mock('#/adapter/vxe-table', async () => {
+  const { ACTION_ICON } = await import('#/components/table-action/icons');
+  const { TableActionStub } = await import('#/components/table-action/testing');
+  return {
+    ACTION_ICON,
+    NativeVxeButton: defineComponent({ setup: () => () => h('button') }),
+    TableAction: TableActionStub,
+    useVbenVxeGrid: (options: any) => {
+      harness.options = options;
+      return [
+        defineComponent({
+          props: { tableData: { type: Array, default: () => [] } },
+          setup: (props, { slots }) => () => h('div', [
+            h('div', { class: 'test-toolbar' }, slots['toolbar-tools']?.()),
+            props.tableData.map((row) => slots.info?.({ row })),
+            props.tableData.map((row) => slots.link?.({ row })),
+            props.tableData.map((row) => slots.state?.({ row })),
+            props.tableData.map((row) =>
+              h('div', { class: 'test-row-actions' }, slots.actions?.({ row })),
+            ),
+            slots.pager?.(),
+          ]),
+        }),
+        { grid: { clearCheckboxRow: harness.clear }, setLoading: vi.fn() },
+      ];
+    },
+  };
+});
 vi.mock('#/components/list-pagination/index.vue', () => ({
   default: defineComponent({ setup: () => () => null }),
 }));
@@ -120,16 +127,15 @@ const row = {
 };
 const published = {
   ...row,
-  nativeDatax: true,
-  status: 'SUBMITTED',
-  config: { ...row.config, executionMode: 'DOLPHIN_DATAX', taskStatus: 1 },
-};
-const publishedDbSwitch = {
-  ...published,
   managed: true,
-  nativeDatax: false,
-  config: { ...published.config, executionMode: 'DOLPHIN_DBSWITCH' },
+  status: 'SUBMITTED',
+  config: { ...row.config, executionMode: 'DOLPHIN_SEATUNNEL', taskStatus: 1 },
 };
+// 升级前发布的 DataX、DB Switch 任务：引擎已停用，只能收尾。
+const retired = [
+  { ...published, nativeDatax: true, config: { ...published.config, executionMode: 'DOLPHIN_DATAX' } },
+  { ...published, config: { ...published.config, executionMode: 'DOLPHIN_DBSWITCH' } },
+];
 
 function stateSwitch(label: string) {
   return host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
@@ -194,7 +200,8 @@ describe('整库同步列表数据链路', () => {
 });
 
 describe('整库同步列表运行状态', () => {
-  it.each([published, publishedDbSwitch])('已发布的 $config.executionMode 周期任务通过实际调度接口开关', async (task) => {
+  it('已发布的 SeaTunnel 周期任务通过实际调度接口开关', async () => {
+    const task = published;
     const scheduled = {
       ...task,
       config: { ...task.config, scheduleEnabled: true },
@@ -226,10 +233,50 @@ describe('整库同步列表运行状态', () => {
     expect(harness.schedule).not.toHaveBeenCalled();
   });
 
-  it('已发布的受管 DB Switch 可执行一次，周期调度开关不可用', async () => {
+  it.each(retired)('已停用的 $config.executionMode 任务只能关闭调度，不能再开启或执行', async (task) => {
+    const scheduled = { ...task, dsWorkflowCode: '501', config: { ...task.config, scheduleEnabled: true } };
+    const paused = { ...scheduled, config: { ...scheduled.config, scheduleEnabled: false } };
+    harness.page.mockResolvedValue({ list: [scheduled], total: 1 });
+    harness.detail.mockResolvedValue(scheduled);
+    harness.schedule.mockImplementation(async () => {
+      harness.page.mockResolvedValue({ list: [paused], total: 1 });
+      return paused;
+    });
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+
+    const menu = () => [...host.querySelectorAll<HTMLButtonElement>('[data-more-action]')].map((item) => item.textContent);
+    expect(menu()).toEqual(['同步实例', '下线', '删除任务']);
+    expect(stateSwitch('调度状态').disabled).toBe(false);
+    stateSwitch('调度状态').click();
+    await vi.waitFor(() => expect(stateSwitch('调度状态').getAttribute('aria-checked')).toBe('false'));
+
+    expect(harness.schedule).toHaveBeenCalledTimes(1);
+    expect(harness.schedule).toHaveBeenCalledWith(row.id, row.revision, false);
+    expect(stateSwitch('调度状态').disabled).toBe(true);
+    stateSwitch('调度状态').click();
+    await nextTick();
+    expect(harness.schedule).toHaveBeenCalledTimes(1);
+    expect(menu()).toEqual(['同步实例', '下线', '删除任务']);
+    expect(harness.run).not.toHaveBeenCalled();
+  });
+
+  it('已下线的停用引擎任务不能重新发布', async () => {
+    const offline = retired.map((task, index) => ({
+      ...task, id: String(index + 1), dsWorkflowCode: '501', config: { ...task.config, taskStatus: 0 },
+    }));
+    harness.page.mockResolvedValue({ list: offline, total: offline.length });
+    await harness.options.gridOptions.toolbarConfig.refreshOptions.queryMethod();
+    await nextTick();
+
+    expect([...host.querySelectorAll('[data-more-action]')].map((item) => item.textContent))
+      .toEqual(['同步实例', '删除任务', '同步实例', '删除任务']);
+  });
+
+  it('已发布的手动 SeaTunnel 任务可执行一次，周期调度开关不可用', async () => {
     const managed = {
-      ...publishedDbSwitch,
-      config: { ...publishedDbSwitch.config, executionMethod: 'MANUAL' },
+      ...published,
+      config: { ...published.config, executionMethod: 'MANUAL' },
     };
     harness.page.mockResolvedValue({ list: [managed], total: 1 });
     harness.run.mockResolvedValue(managed);
@@ -292,7 +339,7 @@ describe('整库同步列表行操作', () => {
 
     const menu = [...group.querySelectorAll<HTMLButtonElement>('[data-more-action]')];
     expect(menu.map((button) => button.textContent)).toEqual(['删除任务']);
-    expect(menu[0]!.hasAttribute('data-danger')).toBe(true);
+    expect(menu[0]!.dataset.danger).toBeDefined();
     menu[0]!.click();
     expect(harness.remove).not.toHaveBeenCalled();
     await harness.confirm.onOk();
@@ -316,7 +363,7 @@ describe('整库同步列表行操作', () => {
     const history = ['同步实例', 'lucide:clock'];
     const remove = ['删除任务', 'lucide:trash-2'];
     expect(items.map((menu) => menu.map((button) => [
-      button.textContent, button.querySelector('svg')?.getAttribute('data-icon'),
+      button.textContent, button.querySelector('svg')?.dataset.icon,
     ]))).toEqual([
       [['执行一次', 'lucide:play'], history, ['下线', 'lucide:circle-arrow-down'], remove],
       [history, ['重新发布', 'lucide:send'], remove],

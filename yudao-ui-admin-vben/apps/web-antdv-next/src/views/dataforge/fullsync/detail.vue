@@ -258,13 +258,6 @@ watch(() => route.query.tab, (value) => {
                 publicationState
               }}</span><span class="fs-tag purple">{{ fullSyncEngineLabel(task) }}</span><DetailBackButton @click="router.push(LIST_PATH)" />
             </div>
-            <Alert
-              v-if="task.status === 'UNKNOWN' || task.lastError"
-              :title="task.status === 'UNKNOWN' ? '调度器操作结果待核对' : '最近一次操作提示'"
-              :description="task.lastError"
-              type="warning"
-              show-icon
-            />
             <div class="fs-description-grid">
               <div class="fs-description-label">源数据库</div>
               <div>

@@ -1,4 +1,4 @@
-import type { DatabaseOption, FullSyncConfig, FullSyncEngineCapability, FullSyncManagedEngine } from '#/api/dataforge/fullsync';
+import type { DatabaseOption, FullSyncConfig, FullSyncEngineCapability } from '#/api/dataforge/fullsync';
 
 const structuredCategories = new Set(['ANALYTICAL', 'RELATIONAL', 'TIME_SERIES']);
 export const legacyFullSyncProducts = ['POSTGRESQL'];
@@ -13,14 +13,9 @@ export function targetProductsForSource(capability?: FullSyncEngineCapability, s
     : capability?.targetProducts;
 }
 
-export function workerGroupsForTarget(
-  engine: FullSyncManagedEngine,
-  targetProduct?: string,
-  capability?: FullSyncEngineCapability,
-) {
-  if (engine !== 'DATAX') return capability?.workerGroups ?? [];
-  if (!targetProduct) return undefined;
-  return capability?.targetWorkerGroups?.[targetProduct] ?? (targetProduct === 'DORIS' ? [] : undefined);
+/** SeaTunnel 只在管理员部署过运行程序并登记数据连接的 Worker 分组执行。 */
+export function managedWorkerGroups(capability?: FullSyncEngineCapability) {
+  return capability?.workerGroups ?? [];
 }
 
 export function databaseChoices(

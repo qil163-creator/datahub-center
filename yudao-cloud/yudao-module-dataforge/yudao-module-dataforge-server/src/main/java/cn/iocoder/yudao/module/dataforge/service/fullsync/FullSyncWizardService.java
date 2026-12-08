@@ -33,14 +33,21 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
  * 整库同步四步向导服务。
  *
  * <p>草稿与 DolphinScheduler 的发布、周期调度和人工执行分别维护，异步提交结果未知时保留记录供对账。</p>
+ *
+ * <p>运行统一由 DolphinScheduler 调度 SeaTunnel Zeta；DataX、DB Switch 引擎已停用，
+ * 已发布的原任务只保留停用调度、下线、对账和查看，避免远端工作流失去管控。</p>
  */
 @Service
 @Validated
 public class FullSyncWizardService {
 
+    /** 历史本地执行模式，仅供查看。 */
     public static final String EXECUTION_MODE_DB_SWITCH = "DBSWITCH";
+    /** 已停用的受管模式，原任务只能收尾。 */
     public static final String EXECUTION_MODE_DOLPHIN_DATAX = "DOLPHIN_DATAX";
+    /** 已停用的受管模式，原任务只能收尾。 */
     public static final String EXECUTION_MODE_DOLPHIN_DBSWITCH = "DOLPHIN_DBSWITCH";
+    /** 唯一可新建、发布、运行和启用调度的模式。 */
     public static final String EXECUTION_MODE_DOLPHIN_SEATUNNEL = "DOLPHIN_SEATUNNEL";
 
     public static final String STATUS_DRAFT = "DRAFT";
@@ -63,10 +70,6 @@ public class FullSyncWizardService {
 
     @Resource
     private TransactionTemplate transactionTemplate;
-
-    public List<String> dbSwitchWorkerGroups() {
-        return planCompiler.dbSwitchWorkerGroups();
-    }
 
     /** 具有查询权限的用户可查看平台范围内的配置；不触发源端访问或执行。 */
     public PageResult<FullSyncWizardRespVO> page(FullSyncWizardPageReqVO req) {
@@ -98,7 +101,7 @@ public class FullSyncWizardService {
 
     /** 创建第 1 步草稿，不触发数据源访问或调度器提交。 */
     public FullSyncWizardRespVO create(FullSyncWizardSaveReqVO req) {
-        FullSyncWizardConfigVO config = requestConfig(req.getConfig(), managedMode(req.getConfig()));
+        FullSyncWizardConfigVO config = requestConfig(req.getConfig(), EXECUTION_MODE_DOLPHIN_SEATUNNEL);
         validateStep(config, 1);
         FullSyncWizardDO wizard = new FullSyncWizardDO();
         wizard.setCurrentStep(1);
@@ -126,8 +129,11 @@ public class FullSyncWizardService {
         String expectedMode = old.getExecutionMode();
         boolean convertible = old.getDataAccessId() == null && old.getDsWorkflowCode() == null
                 && old.getDsScheduleId() == null && old.getDsInstanceId() == null;
-        if (convertible && (isManagedExecutionMode(expectedMode) || isManagedExecutionMode(req.getConfig().getExecutionMode()))) {
-            expectedMode = managedMode(req.getConfig());
+        if (convertible) {
+            // 尚未在 DS 留下任何对象的草稿可以直接改由 SeaTunnel 执行。
+            expectedMode = EXECUTION_MODE_DOLPHIN_SEATUNNEL;
+        } else if (isRetiredExecutionMode(expectedMode)) {
+            throw retired();
         }
         FullSyncWizardConfigVO config = requestConfig(req.getConfig(), expectedMode);
         validateStep(config, req.getStep());
@@ -160,7 +166,7 @@ public class FullSyncWizardService {
         List<String> messages = new ArrayList<>();
         int sourceCount = 0;
         try {
-            requireNative(wizard, config);
+            requireActive(wizard, config);
             validateStep(config, 4);
             planCompiler.compile(id, config);
             var sourceTables = databaseService.getTableList(config.getSourceDatabaseId());
@@ -191,10 +197,9 @@ public class FullSyncWizardService {
         var current = require(id);
         checkCommandRevision(current, expected);
         var config = parseConfig(current);
-        requireNative(current, config);
+        requireActive(current, config);
         validateStep(config, 4);
         var plan = compile(id, config);
-        verifyDatasources(plan);
         if (current.getDsWorkflowCode() != null) {
             requireFrozenPlan(current, config, plan);
             if (STATUS_SUBMITTED.equals(current.getStatus()) && config.getTaskStatus() == 1) {
@@ -211,10 +216,6 @@ public class FullSyncWizardService {
             row.setDsProjectCode(plan.projectCode());
             row.setDsWorkerGroup(plan.workerGroup());
             row.setDsTenantCode(plan.executionUser());
-            if (plan.sourceDatasourceId() != null) {
-                row.setDsSourceDatasourceCode(plan.sourceDatasourceId().longValue());
-                row.setDsTargetDatasourceCode(plan.targetDatasourceId().longValue());
-            }
             mapper.updateById(row);
             return row;
         });
@@ -241,7 +242,8 @@ public class FullSyncWizardService {
         }
         boolean enable = request.getEnabled();
         var current = require(id);
-        var config = controlConfig(current, request);
+        // 停用调度属于收尾操作，已停用引擎的原任务也必须能执行。
+        var config = controlConfig(current, request, !enable);
         if (!"CRON".equals(config.getExecutionMethod())) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
@@ -249,7 +251,6 @@ public class FullSyncWizardService {
         if (enable) {
             var plan = compile(id, config);
             requireFrozenPlan(current, config, plan);
-            verifyDatasources(plan);
             verifyOnline(current);
             environment = plan.environmentCode();
         }
@@ -280,13 +281,12 @@ public class FullSyncWizardService {
 
     public FullSyncWizardRespVO run(Long id, FullSyncWizardCommandReqVO request) {
         var current = require(id);
-        var config = controlConfig(current, request);
+        var config = controlConfig(current, request, false);
         var plan = compile(id, config);
         requireFrozenPlan(current, config, plan);
         if (!plan.repeatable() && current.getDsInstanceId() != null) {
-            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "当前目标只支持一次全量追加；再次执行前请核对原实例和目标数据");
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "手动任务只做一次全量追加；再次执行前请核对原实例和目标数据");
         }
-        verifyDatasources(plan);
         verifyOnline(current);
         var prepared = prepareControl(id, request, "RUN");
         try {
@@ -300,7 +300,7 @@ public class FullSyncWizardService {
     }
 
     public FullSyncWizardRespVO offline(Long id, FullSyncWizardCommandReqVO request) {
-        var config = controlConfig(require(id), request);
+        var config = controlConfig(require(id), request, true);
         if (Boolean.TRUE.equals(config.getScheduleEnabled())) {
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请先停用周期调度，再下线工作流");
         }
@@ -331,7 +331,7 @@ public class FullSyncWizardService {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
         }
         var config = parseConfig(row);
-        requireNative(row, config);
+        requireManaged(row, config);
         try {
             String action = StrUtil.subBefore(row.getSubmitRequestId(), ':', false);
             if (row.getDsWorkflowCode() == null && "PUBLISH".equals(action)) {
@@ -373,10 +373,16 @@ public class FullSyncWizardService {
         };
     }
 
-    private FullSyncWizardConfigVO controlConfig(FullSyncWizardDO row, FullSyncWizardCommandReqVO request) {
+    /** windDown 为 true 时放行已停用引擎的原任务，仅用于停用调度和下线。 */
+    private FullSyncWizardConfigVO controlConfig(FullSyncWizardDO row, FullSyncWizardCommandReqVO request,
+                                                 boolean windDown) {
         checkCommandRevision(row, request.getExpectedRevision());
         var config = parseConfig(row);
-        requireNative(row, config);
+        if (windDown) {
+            requireManaged(row, config);
+        } else {
+            requireActive(row, config);
+        }
         if (!STATUS_SUBMITTED.equals(row.getStatus()) || row.getDsWorkflowCode() == null
                 || row.getDsProjectCode() == null || config.getTaskStatus() != 1) {
             throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
@@ -413,17 +419,6 @@ public class FullSyncWizardService {
         }
     }
 
-    private void verifyDatasources(FullSyncPlanCompiler.Plan plan) {
-        if (plan.sourceDatasourceId() == null) {
-            return;
-        }
-        try {
-            runtime.verifyDatasources(plan);
-        } catch (RuntimeException failure) {
-            throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法确认受管 DolphinScheduler 数据源");
-        }
-    }
-
     private void verifyOnline(FullSyncWizardDO row) {
         boolean online;
         try {
@@ -445,11 +440,24 @@ public class FullSyncWizardService {
         }
     }
 
-    private void requireNative(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
+    private void requireManaged(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
         if (!isNative(row, config)) {
             throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID,
                     "历史运行配置仅供查看，请使用 DolphinScheduler 受管任务");
         }
+    }
+
+    /** 校验、发布、运行和启用调度只对 SeaTunnel 任务开放。 */
+    private void requireActive(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
+        requireManaged(row, config);
+        if (isRetiredExecutionMode(config.getExecutionMode())) {
+            throw retired();
+        }
+    }
+
+    private static ServiceException retired() {
+        return exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID,
+                "DataX 和 DB Switch 引擎已停用，原任务只能停用调度、下线和查看；请新建 SeaTunnel 任务");
     }
 
     private boolean isNative(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
@@ -464,13 +472,9 @@ public class FullSyncWizardService {
                 || EXECUTION_MODE_DOLPHIN_SEATUNNEL.equals(mode);
     }
 
-    private static String managedMode(FullSyncWizardConfigVO config) {
-        return switch (Objects.toString(config.getEngine(), "")) {
-            case "DATAX" -> EXECUTION_MODE_DOLPHIN_DATAX;
-            case "DBSWITCH" -> EXECUTION_MODE_DOLPHIN_DBSWITCH;
-            case "SEATUNNEL" -> EXECUTION_MODE_DOLPHIN_SEATUNNEL;
-            default -> throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "请选择 DataX、DB Switch 或 SeaTunnel 执行引擎");
-        };
+    /** DataX、DB Switch 受管模式已停用；历史本地模式不在此列，它本来就只读。 */
+    public static boolean isRetiredExecutionMode(String mode) {
+        return EXECUTION_MODE_DOLPHIN_DATAX.equals(mode) || EXECUTION_MODE_DOLPHIN_DBSWITCH.equals(mode);
     }
 
     private FullSyncWizardConfigVO requestConfig(FullSyncWizardConfigVO config, String mode) {
@@ -478,8 +482,8 @@ public class FullSyncWizardService {
             throw exception(FULL_SYNC_WIZARD_EXECUTION_MODE_INVALID, config.getExecutionMode());
         }
         config.setExecutionMode(mode);
-        if (isManagedExecutionMode(mode) && !mode.equals(managedMode(config))) {
-            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "执行引擎与任务执行模式不一致");
+        if (EXECUTION_MODE_DOLPHIN_SEATUNNEL.equals(mode) && !FullSyncProductCatalog.ENGINE.equals(config.getEngine())) {
+            throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "整库同步统一由 DolphinScheduler 调度 SeaTunnel Zeta 执行，请选择 SeaTunnel 引擎");
         }
         clearExternalInputs(config);
         config.setTaskStatus(0);

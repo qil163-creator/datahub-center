@@ -101,12 +101,10 @@ class FullSyncWizardServiceTest {
     }
 
     @Test
-    void createsManagedDbSwitchDraftFromEngineWithoutCallingDs() {
-        var config = config();
-        config.setEngine("DBSWITCH");
+    void createsSeaTunnelDraftWithoutCallingDs() {
         var request = new FullSyncWizardSaveReqVO();
         request.setStep(1);
-        request.setConfig(config);
+        request.setConfig(config());
         doAnswer(invocation -> {
             invocation.<FullSyncWizardDO>getArgument(0).setId(9L);
             return 1;
@@ -114,25 +112,114 @@ class FullSyncWizardServiceTest {
 
         var result = service.create(request);
 
-        assertEquals("DOLPHIN_DBSWITCH", result.getConfig().getExecutionMode());
+        assertEquals("DOLPHIN_SEATUNNEL", result.getConfig().getExecutionMode());
+        assertEquals("SEATUNNEL", result.getConfig().getEngine());
         assertTrue(result.isManaged());
         assertFalse(result.isNativeDatax());
         verifyNoInteractions(runtime);
     }
 
     @Test
-    void dbSwitchEngineCannotClaimLegacyOrDataxMode() {
-        var config = config();
-        config.setEngine("DBSWITCH");
+    void retiredEnginesAndModesCannotBeCreated() {
         var request = new FullSyncWizardSaveReqVO();
         request.setStep(1);
-        request.setConfig(config);
-
-        for (String mode : List.of("DBSWITCH", "DOLPHIN_DATAX")) {
+        for (String engine : List.of("DATAX", "DBSWITCH")) {
+            var config = config();
+            config.setEngine(engine);
+            request.setConfig(config);
+            assertThrows(RuntimeException.class, () -> service.create(request));
+        }
+        for (String mode : List.of("DBSWITCH", "DOLPHIN_DATAX", "DOLPHIN_DBSWITCH")) {
+            var config = config();
             config.setExecutionMode(mode);
+            request.setConfig(config);
             assertThrows(RuntimeException.class, () -> service.create(request));
         }
         verifyNoInteractions(mapper, runtime);
+    }
+
+    @Test
+    void savingAnUnpublishedLegacyDraftMovesItToSeaTunnel() {
+        var row = draft();
+        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
+        when(mapper.lock(9L)).thenReturn(row);
+        when(mapper.selectById(9L)).thenReturn(row);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(1);
+        request.setExpectedRevision(2L);
+        request.setConfig(config());
+
+        service.saveStep(9L, request);
+
+        var update = org.mockito.ArgumentCaptor.forClass(FullSyncWizardDO.class);
+        verify(mapper).updateById(update.capture());
+        assertEquals("DOLPHIN_SEATUNNEL", update.getValue().getExecutionMode());
+        assertEquals("SEATUNNEL", JsonUtils.parseObject(update.getValue().getConfigJson(),
+                FullSyncWizardConfigVO.class).getEngine());
+        verifyNoInteractions(planCompiler, runtime);
+    }
+
+    @Test
+    void legacyDraftThatAlreadyReachedDsCannotBeEditedIntoAnotherEngine() {
+        var row = draft();
+        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DBSWITCH);
+        row.setStatus(FullSyncWizardService.STATUS_FAILED);
+        row.setDsWorkflowCode(333L);
+        when(mapper.lock(9L)).thenReturn(row);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(1);
+        request.setExpectedRevision(2L);
+        request.setConfig(config());
+
+        assertThrows(RuntimeException.class, () -> service.saveStep(9L, request));
+
+        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
+        verifyNoInteractions(planCompiler, runtime);
+    }
+
+    @Test
+    void retiredEngineTaskCanOnlyBeWoundDown() {
+        var row = draft();
+        var config = config();
+        config.setEngine("DATAX");
+        config.setTaskType(3);
+        config.setExecutionMethod("CRON");
+        config.setCron("0 0 3 * * ?");
+        config.setNativePlanFingerprint("verified");
+        config.setNativePlanRepeatable(true);
+        config.setTaskStatus(1);
+        config.setScheduleEnabled(true);
+        row.setConfigJson(JsonUtils.toJsonString(config));
+        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
+        row.setStatus(FullSyncWizardService.STATUS_SUBMITTED);
+        row.setDsProjectCode(100L);
+        row.setDsWorkflowCode(333L);
+        row.setDsScheduleId(77);
+        var stored = store(row);
+        var command = new FullSyncWizardCommandReqVO();
+        command.setExpectedRevision(2L);
+        command.setEnabled(true);
+        var publish = new FullSyncWizardSubmitReqVO();
+        publish.setExpectedRevision(2L);
+
+        assertThrows(RuntimeException.class, () -> service.run(9L, command));
+        assertThrows(RuntimeException.class, () -> service.schedule(9L, command));
+        assertThrows(RuntimeException.class, () -> service.submit(9L, publish));
+        assertEquals(2L, stored.get().getRevision());
+
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(77, true),
+                new FullSyncDsRuntime.Schedule(77, false));
+        command.setEnabled(false);
+        var paused = service.schedule(9L, command);
+        assertFalse(paused.getConfig().getScheduleEnabled());
+        verify(runtime).setSchedule(any(), eq(77), eq(false));
+
+        command.setExpectedRevision(paused.getRevision());
+        var offline = service.offline(9L, command);
+        assertEquals(0, offline.getConfig().getTaskStatus());
+        verify(runtime).release(any(), eq(false));
+        verify(planCompiler, never()).compile(any(), any());
+        verify(runtime, never()).trigger(any(), any(), any());
     }
 
     @Test
@@ -141,7 +228,7 @@ class FullSyncWizardServiceTest {
         var config = config();
         wizard.setConfigJson(cn.iocoder.yudao.framework.common.util.json.JsonUtils.toJsonString(config));
         wizard.setCurrentStep(4);
-        wizard.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
+        wizard.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_SEATUNNEL);
         when(mapper.selectById(17L)).thenReturn(wizard);
         doThrow(new cn.iocoder.yudao.framework.common.exception.ServiceException(1_500_013_034, "不支持覆盖已有目标表"))
                 .when(planCompiler).compile(eq(17L), any());
@@ -149,6 +236,21 @@ class FullSyncWizardServiceTest {
         assertFalse(result.getValid());
         assertTrue(result.getMessages().contains("不支持覆盖已有目标表"));
         verifyNoInteractions(runtime);
+    }
+
+    @Test
+    void validationReportsRetiredEngineWithoutCompiling() {
+        var wizard = new FullSyncWizardDO();
+        wizard.setConfigJson(JsonUtils.toJsonString(config()));
+        wizard.setCurrentStep(4);
+        wizard.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DBSWITCH);
+        when(mapper.selectById(17L)).thenReturn(wizard);
+
+        var result = service.validate(17L);
+
+        assertFalse(result.getValid());
+        assertTrue(result.getMessages().getFirst().contains("已停用"));
+        verifyNoInteractions(planCompiler, runtime, databaseService);
     }
 
     @Test
@@ -245,7 +347,7 @@ class FullSyncWizardServiceTest {
         row.setId(9L);
         row.setRevision(2L);
         row.setStatus(FullSyncWizardService.STATUS_DRAFT);
-        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_DATAX);
+        row.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_SEATUNNEL);
         row.setCurrentStep(4);
         row.setConfigJson(JsonUtils.toJsonString(config()));
         return row;
@@ -273,7 +375,8 @@ class FullSyncWizardServiceTest {
 
         var response = service.create(request);
 
-        assertTrue(response.isNativeDatax());
+        assertTrue(response.isManaged());
+        assertFalse(response.isNativeDatax());
         assertNull(response.getConfig().getDsProjectCode());
         assertNull(response.getConfig().getDataxJobJson());
         assertNull(response.getConfig().getNativePlanFingerprint());
@@ -286,8 +389,7 @@ class FullSyncWizardServiceTest {
     void publishPersistsDefinitionBeforeReleaseAndDoesNotStartExecution() {
         var row = draft();
         var stored = store(row);
-        var plan = new FullSyncPlanCompiler.Plan(100L, "default", "datahub", -1L, 22, 23, "POSTGRESQL", "POSTGRESQL", List.of(),
-                "verified", false);
+        var plan = new FullSyncPlanCompiler.Plan(100L, "default", "datahub", -1L, List.of(), "verified", false);
         when(planCompiler.compile(eq(9L), any())).thenReturn(plan);
         when(runtime.createWorkflow(any(), any(), eq(plan.nodes()), eq(-1L))).thenReturn(333L);
         doAnswer(input -> {

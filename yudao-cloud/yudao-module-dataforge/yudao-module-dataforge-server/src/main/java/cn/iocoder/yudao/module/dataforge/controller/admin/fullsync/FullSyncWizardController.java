@@ -44,38 +44,23 @@ public class FullSyncWizardController {
     }
 
     @GetMapping("/capabilities")
-    @Operation(summary = "查询整库同步任务类型与执行边界")
+    @Operation(summary = "查询整库同步 SeaTunnel 引擎的可用性与执行边界")
     @PreAuthorize("@ss.hasPermission('dataforge:full-sync:query')")
     public CommonResult<List<EngineCapability>> capabilities() {
-        var workerGroups = wizardService.dbSwitchWorkerGroups();
-        var datax = catalog.products("DATAX");
-        var dbSwitch = catalog.products("DBSWITCH");
-        var dorisGroups = catalog.dataxDorisWorkerGroups();
-        var seaTunnel = catalog.products("SEATUNNEL");
-        var seaTunnelGroups = catalog.seaTunnelWorkerGroups();
-        return success(List.of(
-                new EngineCapability("DATAX", !datax.sourceProducts().isEmpty(),
-                        "由 DolphinScheduler 调度 DataX，执行能力以来源、目标及写入模式为准", null,
-                        datax.sourceProducts(), datax.targetProducts(), datax.periodicTargetProducts(), datax.targetsBySource(),
-                        dorisGroups.isEmpty() ? Map.of() : Map.of("DORIS", dorisGroups),
-                        dorisGroups.isEmpty() ? Map.of("DORIS", "需配置 DataX Doris 运行程序和受管 Worker 分组") : Map.of()),
-                new EngineCapability("DBSWITCH", !workerGroups.isEmpty() && !dbSwitch.sourceProducts().isEmpty(), workerGroups.isEmpty()
-                        ? "请在受管 Worker 分组安装 DBSWITCH 任务插件、运行程序并登记数据连接"
-                        : "由 DolphinScheduler 的 DBSWITCH 任务节点执行，支持具备读写能力的结构型连接器", workerGroups,
-                        dbSwitch.sourceProducts(), dbSwitch.targetProducts(), dbSwitch.periodicTargetProducts(),
-                        dbSwitch.targetsBySource(), Map.of(), Map.of()),
-                new EngineCapability("SEATUNNEL", !seaTunnelGroups.isEmpty() && !seaTunnel.sourceProducts().isEmpty(),
-                        seaTunnelGroups.isEmpty() ? "请配置 SeaTunnel 运行程序、专用 DS 环境、受管 Worker 分组和数据连接"
-                                : "由 DolphinScheduler 原生 SeaTunnel 节点执行，向已有目标表追加",
-                        seaTunnelGroups, seaTunnel.sourceProducts(), seaTunnel.targetProducts(),
-                        seaTunnel.periodicTargetProducts(), seaTunnel.targetsBySource(), Map.of(), Map.of())));
+        var products = catalog.products();
+        var workerGroups = catalog.seaTunnelWorkerGroups();
+        boolean available = !workerGroups.isEmpty() && !products.sourceProducts().isEmpty();
+        return success(List.of(new EngineCapability(FullSyncProductCatalog.ENGINE, available,
+                available ? "由 DolphinScheduler 原生 SeaTunnel 节点运行 SeaTunnel Zeta；手动任务向已有目标表追加，周期任务按主键写入"
+                        : "请配置 SeaTunnel 运行程序、专用 DS 环境、受管 Worker 分组和数据连接",
+                workerGroups, products.sourceProducts(), products.targetProducts(),
+                products.periodicTargetProducts(), products.targetsBySource())));
     }
 
+    /** 整库同步只有 SeaTunnel 一个执行引擎，保留列表形态以兼容既有接口契约。 */
     public record EngineCapability(String code, boolean available, String description, List<String> workerGroups,
                                    List<String> sourceProducts, List<String> targetProducts,
-                                   List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource,
-                                   Map<String, List<String>> targetWorkerGroups,
-                                   Map<String, String> targetUnavailableReasons) {
+                                   List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource) {
     }
 
     @DeleteMapping("/{id}")

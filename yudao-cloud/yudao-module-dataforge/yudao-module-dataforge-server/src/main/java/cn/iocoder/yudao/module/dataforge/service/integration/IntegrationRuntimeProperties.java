@@ -20,18 +20,12 @@ public class IntegrationRuntimeProperties {
     private Set<String> workerGroups = Set.of("default");
     /** 管理员确认已安装 DATAX_UPSERT 插件的工作组；事务钩子另由 V2 运行契约校验，默认不开放。 */
     private Set<String> dataxUpsertWorkerGroups = Set.of();
-    /** 已部署受管 DataX Doris 运行程序及连接的 Worker 分组。 */
-    private Set<String> dataxDorisWorkerGroups = Set.of();
-    /** 在 DataX Doris 脚本 Worker 中按平台编号部署的来源和目标连接。 */
-    private Set<Long> dataxDorisDatabaseIds = Set.of();
-    /** 已安装 DBSWITCH 原生任务插件、独立程序与受管连接的 Worker 分组。 */
-    private Set<String> dbSwitchPluginWorkerGroups = Set.of();
-    /** 管理员在对应 Worker 中按平台连接编号部署过的结构化 JDBC 连接。 */
-    private Set<Long> dbSwitchDatabaseIds = Set.of();
     /** 已部署 SeaTunnel 及整库同步执行脚本的受管 Worker 分组。 */
     private Set<String> seaTunnelWorkerGroups = Set.of();
     /** 按平台连接编号部署在 SeaTunnel Worker 的 JDBC 连接。 */
     private Set<Long> seaTunnelDatabaseIds = Set.of();
+    /** 已部署含 CDC 模式的整库同步启动器、并能访问常驻 SeaTunnel Zeta 服务的 Worker 分组；须同时列入 seaTunnelWorkerGroups。 */
+    private Set<String> seaTunnelCdcWorkerGroups = Set.of();
     private Map<Long, DatabaseBinding> databaseBindings = Map.of();
     private String sparkMaster = "yarn";
     private String flinkDeployMode = "CLUSTER";

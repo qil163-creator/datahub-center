@@ -324,7 +324,7 @@ datahub-compose exec -T web nginx -t
 curl --fail --head "$ADMIN_ORIGIN/"
 ```
 
-在浏览器打开 `ADMIN_ORIGIN`，用第 5 节设置的管理员账号登录。核对菜单、数据源列表及一个需要跨服务读取的详情页。在「数据开发 → 整库同步」新增选择 **DB Switch** 的任务，以一张已知行数的源表和一张空目标表手动运行；在 DS 查看同一次工作流实例、Worker、每张表节点日志，并到目标库对照结果。这些检查完成后再放开用户访问。数仓连接按 [Doris 容器验收](doris-docker.md) 核对，业务与 Worker 使用 `doris-fe:9030`，导入走 `doris-fe:8030` 并访问 BE 的 `8040`。再新增一项 **DataX** 同步验收，PostgreSQL 到 PostgreSQL 检查 DS 原生 `DATAX` 节点；DataX 写入 ODS 的 Doris 路径由 DS 的受管 `SHELL` 节点调用真正的 DataX，在实例日志和目标库核对实际写入行数。启用 SeaTunnel 或其他扩展时按 DS 手册配置其 Worker 和连接插件。XXL-Job 负责平台业务定时处理器，详见下一节。
+在浏览器打开 `ADMIN_ORIGIN`，用第 5 节设置的管理员账号登录。核对菜单、数据源列表及一个需要跨服务读取的详情页。在「数据开发 → 整库同步」新增任务（执行引擎固定为 SeaTunnel Zeta，Worker 按 [SeaTunnel 整库同步部署说明](../../deploy/dolphinscheduler-local/FULL_SYNC_SEATUNNEL.md) 准备），以一张已知行数的源表和一张空目标表手动运行；在 DS 查看同一次工作流实例、Worker、每张表节点日志，并到目标库对照结果。这些检查完成后再放开用户访问。数仓连接按 [Doris 容器验收](doris-docker.md) 核对，业务与 Worker 使用 `doris-fe:9030`，导入走 `doris-fe:8030` 并访问 BE 的 `8040`。再新增一项 **DataX** 同步验收，PostgreSQL 到 PostgreSQL 检查 DS 原生 `DATAX` 节点；DataX 写入 ODS 的 Doris 路径由 DS 的受管 `SHELL` 节点调用真正的 DataX，在实例日志和目标库核对实际写入行数。启用 SeaTunnel 或其他扩展时按 DS 手册配置其 Worker 和连接插件。XXL-Job 负责平台业务定时处理器，详见下一节。
 
 ## 9. XXL-Job、维护与排障
 

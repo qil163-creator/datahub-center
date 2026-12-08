@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""从 DolphinScheduler 原生 SeaTunnel 节点启动受管 JDBC 批任务。"""
+"""从 DolphinScheduler 原生 SeaTunnel 节点启动受管批任务：JDBC 读取，写入 JDBC 目标或 Doris。"""
 
 import json
 import os
@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import parse_qsl, unquote, urlsplit
+import uuid
 
 
 SEATUNNEL_HOME = Path("/opt/seatunnel")
@@ -20,6 +21,10 @@ DRIVERS = {
     "MYSQL": ("mysql", "com.mysql.cj.jdbc.Driver", 3306),
     "MARIADB": ("mariadb", "org.mariadb.jdbc.Driver", 3306),
 }
+# Doris 只作为目标：数据经 FE 的 HTTP 端口 Stream Load 导入，绑定里的 JDBC 地址只用来核对库名和查询端口。
+DORIS = "DORIS"
+DORIS_QUERY = ("mysql", None, 9030)
+FE_NODE = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})")
 PLAN_FIELDS = {
     "sourceDatabaseId", "targetDatabaseId", "sourceProduct", "targetProduct", "sourceSchema",
     "sourceTable", "targetSchema", "targetTable", "columns", "batchSize", "upsertKeys",
@@ -109,14 +114,16 @@ def validate_plan(plan):
         if not isinstance(database_id, str) or not DATABASE_ID.fullmatch(database_id) or int(database_id) >= 2**63:
             raise InvalidPlan("同步计划的数据源编号无效")
         product = plan[side + "Product"]
-        if not isinstance(product, str) or product not in DRIVERS:
+        if not isinstance(product, str) or product not in DRIVERS and (side == "source" or product != DORIS):
             raise InvalidPlan("同步计划的数据库产品无效")
         if not identifier(plan[side + "Schema"]) or not identifier(plan[side + "Table"]):
             raise InvalidPlan("同步计划的库名或表名无效")
     if not identifiers(plan["columns"], 1, 1600):
         raise InvalidPlan("字段列表无效")
-    if plan["upsertKeys"] != []:
-        raise InvalidPlan("SeaTunnel 批同步仅支持追加")
+    # 空列表表示追加；周期任务由平台按目标表主键给出写入键，键必须来自同步字段。
+    keys = plan["upsertKeys"]
+    if not identifiers(keys, 0, len(plan["columns"])) or not set(keys) <= set(plan["columns"]):
+        raise InvalidPlan("按主键写入的键字段无效")
     if type(plan["batchSize"]) is not int or not 1 <= plan["batchSize"] <= 10000:
         raise InvalidPlan("批次大小须为 1 至 10000")
 
@@ -133,7 +140,7 @@ def connection(bindings, plan, side):
     url, username, password = (binding.get(key) for key in ("jdbcUrl", "username", "password"))
     if not isinstance(username, str) or not username.strip() or not isinstance(password, str):
         raise InvalidPlan("Worker 连接凭据不完整")
-    scheme, driver, default_port = DRIVERS[product]
+    scheme, driver, default_port = DORIS_QUERY if product == DORIS else DRIVERS[product]
     if not isinstance(url, str) or not url.startswith("jdbc:") or any(ord(ch) < 33 for ch in url):
         raise InvalidPlan("Worker JDBC 地址无效")
     address = urlsplit(url[5:])
@@ -145,7 +152,30 @@ def connection(bindings, plan, side):
         raise InvalidPlan("Worker 凭据须独立于 JDBC 地址")
     database_path = unquote(address.path, errors="strict")
     endpoint = (scheme, address.hostname.lower().rstrip("."), address.port or default_port, database_path, schema)
+    if product == DORIS:
+        return doris_sink(binding, plan, address.port or default_port, username, password), endpoint
     return {"plugin_name": "Jdbc", "url": url, "driver": driver, "username": username, "password": password}, endpoint
+
+
+def doris_sink(binding, plan, query_port, username, password):
+    nodes = binding.get("dorisFeNodes")
+    if not isinstance(nodes, list) or not 1 <= len(nodes) <= 16:
+        raise InvalidPlan("Worker 未配置 Doris FE 的 HTTP 地址")
+    for node in nodes:
+        matched = FE_NODE.fullmatch(node) if isinstance(node, str) else None
+        if matched is None or not 1 <= int(matched.group(1)) <= 65535:
+            raise InvalidPlan("Doris FE 的 HTTP 地址须使用主机和端口")
+    # 开启两阶段提交，数据在 SeaTunnel 提交后才对查询可见；标签前缀每次运行唯一，重跑不会撞上旧标签。
+    # 严格模式加零容错：任何一行转换失败都让导入失败，而不是把值写成 NULL。
+    # 表模型由平台在发布时核对：DUPLICATE KEY 表追加，UNIQUE KEY 表由 Doris 按键覆盖，这里不需要写入键。
+    return {"plugin_name": "Doris", "fenodes": ",".join(nodes), "query-port": query_port,
+            "username": username, "password": password,
+            "database": plan["targetSchema"], "table": plan["targetTable"],
+            "sink.label-prefix": "dh_fs_" + uuid.uuid4().hex, "sink.enable-2pc": True, "sink.max-retries": 0,
+            "doris.batch.size": plan["batchSize"],
+            "schema_save_mode": "ERROR_WHEN_SCHEMA_NOT_EXIST", "data_save_mode": "APPEND_DATA",
+            "doris.config": {"format": "json", "read_json_by_line": "true",
+                             "strict_mode": "true", "max_filter_ratio": "0"}}
 
 
 def quote(product, name):
@@ -158,6 +188,28 @@ def table_sql(plan, side):
     return ".".join(quote(product, plan[side + suffix]) for suffix in ("Schema", "Table"))
 
 
+def sink_statement(plan):
+    product = plan["targetProduct"]
+    columns = plan["columns"]
+    keys = plan["upsertKeys"]
+    projection = ", ".join(quote(product, name) for name in columns)
+    values = ", ".join("?" for _ in columns)
+    statement = f"INSERT INTO {table_sql(plan, 'target')} ({projection}) VALUES ({values})"
+    if not keys:
+        return statement
+    # 占位符只出现在 VALUES 中并与字段一一对应，冲突分支引用待写入行，不增加参数。
+    updates = [quote(product, name) for name in columns if name not in keys]
+    if product == "POSTGRESQL":
+        conflict = ", ".join(quote(product, name) for name in keys)
+        action = ("DO UPDATE SET " + ", ".join(f"{name} = EXCLUDED.{name}" for name in updates)
+                  if updates else "DO NOTHING")
+        return f"{statement} ON CONFLICT ({conflict}) {action}"
+    # MySQL 系产品没有只针对主键的冲突子句；全部字段都是主键时用自赋值保持原行。
+    first_key = quote(product, keys[0])
+    assignments = [f"{name} = VALUES({name})" for name in updates] or [f"{first_key} = {first_key}"]
+    return f"{statement} ON DUPLICATE KEY UPDATE {', '.join(assignments)}"
+
+
 def make_job(plan, bindings):
     if not isinstance(bindings, dict):
         raise InvalidPlan("Worker 数据连接配置无效")
@@ -165,14 +217,11 @@ def make_job(plan, bindings):
     sink, target_endpoint = connection(bindings, plan, "target")
     if source_endpoint == target_endpoint and plan["sourceTable"] == plan["targetTable"]:
         raise InvalidPlan("来源和目标是同一个物理表")
-    columns = plan["columns"]
-    source_projection = ", ".join(quote(plan["sourceProduct"], name) for name in columns)
-    target_projection = ", ".join(quote(plan["targetProduct"], name) for name in columns)
-    values = ", ".join("?" for _ in columns)
+    source_projection = ", ".join(quote(plan["sourceProduct"], name) for name in plan["columns"])
     source["query"] = f"SELECT {source_projection} FROM {table_sql(plan, 'source')}"
-    statement = f"INSERT INTO {table_sql(plan, 'target')} ({target_projection}) VALUES ({values})"
-    sink.update({"query": statement, "batch_size": plan["batchSize"], "max_retries": 0,
-                 "schema_save_mode": "IGNORE", "data_save_mode": "APPEND_DATA"})
+    if plan["targetProduct"] != DORIS:
+        sink.update({"query": sink_statement(plan), "batch_size": plan["batchSize"], "max_retries": 0,
+                     "schema_save_mode": "IGNORE", "data_save_mode": "APPEND_DATA"})
     return {"env": {"job.mode": "BATCH", "parallelism": 1, "job.retry.times": 0},
             "source": [source], "transform": [], "sink": [sink]}
 
@@ -240,7 +289,7 @@ def main(args):
               tempfile.TemporaryDirectory(prefix="datahub-seatunnel-") as work):
             config = Path(secret) / "job.json"
             config.write_text(json.dumps(job, ensure_ascii=True), encoding="utf-8")
-            print("SeaTunnel 开始执行受管 JDBC 批同步", flush=True)
+            print("SeaTunnel 开始执行受管批同步", flush=True)
             status = run_engine(config, Path(work))
     except InvalidPlan as failure:
         print(f"SeaTunnel {failure}", file=sys.stderr)
@@ -249,12 +298,12 @@ def main(args):
         print("SeaTunnel 无法读取配置或启动 Zeta 批任务", file=sys.stderr)
         return 2
     if status == 0:
-        print("SeaTunnel JDBC 批同步成功", flush=True)
+        print("SeaTunnel 批同步成功", flush=True)
         return 0
     if status == 143:
         print("SeaTunnel 已停止，请核对目标库中已提交的批次", file=sys.stderr)
         return 143
-    print(f"SeaTunnel JDBC 批同步失败，进程退出状态={status}，请核对目标表已提交数据", file=sys.stderr)
+    print(f"SeaTunnel 批同步失败，进程退出状态={status}，请核对目标表已提交数据", file=sys.stderr)
     return 1
 
 

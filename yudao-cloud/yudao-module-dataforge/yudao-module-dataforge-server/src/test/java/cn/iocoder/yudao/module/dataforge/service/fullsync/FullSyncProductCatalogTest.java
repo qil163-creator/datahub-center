@@ -22,7 +22,7 @@ import static org.mockito.Mockito.when;
 class FullSyncProductCatalogTest {
 
     @Test
-    void derivesRealDirectionsFromEnabledConnectorCatalogAndRuntimeFactories() {
+    void exposesOnlySeaTunnelVerifiedProductsAndRequiresDedicatedEnvironment() {
         var types = mock(DatabaseTypeService.class);
         when(types.getDatabaseTypeList(any())).thenReturn(List.of(
                 connector("POSTGRESQL", "RELATIONAL", "JDBC"),
@@ -38,33 +38,25 @@ class FullSyncProductCatalogTest {
         ReflectionTestUtils.setField(catalog, "properties", properties);
         try (var runtime = DbSwitchRuntime.standalone()) {
             ReflectionTestUtils.setField(catalog, "dbSwitch", runtime);
-            var dbSwitch = catalog.products("DBSWITCH");
-            assertTrue(dbSwitch.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.MYSQL, false));
-            assertTrue(dbSwitch.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, false));
-            assertFalse(dbSwitch.sourceProducts().contains("GBASE8C"));
-            assertFalse(dbSwitch.targetProducts().contains("ODPS"));
-            assertFalse(dbSwitch.sourceProducts().contains("MONGODB"));
-
-            var datax = catalog.products("DATAX");
-            assertTrue(datax.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.POSTGRESQL, true));
-            assertTrue(datax.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.MYSQL, false));
-            assertTrue(datax.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.POSTGRESQL, true));
-            assertFalse(datax.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, false));
+            var products = catalog.products();
+            // 只公开受管启动器已适配的产品：三种 JDBC 产品可读可写，Doris 只能作为目标，其余连接器即使启用也不能选。
+            assertEquals(List.of("MARIADB", "MYSQL", "POSTGRESQL"), products.sourceProducts().stream().sorted().toList());
+            assertEquals(List.of("DORIS", "MARIADB", "MYSQL", "POSTGRESQL"),
+                    products.targetProducts().stream().sorted().toList());
+            assertEquals(products.targetProducts(), products.periodicTargetProducts());
+            assertEquals(Set.copyOf(products.sourceProducts()), products.targetsBySource().keySet());
+            assertTrue(products.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.POSTGRESQL, false));
+            assertTrue(products.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.MYSQL, true));
+            assertTrue(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.MYSQL, true));
+            assertTrue(products.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, false));
+            assertTrue(products.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.DORIS, true));
+            assertFalse(products.supports(ProductTypeEnum.DORIS, ProductTypeEnum.POSTGRESQL, false));
+            assertFalse(products.supports(ProductTypeEnum.DORIS, ProductTypeEnum.DORIS, false));
+            assertFalse(products.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.GBASE8C, false));
+            assertFalse(products.supports(null, ProductTypeEnum.POSTGRESQL, false));
 
             properties.setDsProjectCode(123L);
             properties.setTenantCode("datahub");
-            properties.setDataxDorisDatabaseIds(Set.of(10L, 11L));
-            properties.setDataxDorisWorkerGroups(Set.of("default"));
-            var managedDatax = catalog.products("DATAX");
-            assertTrue(managedDatax.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, false));
-            assertTrue(managedDatax.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.DORIS, false));
-            assertFalse(managedDatax.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, true));
-            assertFalse(managedDatax.supports(ProductTypeEnum.DORIS, ProductTypeEnum.POSTGRESQL, false));
-
-            var seaTunnel = catalog.products("SEATUNNEL");
-            assertTrue(seaTunnel.supports(ProductTypeEnum.MARIADB, ProductTypeEnum.POSTGRESQL, false));
-            assertFalse(seaTunnel.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.POSTGRESQL, true));
-            assertFalse(seaTunnel.supports(ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, false));
             properties.setSeaTunnelWorkerGroups(Set.of("default"));
             properties.setSeaTunnelDatabaseIds(Set.of(10L, 11L));
             assertEquals(List.of(), catalog.seaTunnelWorkerGroups());

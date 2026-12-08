@@ -2,9 +2,6 @@ package cn.iocoder.yudao.module.dataforge.service.fullsync;
 
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.data.runtime.DbSwitchRuntime;
-import cn.iocoder.yudao.framework.dbswitch.spi.DatabaseOperation;
-import cn.iocoder.yudao.framework.dbswitch.spi.DbSwitchProductDescriptor;
-import cn.iocoder.yudao.framework.dbswitch.spi.OperationCapability;
 import cn.iocoder.yudao.module.dataforge.controller.admin.databasetype.vo.DatabaseTypeListReqVO;
 import cn.iocoder.yudao.module.dataforge.service.database.ConnectionSettings;
 import cn.iocoder.yudao.module.dataforge.service.databasetype.DatabaseTypeService;
@@ -17,7 +14,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DORIS;
@@ -25,13 +21,22 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MA
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.POSTGRESQL;
 
-/** 按已启用的连接器与真实产品能力公开对应方向。 */
+/** 按已启用的连接器与 SeaTunnel 受管启动器的真实能力公开整库同步方向。 */
 @Component
 public class FullSyncProductCatalog {
 
+    /** 整库同步唯一的执行引擎，同时是 DS 环境配置 engine-environment-codes 的键。 */
+    public static final String ENGINE = "SEATUNNEL";
+
     private static final Set<String> TABLE_CATEGORIES = Set.of("RELATIONAL", "ANALYTICAL", "TIME_SERIES");
-    private static final Set<ProductTypeEnum> DATAX_DORIS_SOURCES = Set.of(POSTGRESQL, MYSQL, MARIADB);
+    /** 受管启动器已适配驱动、标识符引用、追加和按主键写入语句的产品。 */
     private static final Set<ProductTypeEnum> SEATUNNEL_JDBC = Set.of(POSTGRESQL, MYSQL, MARIADB);
+    /** 只能作为目标：启动器用 SeaTunnel Doris 写入连接器经 Stream Load 导入，未适配读取。 */
+    private static final Set<ProductTypeEnum> SEATUNNEL_SINK_ONLY = Set.of(DORIS);
+    /** 官方 CDC 来源连接器覆盖、启动器已适配的产品；MariaDB 不在官方 CDC 支持范围内。 */
+    private static final Set<ProductTypeEnum> SEATUNNEL_CDC_SOURCE = Set.of(MYSQL, POSTGRESQL);
+    /** 实时同步由 JDBC 写入连接器按主键自动生成写入语句；MariaDB 与 Doris 的实时写入尚未核实。 */
+    private static final Set<ProductTypeEnum> SEATUNNEL_CDC_TARGET = Set.of(MYSQL, POSTGRESQL);
 
     @Resource
     private DatabaseTypeService databaseTypes;
@@ -42,72 +47,62 @@ public class FullSyncProductCatalog {
     @Resource
     private IntegrationRuntimeProperties properties;
 
-    public List<String> dataxDorisWorkerGroups() {
-        return properties.eligibleWorkerGroups(properties.getDataxDorisWorkerGroups(), properties.getDataxDorisDatabaseIds());
-    }
-
     public List<String> seaTunnelWorkerGroups() {
-        Long environment = properties.getEngineEnvironmentCodes().get("SEATUNNEL");
+        Long environment = properties.getEngineEnvironmentCodes().get(ENGINE);
         if (environment == null || environment <= 0) {
             return List.of();
         }
         return properties.eligibleWorkerGroups(properties.getSeaTunnelWorkerGroups(), properties.getSeaTunnelDatabaseIds());
     }
 
+    /** 实时同步另需 Worker 部署 CDC 启动器并能访问常驻 Zeta 服务。 */
+    public List<String> seaTunnelCdcWorkerGroups() {
+        var deployed = properties.getSeaTunnelCdcWorkerGroups();
+        return seaTunnelWorkerGroups().stream().filter(deployed::contains).toList();
+    }
+
     public record Products(List<String> sourceProducts, List<String> targetProducts,
-                           List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource) {
+                           List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource,
+                           Map<String, List<String>> realtimeTargetsBySource) {
+
+        public Products(List<String> sourceProducts, List<String> targetProducts,
+                        List<String> periodicTargetProducts, Map<String, List<String>> targetsBySource) {
+            this(sourceProducts, targetProducts, periodicTargetProducts, targetsBySource, Map.of());
+        }
+
         boolean supports(ProductTypeEnum source, ProductTypeEnum target, boolean repeatable) {
             return source != null && target != null
                     && targetsBySource.getOrDefault(source.name(), List.of()).contains(target.name())
                     && (!repeatable || periodicTargetProducts.contains(target.name()));
         }
+
+        boolean supportsRealtime(ProductTypeEnum source, ProductTypeEnum target) {
+            return source != null && target != null
+                    && realtimeTargetsBySource.getOrDefault(source.name(), List.of()).contains(target.name());
+        }
     }
 
-    public Products products(String engine) {
+    public Products products() {
         var registry = dbSwitch.products();
         var request = new DatabaseTypeListReqVO();
         request.setStatus((short) 0);
-        var connectors = databaseTypes.getDatabaseTypeList(request).stream()
+        var enabled = databaseTypes.getDatabaseTypeList(request).stream()
                 .filter(type -> TABLE_CATEGORIES.contains(Objects.toString(type.getCategoryCode(), ""))
                         && !ConnectionSettings.external(type))
                 .map(type -> registry.resolve(type.getTypeCode()))
                 .flatMap(Optional::stream)
                 .distinct().sorted().toList();
-        if ("SEATUNNEL".equals(engine)) {
-            var jdbc = connectors.stream().filter(SEATUNNEL_JDBC::contains).toList();
-            return matrix(jdbc, jdbc, List.of(), (source, target) -> true);
-        }
-        if ("DATAX".equals(engine)) {
-            var sources = connectors.stream().filter(FullSyncDataxAdapter.sourceProducts()::contains).toList();
-            boolean dorisEnabled = !dataxDorisWorkerGroups().isEmpty();
-            var targets = connectors.stream().filter(product -> FullSyncDataxAdapter.targetProducts().contains(product)
-                    || dorisEnabled && product == DORIS).toList();
-            return matrix(sources, targets, targets.stream().filter(product -> product == POSTGRESQL).toList(),
-                    (source, target) -> target == DORIS ? DATAX_DORIS_SOURCES.contains(source)
-                            : FullSyncDataxAdapter.supportsPair(source, target, false));
-        }
-        var descriptors = connectors.stream().map(registry::product)
-                .filter(product -> available(product, DatabaseOperation.METADATA)).toList();
-        var sources = descriptors.stream().filter(product -> available(product, DatabaseOperation.READ))
-                .map(DbSwitchProductDescriptor::product).toList();
-        var targets = descriptors.stream().filter(product -> available(product, DatabaseOperation.WRITE_INSERT))
-                .map(DbSwitchProductDescriptor::product).toList();
-        var periodic = descriptors.stream().filter(product -> available(product, DatabaseOperation.WRITE_UPSERT))
-                .map(DbSwitchProductDescriptor::product).filter(targets::contains).toList();
-        return matrix(sources, targets, periodic,
-                (source, target) -> source == target || registry.typeMappings().supports(source, target));
-    }
-
-    private static Products matrix(List<ProductTypeEnum> sources, List<ProductTypeEnum> targets,
-            List<ProductTypeEnum> periodic, BiPredicate<ProductTypeEnum, ProductTypeEnum> supported) {
-        var pairs = sources.stream().collect(Collectors.toUnmodifiableMap(Enum::name, source ->
-                targets.stream().filter(target -> supported.test(source, target)).map(Enum::name).toList()));
-        return new Products(sources.stream().map(Enum::name).filter(source -> !pairs.get(source).isEmpty()).toList(),
-                targets.stream().map(Enum::name).toList(), periodic.stream().map(Enum::name).toList(), pairs);
-    }
-
-    private static boolean available(DbSwitchProductDescriptor product, DatabaseOperation operation) {
-        var status = product.capabilities().get(operation).status();
-        return status == OperationCapability.Status.DECLARED || status == OperationCapability.Status.VERIFIED;
+        var sources = enabled.stream().filter(SEATUNNEL_JDBC::contains).map(Enum::name).toList();
+        var targets = enabled.stream()
+                .filter(product -> SEATUNNEL_JDBC.contains(product) || SEATUNNEL_SINK_ONLY.contains(product))
+                .map(Enum::name).toList();
+        // 每种目标都有按主键写入的方式（Doris 为 UNIQUE KEY 表），周期任务与手动任务的可选方向相同；
+        // 具体表能否周期写入由编译器按主键和表模型核对。
+        var realtimeTargets = enabled.stream().filter(SEATUNNEL_CDC_TARGET::contains).map(Enum::name).toList();
+        var realtime = realtimeTargets.isEmpty() ? Map.<String, List<String>>of()
+                : enabled.stream().filter(SEATUNNEL_CDC_SOURCE::contains).map(Enum::name)
+                        .collect(Collectors.toUnmodifiableMap(source -> source, source -> realtimeTargets));
+        return new Products(sources, targets, targets,
+                sources.stream().collect(Collectors.toUnmodifiableMap(source -> source, source -> targets)), realtime);
     }
 }

@@ -131,7 +131,7 @@ trap - EXIT
 
 ## 4. 启用 XXL-Job 业务作业
 
-DB Switch 整库同步由 DS 调度。填报合并、目录采集、治理质检恢复、定时对账等使用 XXL-Job。基础配置先关闭执行器，准备好业务环境后再注册对应作业。Admin 使用 **XXL-Job 2.4.0、独立 MySQL 8 数据库**，通讯 token 必须与每个执行器一致。[项目任务清单](../jobs/xxl-job-tasks.md) · [上游建库脚本](https://github.com/xuxueli/xxl-job/blob/2.4.0/doc/db/tables_xxl_job.sql)
+整库同步由 DS 调度 SeaTunnel Zeta 执行。填报合并、目录采集、治理质检恢复、定时对账等使用 XXL-Job。基础配置先关闭执行器，准备好业务环境后再注册对应作业。Admin 使用 **XXL-Job 2.4.0、独立 MySQL 8 数据库**，通讯 token 必须与每个执行器一致。[项目任务清单](../jobs/xxl-job-tasks.md) · [上游建库脚本](https://github.com/xuxueli/xxl-job/blob/2.4.0/doc/db/tables_xxl_job.sql)
 
 ### 4A. Linux 原生安装 XXL-Job Admin
 

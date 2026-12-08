@@ -37,7 +37,7 @@ public class FullSyncWizardRespVO {
     @Schema(description = "DolphinScheduler 工作流实例编号；触发运行后返回")
     private Integer dsInstanceId;
 
-    @Schema(description = "是否使用平台生成的受管原生 DataX 定义")
+    @Schema(description = "是否为已停用的受管 DataX 原任务")
     private boolean nativeDatax;
 
     @Schema(description = "是否使用由平台发布的 DolphinScheduler 工作流")
@@ -45,6 +45,18 @@ public class FullSyncWizardRespVO {
 
     @Schema(description = "已发布计划是否支持按主键重复全量写入")
     private Boolean repeatable;
+
+    @Schema(description = "实时同步启动序号；每次启动加一，0 表示从未启动")
+    private Integer streamRunNo;
+
+    @Schema(description = "实时同步当前断点链起点的启动序号；首次启动和重新全量时更新")
+    private Integer streamBaseRunNo;
+
+    @Schema(description = "实时同步最近一次启动对应的 SeaTunnel Zeta 作业编号，用于运维核对；超出前端安全整数范围，按字符串返回")
+    private String streamJobId;
+
+    @Schema(description = "实时同步在 PostgreSQL 来源上使用的复制槽和发布名称；任务永久下线后需由数据库管理员删除")
+    private String streamSlotName;
 
     @Schema(description = "最近一次提交错误")
     private String lastError;

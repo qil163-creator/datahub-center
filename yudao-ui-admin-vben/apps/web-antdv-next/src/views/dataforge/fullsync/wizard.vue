@@ -40,6 +40,7 @@ import { getDatabaseTypeSimpleList } from '#/api/dataforge/databasetype';
 import {
   createDefaultConfig,
   createWizard,
+  FULL_SYNC_ENGINE,
   fullSyncEngineForMode,
   fullSyncEngineLabels,
   fullSyncExecutionModes,
@@ -48,8 +49,10 @@ import {
   getFullSyncCapabilities,
   getResponsibleUsers,
   getWizard,
+  isConvertibleFullSyncDraft,
   isManagedExecutionMode,
   isManagedFullSync,
+  isRetiredFullSyncMode,
   LIST_PATH,
   publishWizard,
   saveWizardStep,
@@ -65,9 +68,9 @@ import {
   databaseChoices,
   isStructuredCategory,
   legacyFullSyncProducts,
+  managedWorkerGroups,
   reconcileTableSelection,
   targetProductsForSource,
-  workerGroupsForTarget,
 } from './selection';
 
 import './wizard.css';
@@ -155,53 +158,46 @@ const targetChecked = ref<string[]>([]);
 const scrollArea = ref<HTMLElement>();
 const mappingStep = ref<InstanceType<typeof MappingStep>>();
 const steps = ['配置基础信息', '选择来源表', '配置多表映射', '配置属性'];
-const native = computed(() => existing.value ? isManagedFullSync(existing.value) : true);
-const currentEngine = computed(() => fullSyncEngineForMode(config.value.executionMode) ?? 'DATAX');
+// 未在 DolphinScheduler 留下任何对象的旧草稿保存时会改由 SeaTunnel 执行，页面按 SeaTunnel 任务处理。
+const convertible = computed(() => !!existing.value && isConvertibleFullSyncDraft(existing.value));
+const native = computed(() => existing.value ? isManagedFullSync(existing.value) || convertible.value : true);
+const currentEngine = computed(() => fullSyncEngineForMode(config.value.executionMode) ?? FULL_SYNC_ENGINE);
+// DataX、DB Switch 已停用：升级前发布的原任务在此只读，停用调度和下线在任务列表进行。
+const retired = computed(() => !!existing.value && isRetiredFullSyncMode(config.value.executionMode));
+const engineLabel = computed(() => retired.value
+  ? `${fullSyncEngineLabels[currentEngine.value]}（已停用）`
+  : `${fullSyncEngineLabels[currentEngine.value]}（DolphinScheduler 调度）`);
 const canRelease = computed(() => hasAccessByCodes(['dataforge:full-sync:release']));
-const executionEngines = computed(() => capabilities.value.filter((item) => Object.hasOwn(fullSyncEngineLabels, item.code)).map((item) => ({
-  description: item.description,
-  disabled: !item.available,
-  label: fullSyncEngineLabels[item.code],
-  value: item.code,
-})));
 const engineCapability = computed(() => capabilities.value.find((item) => item.code === currentEngine.value));
-const engineUnavailable = computed(() => {
-  if (!native.value || !existing.value) return '';
-  if (engineCapability.value?.available ?? currentEngine.value === 'DATAX') return '';
-  return engineCapability.value?.description || `${fullSyncEngineLabels[currentEngine.value]} 的受管运行环境暂不可用`;
-});
+// 已停用引擎的原任务只读，不再按 SeaTunnel 的产品范围限制回显。
+const restricted = computed(() => native.value && !retired.value);
 const sourceProducts = computed(() => engineCapability.value?.sourceProducts);
-const sourceDatabases = computed(() => databaseChoices(databases.value, native.value, sourceProducts.value));
+const sourceDatabases = computed(() => databaseChoices(databases.value, restricted.value, sourceProducts.value));
 const sourceProduct = computed(() => sourceDatabases.value.find((database) =>
   !database.disabled && String(database.id) === String(config.value.sourceDatabaseId),
 )?.productId);
 const targetProducts = computed(() => targetProductsForSource(engineCapability.value, sourceProduct.value));
-const targetDatabases = computed(() => databaseChoices(databases.value, native.value, targetProducts.value));
-const targetUnavailableReasons = computed(() => engineCapability.value?.targetUnavailableReasons);
+const targetDatabases = computed(() => databaseChoices(databases.value, restricted.value, targetProducts.value));
 const selectedTarget = computed(() => targetDatabases.value.find((database) =>
   String(database.id) === String(config.value.targetDatabaseId),
 ));
-const workerGroups = computed(() => native.value
-  ? workerGroupsForTarget(currentEngine.value, selectedTarget.value?.productId, engineCapability.value)
-  : undefined);
+const workerGroups = computed(() => restricted.value ? managedWorkerGroups(engineCapability.value) : undefined);
 function typeOptions(
   items: ReturnType<typeof databaseChoices>,
   unsupported: string,
   products = legacyFullSyncProducts,
-  blockReasons?: Record<string, string>,
 ) {
-  const unavailable = (product?: string) => blockReasons?.[product ?? ''] ?? unsupported;
   const types = new Map<string, string>();
   for (const item of items) {
     if (!types.has(item.type) || !item.disabled) {
-      types.set(item.type, item.disabled ? unavailable(item.productId) : '');
+      types.set(item.type, item.disabled ? unsupported : '');
     }
   }
-  if (native.value) {
+  if (restricted.value) {
     const supported = new Set(products);
     for (const type of connectorTypes.value) {
       if (isStructuredCategory(type.categoryCode) && !types.has(type.typeName)) {
-        types.set(type.typeName, supported.has(type.productId ?? '') ? '暂无已启用连接' : unavailable(type.productId));
+        types.set(type.typeName, supported.has(type.productId ?? '') ? '暂无已启用连接' : unsupported);
       }
     }
   }
@@ -211,29 +207,28 @@ function typeOptions(
     disabled: !!reason,
   }));
 }
-const sourceTypes = computed(() => typeOptions(sourceDatabases.value, '当前引擎不支持作为源库', sourceProducts.value));
+const sourceTypes = computed(() => typeOptions(sourceDatabases.value, 'SeaTunnel 暂不支持作为源库', sourceProducts.value));
 const targetTypes = computed(() => typeOptions(
   targetDatabases.value,
   sourceProduct.value && engineCapability.value?.targetsBySource
-    ? '当前引擎与源库组合不支持作为目标库'
-    : '当前引擎不支持作为目标库',
+    ? 'SeaTunnel 暂不支持与所选源库组合'
+    : 'SeaTunnel 暂不支持作为目标库',
   targetProducts.value,
-  targetUnavailableReasons.value,
 ));
-function connectionOptions(items: ReturnType<typeof databaseChoices>, type?: string, blockReasons?: Record<string, string>) {
+function connectionOptions(items: ReturnType<typeof databaseChoices>, type?: string) {
   return items.filter((item) => item.type === type).map((item) => ({
     value: String(item.id),
-    label: item.disabled ? `${item.name}（${blockReasons?.[item.productId ?? ''] ?? '当前引擎不支持'}）` : item.name,
+    label: item.disabled ? `${item.name}（SeaTunnel 暂不支持）` : item.name,
     disabled: item.disabled,
   }));
 }
 const sourceOptions = computed(() => connectionOptions(sourceDatabases.value, sourceType.value));
-const targetOptions = computed(() => connectionOptions(targetDatabases.value, targetType.value, targetUnavailableReasons.value));
+const targetOptions = computed(() => connectionOptions(targetDatabases.value, targetType.value));
 const periodicUnavailable = computed(() => {
   const supported = engineCapability.value?.periodicTargetProducts;
   const selected = selectedTarget.value;
-  return native.value && supported && selected && !supported.includes(selected.productId ?? '')
-    ? `${fullSyncEngineLabels[currentEngine.value]} 同步到 ${selected.type} 时仅支持手动执行。`
+  return restricted.value && supported && selected && !supported.includes(selected.productId ?? '')
+    ? `${fullSyncEngineLabels[FULL_SYNC_ENGINE]} 同步到 ${selected.type} 时仅支持手动执行。`
     : '';
 });
 const userOptions = computed(() => {
@@ -279,7 +274,7 @@ const filteredSelected = computed(() =>
   ),
 );
 const busy = computed(() => loading.value || saving.value);
-const writable = computed(() => allowed.value && !failed.value && !busy.value &&
+const writable = computed(() => allowed.value && !failed.value && !busy.value && !retired.value &&
   (!existing.value || (['DRAFT', 'FAILED'].includes(existing.value.status) &&
     (native.value || !isManagedExecutionMode(config.value.executionMode)))));
 function databaseIcon(type?: string) {
@@ -294,24 +289,12 @@ function tableLabel(table: DatabaseTable) {
 function replaceConfig(value: FullSyncConfig) {
   config.value = value;
 }
-function restoreConfig(value: FullSyncConfig): FullSyncConfig {
+function restoreConfig(wizard: Wizard): FullSyncConfig {
+  const value = wizard.config;
+  if (isConvertibleFullSyncDraft(wizard)) {
+    return { ...value, engine: FULL_SYNC_ENGINE, executionMode: fullSyncExecutionModes[FULL_SYNC_ENGINE] };
+  }
   return { ...value, executionMode: value.executionMode || 'DBSWITCH' };
-}
-function setEngine(value: unknown) {
-  if (existing.value || value === config.value.engine) return;
-  const capability = capabilities.value.find((item) => item.code === value && item.available);
-  if (!capability || !Object.hasOwn(fullSyncExecutionModes, capability.code)) return;
-  config.value.engine = capability.code;
-  config.value.executionMode = fullSyncExecutionModes[capability.code];
-  config.value.workerGroup = capability.workerGroups?.[0] ?? 'default';
-  if (!sourceTypes.value.some((item) => item.value === sourceType.value && !item.disabled)) {
-    sourceType.value = undefined;
-  }
-  if (!sourceOptions.value.some((item) => item.value === String(config.value.sourceDatabaseId) && !item.disabled)) {
-    clearSource();
-  }
-  reconcileTargetChoice();
-  selectDedicatedWorkerGroup();
 }
 function selectDedicatedWorkerGroup() {
   const allowedGroups = workerGroups.value;
@@ -441,9 +424,7 @@ async function load() {
     if (userResult.status === 'fulfilled') users.value = userResult.value;
     if (engineResult.status === 'fulfilled') {
       capabilities.value = engineResult.value;
-      if (!routeId.value && !executionEngines.value.some((item) => item.value === 'DATAX' && !item.disabled)) {
-        setEngine(executionEngines.value.find((item) => !item.disabled)?.value);
-      }
+      if (!routeId.value) selectDedicatedWorkerGroup();
     }
     if (
       databaseResult.status === 'rejected' ||
@@ -457,7 +438,9 @@ async function load() {
     }
     if (detail.value) {
       existing.value = detail.value;
-      config.value = restoreConfig(detail.value.config);
+      config.value = restoreConfig(detail.value);
+      // 旧引擎草稿原先选的分组未必部署了 SeaTunnel。
+      if (detail.value.config.engine !== config.value.engine) selectDedicatedWorkerGroup();
       sourceType.value = databases.value.find(
         (item) => String(item.id) === String(config.value.sourceDatabaseId),
       )?.type;
@@ -473,18 +456,16 @@ async function load() {
   }
 }
 function validation(checkWorkerGroup: boolean) {
-  if (!existing.value && !executionEngines.value.some((item) => item.value === config.value.engine && !item.disabled))
-    return '当前没有可用于整库同步的执行引擎';
   if (!config.value.taskName.trim()) return '请输入任务名称';
   if (config.value.taskName.trim().length > 100) return '任务名称最多100个字符';
   if (config.value.responsibleUserId === undefined) return '请选择责任人';
   if (!config.value.sourceDatabaseId) return '请选择源数据库';
   if (!config.value.targetDatabaseId) return '请选择目标数据库';
   if (native.value && !sourceOptions.value.some((item) => item.value === String(config.value.sourceDatabaseId) && !item.disabled)) {
-    return '当前引擎不支持所选源数据库，请重新选择数据库连接。';
+    return 'SeaTunnel 暂不支持所选源数据库，请重新选择数据库连接。';
   }
   if (native.value && !targetOptions.value.some((item) => item.value === String(config.value.targetDatabaseId) && !item.disabled)) {
-    return targetUnavailableReasons.value?.[selectedTarget.value?.productId ?? ''] || '当前引擎不支持所选目标数据库，请重新选择数据库连接。';
+    return 'SeaTunnel 暂不支持所选目标数据库，请重新选择数据库连接。';
   }
   if (String(config.value.sourceDatabaseId) === String(config.value.targetDatabaseId))
     return '源数据库和目标数据库不能相同';
@@ -518,14 +499,13 @@ function validation(checkWorkerGroup: boolean) {
       return error instanceof Error ? error.message : '请检查 Cron 表达式';
     }
   }
-  if (checkWorkerGroup && workerGroups.value && !workerGroups.value.includes(config.value.workerGroup ?? '')) {
+  if (checkWorkerGroup && workerGroups.value?.length && !workerGroups.value.includes(config.value.workerGroup ?? '')) {
     return '请选择可执行当前目标同步的 Worker 分组。';
   }
   return '';
 }
 async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'next') {
   if (!writable.value || tableLoading.value || optionError.value) return;
-  if ((action === 'publish' || action === 'validate') && engineUnavailable.value) return;
   if (action === 'publish' && (!native.value || !canRelease.value)) return;
   error.value = validation(action === 'publish' || action === 'validate');
   validationNotice.value = '';
@@ -548,7 +528,7 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
     if (!current()) return;
     const created = !existing.value;
     existing.value = result;
-    config.value = restoreConfig(result.config);
+    config.value = restoreConfig(result);
     if (action === 'validate' || action === 'publish') {
       stage = 'validate';
       const checked = await validateWizard(result.id);
@@ -565,7 +545,7 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
       const published = await publishWizard(result.id, result.revision);
       if (!current()) return;
       existing.value = published;
-      config.value = restoreConfig(published.config);
+      config.value = restoreConfig(published);
       if (published.status !== 'SUBMITTED' || published.config.taskStatus !== 1) {
         error.value = published.lastError || (published.status === 'UNKNOWN'
           ? '发布结果待核对，请刷新任务详情确认后再操作'
@@ -613,7 +593,7 @@ async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'nex
           const latest = await getWizard(existing.value.id);
           if (current()) {
             existing.value = latest;
-            config.value = restoreConfig(latest.config);
+            config.value = restoreConfig(latest);
           }
         } catch {
           if (current()) failed.value = true;
@@ -709,14 +689,14 @@ watch(
           />
           <Alert
             v-if="existing && !native"
-            title="历史配置可查看或保存草稿。请选择受管执行引擎新建任务并发布。"
+            title="历史配置可查看或保存草稿。整库同步已统一由 SeaTunnel Zeta 执行，请新建任务并发布。"
             type="info"
             show-icon
             class="fws-error"
           />
           <Alert
-            v-if="engineUnavailable"
-            :title="engineUnavailable"
+            v-if="retired"
+            :title="`${fullSyncEngineLabels[currentEngine]} 引擎已停用，此任务仅供查看。请新建 SeaTunnel 任务；原任务可在任务列表停用调度并下线。`"
             type="warning"
             show-icon
             class="fws-error"
@@ -736,20 +716,8 @@ watch(
                 <h2 class="fws-section-title">基础信息</h2>
                 <div class="fws-basic-grid">
                   <div v-if="native" class="fws-field">
-                    <label for="fws-engine" class="fws-required">执行引擎</label>
-                    <Select
-                      id="fws-engine"
-                      :value="currentEngine"
-                      :options="existing ? [{ label: fullSyncEngineLabels[currentEngine], value: currentEngine }] : executionEngines"
-                      :disabled="!!existing"
-                      :popup-match-select-width="false"
-                      @update:value="setEngine"
-                    >
-                      <template #optionRender="{ option }">
-                        <div>{{ option.label }}</div>
-                        <div v-if="option.data.description" class="text-muted-foreground max-w-64 whitespace-normal text-xs">{{ option.data.description }}</div>
-                      </template>
-                    </Select>
+                    <label for="fws-engine">执行引擎</label>
+                    <Input id="fws-engine" :value="engineLabel" disabled />
                   </div>
                   <div class="fws-field">
                     <label for="fws-task-name" class="fws-required">任务名称</label><Input
@@ -797,8 +765,8 @@ watch(
                   数据库信息
                 </h2>
                 <p v-if="native" class="fws-section-description">
-                  由 DolphinScheduler 调度 {{ fullSyncEngineLabels[currentEngine] }}，将来源表同步到目标连接的已有物理表。可选连接取决于执行引擎对源库和目标库的支持。
-                  <template v-if="currentEngine !== 'DATAX'">两端使用管理员为 {{ fullSyncEngineLabels[currentEngine] }} 配置的数据连接。</template>
+                  由 DolphinScheduler 调度 {{ fullSyncEngineLabels[currentEngine] }}，将来源表同步到目标连接的已有物理表。
+                  <template v-if="!retired">可选连接取决于 SeaTunnel 对源库和目标库的支持，两端使用管理员为 SeaTunnel 配置的数据连接。</template>
                 </p>
                 <p v-if="native && !sourceTypes.some((item) => !item.disabled)" class="fws-section-description">
                   当前没有可作为源库的已启用连接。
@@ -1056,14 +1024,14 @@ watch(
               <Button :disabled="!writable || !!optionError" @click="saveStep('draft')">
                 保存草稿
               </Button>
-              <Button v-if="native" :disabled="!writable || !!optionError || !!engineUnavailable" @click="saveStep('validate')">
+              <Button v-if="native" :disabled="!writable || !!optionError" @click="saveStep('validate')">
                 执行预检
               </Button>
               <Button
                 v-if="native && canRelease"
                 type="primary"
                 :loading="saving"
-                :disabled="!writable || !!optionError || !!engineUnavailable"
+                :disabled="!writable || !!optionError"
                 @click="saveStep('publish')"
               >
                 发布

@@ -19,7 +19,7 @@ import java.util.Map;
 /**
  * 整库同步四步向导配置。
  *
- * <p>继承离线同步保存契约，避免向导和实际 DB Switch 配置出现两套字段语义。</p>
+ * <p>继承离线同步保存契约，避免向导与离线同步配置出现两套字段语义；运行统一由 SeaTunnel Zeta 承担。</p>
  */
 @Schema(description = "管理后台 - 整库同步向导配置")
 @Data
@@ -42,13 +42,21 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @NotNull
     private Integer taskStatus = 0;
 
-    @Schema(description = "已核对的周期调度状态，由后端运行控制维护")
+    @Schema(description = "已核对的周期调度状态；实时同步表示是否处于启动状态。由后端运行控制维护")
     @NotNull
     private Boolean scheduleEnabled = false;
 
-    @Pattern(regexp = "MANUAL|CRON")
+    @Schema(description = "执行方式：MANUAL 手动一次性全量、CRON 周期全量、REALTIME 实时同步（CDC）")
+    @Pattern(regexp = "MANUAL|CRON|REALTIME")
     @NotNull
     private String executionMethod = "MANUAL";
+
+    @Schema(description = "实时同步启动方式：INITIAL 先全量快照再接增量，LATEST 只同步启动之后的变更；仅实时同步有值")
+    @Pattern(regexp = "INITIAL|LATEST")
+    private String cdcStartupMode;
+
+    @Schema(description = "实时同步是否把来源的删除同步到目标；false 时保留目标行。仅实时同步有值")
+    private Boolean cdcSyncDelete;
 
     @Schema(description = "历史错误后继续运行配置，受管同步在发生错误时立即停止")
     @NotNull
@@ -58,9 +66,10 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @NotNull
     private String dirtyDataStrategy = "STOP";
 
+    /** 新建和编辑只接受 SEATUNNEL；其余取值仅用于读取已停用引擎的原任务。 */
     @Pattern(regexp = "SPARK|FLINK|DATAX|DBSWITCH|SEATUNNEL")
     @NotNull
-    private String engine = "DATAX";
+    private String engine = "SEATUNNEL";
 
     @Size(max = 64)
     @NotBlank
@@ -148,7 +157,8 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
         private String description;
     }
 
-    @Schema(description = "DOLPHIN_DATAX、DOLPHIN_DBSWITCH、DOLPHIN_SEATUNNEL 为受管模式", example = "DOLPHIN_DATAX")
+    @Schema(description = "DOLPHIN_SEATUNNEL 为唯一可用的受管模式；DOLPHIN_DATAX、DOLPHIN_DBSWITCH 已停用，仅原任务保留",
+            example = "DOLPHIN_SEATUNNEL")
     private String executionMode;
 
     /** 服务端冻结的运行计划，不能通过保存步骤写入。 */

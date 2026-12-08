@@ -18,9 +18,11 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -33,17 +35,26 @@ import java.util.stream.Collectors;
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SYNC_WIZARD_STEP_INVALID;
 
-/** 使用平台元数据与受管连接编译整库同步工作流。 */
+/**
+ * 使用平台元数据与受管连接，把整库同步编译成由 DolphinScheduler 调度的 SeaTunnel Zeta 工作流。
+ *
+ * <p>批任务每张来源表对应一个原生 SEATUNNEL 节点，节点只携带不含凭据的同步计划，连接由 Worker 上的受管启动器解析。
+ * 目标为 Doris 时由启动器改用 Stream Load 导入，写入语义取决于目标表模型。</p>
+ *
+ * <p>实时同步把全部来源表编译成一个节点：启动器向常驻 Zeta 服务提交一个多表 CDC 作业并守护它，
+ * 来源和目标必须有相同的非空主键，按主键写入使断点重放保持幂等。</p>
+ */
 @Component
 class FullSyncPlanCompiler {
 
     private static final Set<String> PHYSICAL_TABLE = Set.of("TABLE", "BASE TABLE", "MANAGED_TABLE", "EXTERNAL_TABLE");
-    private static final Set<String> SUPPORTED_TYPES = Set.of("INT2", "INT4", "INT8", "SMALLINT", "INTEGER", "BIGINT",
-            "BOOL", "BOOLEAN", "DATE", "VARCHAR", "TEXT", "NUMERIC", "DECIMAL");
-    private static final String DB_SWITCH_PLUGIN_FINGERPRINT_SUFFIX = ":DBSWITCH:1";
     private static final int MAX_TABLES = 100;
     private static final int MAX_WORKER_PAYLOAD_LENGTH = 96 * 1024;
     private static final Pattern WORKER_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,62}");
+    static final String METHOD_REALTIME = "REALTIME";
+    /** 节点参数的固定键序；摘要按此序列化，不随 JVM 的集合遍历顺序变化。 */
+    private static final List<String> PARAMETER_KEYS =
+            List.of("localParams", "rawScript", "resourceList", "startupScript", "useCustom");
 
     @Resource
     private ExecutionAccessService access;
@@ -64,22 +75,87 @@ class FullSyncPlanCompiler {
     private FullSyncProductCatalog catalogs;
 
     record Plan(Long projectCode, String workerGroup, String executionUser, Long environmentCode,
-                Integer sourceDatasourceId, Integer targetDatasourceId, String sourceDatasourceType,
-                String targetDatasourceType, List<WorkflowDefinitionParameters.Node> nodes, String fingerprint,
-                boolean repeatable) {
+                List<WorkflowDefinitionParameters.Node> nodes, String fingerprint, boolean repeatable,
+                boolean realtime, FingerprintEvidence evidence) {
+
+        Plan(Long projectCode, String workerGroup, String executionUser, Long environmentCode,
+             List<WorkflowDefinitionParameters.Node> nodes, String fingerprint, boolean repeatable) {
+            this(projectCode, workerGroup, executionUser, environmentCode, nodes, fingerprint, repeatable, false, null);
+        }
+
+        /**
+         * 已冻结的摘要是否对应本计划。
+         *
+         * <p>早期版本的节点参数键序随 JVM 启动而变，同一计划会得到不同摘要；这里按全部历史键序重算比对，
+         * 让已发布任务在后端重启后仍能通过运行前核对。</p>
+         */
+        boolean frozenAs(String frozen) {
+            return frozen != null && (frozen.equals(fingerprint)
+                    || evidence != null && evidence.legacyFingerprints().contains(frozen));
+        }
     }
 
-    List<String> dbSwitchWorkerGroups() {
-        return properties.eligibleWorkerGroups(properties.getDbSwitchPluginWorkerGroups(), properties.getDbSwitchDatabaseIds());
+    /** 摘要中节点之前和之后的组成部分，用于重算历史键序下的摘要。 */
+    record FingerprintEvidence(List<Object> before, List<WorkflowDefinitionParameters.Node> nodes, List<Object> after) {
+
+        Set<String> legacyFingerprints() {
+            // 无缩进的 JSON 数组等于各元素序列化结果以逗号相连，节点之前的部分只需计算一次。
+            String head = before.stream().map(JsonUtils::toJsonString).collect(Collectors.joining(",", "[", ","));
+            String tail = after.stream().map(JsonUtils::toJsonString).collect(Collectors.joining(",", ",", "]"));
+            MessageDigest base = sha256();
+            base.update(head.getBytes(StandardCharsets.UTF_8));
+            var result = new HashSet<String>();
+            for (List<String> order : permutations(PARAMETER_KEYS)) {
+                var reordered = nodes.stream().map(node -> {
+                    var parameters = new LinkedHashMap<String, Object>();
+                    order.forEach(key -> parameters.put(key, node.parameters().get(key)));
+                    return new WorkflowDefinitionParameters.Node(node.id(), node.name(), node.taskType(), parameters,
+                            node.upstream(), node.priority());
+                }).toList();
+                try {
+                    MessageDigest digest = (MessageDigest) base.clone();
+                    digest.update(JsonUtils.toJsonString(reordered).getBytes(StandardCharsets.UTF_8));
+                    digest.update(tail.getBytes(StandardCharsets.UTF_8));
+                    result.add(HexFormat.of().formatHex(digest.digest()));
+                } catch (CloneNotSupportedException unsupported) {
+                    throw new IllegalStateException("无法重算运行计划摘要", unsupported);
+                }
+            }
+            return result;
+        }
+
+        private static MessageDigest sha256() {
+            try {
+                return MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException missing) {
+                throw new IllegalStateException("运行环境缺少 SHA-256", missing);
+            }
+        }
+
+        private static List<List<String>> permutations(List<String> keys) {
+            if (keys.size() <= 1) {
+                return List.of(keys);
+            }
+            var result = new ArrayList<List<String>>();
+            for (String first : keys) {
+                var rest = new ArrayList<>(keys);
+                rest.remove(first);
+                for (List<String> tail : permutations(rest)) {
+                    var order = new ArrayList<String>(keys.size());
+                    order.add(first);
+                    order.addAll(tail);
+                    result.add(order);
+                }
+            }
+            return result;
+        }
     }
 
     Plan compile(Long wizardId, FullSyncWizardConfigVO config) {
-        boolean dbSwitch = "DBSWITCH".equals(config.getEngine());
-        boolean seaTunnel = "SEATUNNEL".equals(config.getEngine());
         String workerGroup = config.getWorkerGroup();
         var project = properties.getDsProjectCode();
         String executionUser = properties.getTenantCode();
-        Long environment = runtime.environmentCode(config.getEngine());
+        Long environment = runtime.environmentCode(FullSyncProductCatalog.ENGINE);
         if (project == null || project <= 0 || workerGroup == null || !properties.getWorkerGroups().contains(workerGroup)
                 || executionUser == null || executionUser.isBlank() || "root".equalsIgnoreCase(executionUser)
                 || environment == null) {
@@ -88,13 +164,17 @@ class FullSyncPlanCompiler {
         requireSupportedOptions(config);
         Long sourceId = config.getSourceDatabaseId();
         Long targetId = config.getTargetDatabaseId();
-        if (dbSwitch && (!dbSwitchWorkerGroups().contains(workerGroup)
-                || !properties.getDbSwitchDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
-            throw invalid("请配置已部署 DBSWITCH 任务插件、运行程序及受管连接的 Worker 分组");
-        }
-        if (seaTunnel && (!catalogs.seaTunnelWorkerGroups().contains(workerGroup)
-                || !properties.getSeaTunnelDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
+        if (!catalogs.seaTunnelWorkerGroups().contains(workerGroup)
+                || !properties.getSeaTunnelDatabaseIds().containsAll(List.of(sourceId, targetId))) {
             throw invalid("请为 SeaTunnel 配置专用 DS 环境、已部署执行脚本的 Worker 分组及受管数据连接");
+        }
+        boolean realtime = METHOD_REALTIME.equals(config.getExecutionMethod());
+        if (realtime && !catalogs.seaTunnelCdcWorkerGroups().contains(workerGroup)) {
+            throw invalid("请为实时同步选择已部署 CDC 启动器并能访问 SeaTunnel Zeta 服务的 Worker 分组");
+        }
+        if (realtime && (!Set.of("INITIAL", "LATEST").contains(Objects.toString(config.getCdcStartupMode(), ""))
+                || config.getCdcSyncDelete() == null)) {
+            throw invalid("请选择实时同步的启动方式和删除处理方式");
         }
         access.requireDatabase(sourceId);
         access.requireDatabase(targetId);
@@ -102,27 +182,16 @@ class FullSyncPlanCompiler {
         EtlConnectionInfo target = connections.resolve(targetId);
         ProductTypeEnum sourceProduct = source.getProductType();
         ProductTypeEnum targetProduct = target.getProductType();
-        boolean repeatable = "CRON".equals(config.getExecutionMethod());
-        boolean datax = "DATAX".equals(config.getEngine());
-        boolean dataxDoris = datax && targetProduct == ProductTypeEnum.DORIS;
-        boolean nativeDatax = datax && !dataxDoris;
-        if (dataxDoris && (repeatable || !catalogs.dataxDorisWorkerGroups().contains(workerGroup)
-                || !properties.getDataxDorisDatabaseIds().containsAll(List.of(sourceId, targetId)))) {
-            throw invalid(repeatable ? "DataX 写入 Doris 仅支持人工追加"
-                    : "请为 DataX Doris 配置已部署运行程序的 Worker 分组及受管数据连接");
+        // 实时同步与周期任务一样按主键写入，可以重复执行。
+        boolean repeatable = realtime || "CRON".equals(config.getExecutionMethod());
+        if (realtime ? !catalogs.products().supportsRealtime(sourceProduct, targetProduct)
+                : !catalogs.products().supports(sourceProduct, targetProduct, repeatable)) {
+            throw invalid(realtime ? "实时同步暂只支持 MySQL、PostgreSQL 来源写入 MySQL、PostgreSQL 目标"
+                    : "SeaTunnel 暂不支持所选来源或目标连接的数据库产品");
         }
-        if (!catalogs.products(config.getEngine()).supports(sourceProduct, targetProduct, repeatable)
-                || nativeDatax && !FullSyncDataxAdapter.supportsPair(sourceProduct, targetProduct, repeatable)) {
-            throw invalid(repeatable ? "所选引擎和目标连接缺少按主键周期写入能力" : "所选引擎或连接缺少表结构读取或写入能力");
-        }
-        Integer sourceBinding = nativeDatax ? FullSyncDataxAdapter.datasourceBinding(properties, sourceId, sourceProduct) : null;
-        Integer targetBinding = nativeDatax ? FullSyncDataxAdapter.datasourceBinding(properties, targetId, targetProduct) : null;
         int batchSize = config.getBatchSize() == null ? 1000 : config.getBatchSize();
-        if (!nativeDatax && (batchSize < 1 || batchSize > 10_000)) {
+        if (batchSize < 1 || batchSize > 10_000) {
             throw invalid("批次大小须为 1 至 10000");
-        }
-        if (repeatable && nativeDatax && !properties.getDataxUpsertWorkerGroups().contains(workerGroup)) {
-            throw invalid("周期全量同步要求执行 Worker 已安装平台受管 DATAX_UPSERT 插件");
         }
         if (!repeatable && config.getRetryTimes() != 0) {
             throw invalid("一次性追加不能自动重试，避免部分成功后重复写入");
@@ -134,6 +203,9 @@ class FullSyncPlanCompiler {
         var nodes = new ArrayList<WorkflowDefinitionParameters.Node>();
         var tableEvidence = new ArrayList<Object>();
         var targets = new HashSet<String>();
+        var routes = new ArrayList<TableRoute>();
+        String sourceSchema = null;
+        String targetSchema = null;
         for (String sourceName : selected) {
             var mapping = config.getConfigMap() == null ? null : config.getConfigMap().get(sourceName);
             String targetName = mapping == null ? null : mapping.getTargetTableName();
@@ -146,112 +218,98 @@ class FullSyncPlanCompiler {
             }
             var sourceMeta = exactTable(source, sourceName);
             var targetMeta = exactTable(target, targetName);
-            verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct, dbSwitch);
-            if (dataxDoris) {
-                requireDorisDuplicateKey(targetMeta);
-            }
+            verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct);
             var input = EtlTableReference.resolve(source, sourceName, null);
             var output = EtlTableReference.resolve(target, targetName, null);
-            boolean sameConnection = sourceBinding != null && sourceBinding.equals(targetBinding)
-                    || source.getJdbcUrl() != null && source.getJdbcUrl().equals(target.getJdbcUrl());
+            boolean sameConnection = source.getJdbcUrl() != null && source.getJdbcUrl().equals(target.getJdbcUrl());
             if (sameConnection && Objects.equals(input.schema(), output.schema()) && input.table().equals(output.table())) {
                 throw invalid("源表和目标表不能是同一个物理表");
             }
-            if (repeatable) {
-                verifyMatchingKeys(sourceMeta, targetMeta, dbSwitch);
+            List<String> upsertKeys = List.of();
+            if (targetProduct == ProductTypeEnum.DORIS) {
+                upsertKeys = dorisWriteKeys(sourceMeta, targetMeta, repeatable);
+            } else if (repeatable) {
+                verifyMatchingKeys(sourceMeta, targetMeta, realtime ? "实时同步" : "周期全量");
+                upsertKeys = targetMeta.getPrimaryKeys();
             }
             var columns = targetMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
-            String taskType;
-            Map<String, Object> parameters;
-            if (dbSwitch || seaTunnel) {
-                var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
-                        input.schema(), input.table(), output.schema(), output.table(), columns, batchSize,
-                        repeatable ? targetMeta.getPrimaryKeys() : List.of());
-                if (seaTunnel) {
-                    requireWorkerIdentifiers("SeaTunnel", input, output, columns);
-                    taskType = "SEATUNNEL";
-                    parameters = seaTunnelParameters(job);
-                } else {
-                    taskType = "DBSWITCH";
-                    parameters = dbSwitchParameters(job);
-                }
-            } else if (dataxDoris) {
-                requireWorkerIdentifiers("DataX 写入 Doris", input, output, columns);
-                taskType = "SHELL";
-                var job = new DataxDorisJob(sourceId.toString(), targetId.toString(), sourceProduct.name(),
-                        input.schema(), input.table(), output.schema(), output.table(), columns, batchSize);
-                parameters = dataxDorisParameters(job);
-            } else {
-                taskType = repeatable ? "DATAX_UPSERT" : "DATAX";
-                parameters = FullSyncDataxAdapter.parameters(sourceBinding, targetBinding, sourceProduct, targetProduct,
-                        input, output, columns, targetMeta.getPrimaryKeys(), batchSize, repeatable);
+            requireWorkerIdentifiers(input, output, columns);
+            tableEvidence.add(List.of(sourceMeta, targetMeta));
+            if (realtime) {
+                // 一个连接只对应一个物理库或模式，全部表共用同一对来源、目标模式。
+                sourceSchema = input.schema();
+                targetSchema = output.schema();
+                routes.add(new TableRoute(input.table(), output.table()));
+                continue;
             }
+            var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
+                    input.schema(), input.table(), output.schema(), output.table(), columns, batchSize, upsertKeys);
             String id = "table_" + (nodes.size() + 1);
             List<String> upstream = nodes.isEmpty() ? List.of() : List.of(nodes.getLast().id());
             nodes.add(new WorkflowDefinitionParameters.Node(id, sourceName + " → " + targetName,
-                    taskType, parameters, upstream));
-            tableEvidence.add(List.of(sourceMeta, targetMeta));
+                    "SEATUNNEL", seaTunnelParameters(JsonUtils.toJsonString(job)), upstream));
         }
-        String fingerprint = DigestUtils.sha256Hex(JsonUtils.toJsonString(List.of(
-                wizardId, project, workerGroup, executionUser, environment,
+        if (realtime) {
+            var job = new CdcSyncJob("CDC", wizardId.toString(), sourceId.toString(), targetId.toString(),
+                    sourceProduct.name(), targetProduct.name(), sourceSchema, targetSchema, List.copyOf(routes), batchSize,
+                    config.getCdcStartupMode(), config.getCdcSyncDelete(), config.getRetryTimes(),
+                    Math.multiplyExact(config.getRetryInterval(), 60));
+            nodes.add(new WorkflowDefinitionParameters.Node("stream", "实时同步（" + routes.size() + " 张表）",
+                    "SEATUNNEL", seaTunnelParameters(JsonUtils.toJsonString(job)), List.of()));
+        }
+        // 摘要的组成和顺序是已发布工作流的冻结契约，调整会让已发布任务无法通过运行前核对。
+        List<Object> before = List.of(wizardId, project, workerGroup, executionUser, environment,
                 Objects.toString(source.getConfigurationRevision(), ""),
-                Objects.toString(target.getConfigurationRevision(), ""), tableEvidence, nodes,
-                config.getTaskPriority(), config.getExecutionStrategy(), config.getRetryTimes(),
-                config.getRetryInterval(), config.getDelayTime(), Objects.toString(config.getCron(), ""))));
-        if (dbSwitch) {
-            fingerprint = fingerprint + DB_SWITCH_PLUGIN_FINGERPRINT_SUFFIX;
-        }
-        return new Plan(project, workerGroup, executionUser, environment, sourceBinding, targetBinding,
-                nativeDatax ? FullSyncDataxAdapter.datasourceType(sourceProduct) : null,
-                nativeDatax ? FullSyncDataxAdapter.datasourceType(targetProduct) : null,
-                List.copyOf(nodes), fingerprint, repeatable);
+                Objects.toString(target.getConfigurationRevision(), ""), tableEvidence);
+        List<Object> after = List.of(config.getTaskPriority(), config.getExecutionStrategy(), config.getRetryTimes(),
+                config.getRetryInterval(), config.getDelayTime(), Objects.toString(config.getCron(), ""));
+        var parts = new ArrayList<>(before);
+        parts.add(nodes);
+        parts.addAll(after);
+        String fingerprint = DigestUtils.sha256Hex(JsonUtils.toJsonString(parts));
+        var frozenNodes = List.copyOf(nodes);
+        // 实时同步在键序修复之后才出现，不存在历史摘要。
+        return new Plan(project, workerGroup, executionUser, environment, frozenNodes, fingerprint, repeatable, realtime,
+                realtime ? null : new FingerprintEvidence(before, frozenNodes, after));
     }
 
-    private static Map<String, Object> dbSwitchParameters(TableSyncJob job) {
-        byte[] json = JsonUtils.toJsonByte(job);
-        // Worker 会把结构化计划编码为无填充 Base64，运行程序按编码后的长度限流。
-        if (json.length > MAX_WORKER_PAYLOAD_LENGTH * 3 / 4) {
-            throw invalid("DB Switch 单表同步计划超出 Worker 参数上限");
+    private static Map<String, Object> seaTunnelParameters(String plan) {
+        if (plan.getBytes(StandardCharsets.UTF_8).length > MAX_WORKER_PAYLOAD_LENGTH) {
+            throw invalid("SeaTunnel 同步计划超出 Worker 参数上限");
         }
+        var values = Map.<String, Object>of("startupScript", "seatunnel.sh", "useCustom", true, "rawScript", plan,
+                "localParams", List.of(), "resourceList", List.of());
+        // Map.of 的遍历顺序每次启动都不同，摘要必须按固定键序序列化。
         var parameters = new LinkedHashMap<String, Object>();
-        parameters.put("job", JsonUtils.parseMap(new String(json, StandardCharsets.UTF_8)));
-        parameters.put("localParams", List.of());
-        parameters.put("resourceList", List.of());
+        PARAMETER_KEYS.forEach(key -> parameters.put(key, values.get(key)));
         return parameters;
     }
 
-    private static Map<String, Object> dataxDorisParameters(DataxDorisJob job) {
-        String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
-                JsonUtils.toJsonString(job).getBytes(StandardCharsets.UTF_8));
-        if (payload.length() > MAX_WORKER_PAYLOAD_LENGTH) {
-            throw invalid("单表同步计划超出 Worker 参数上限");
-        }
-        return Map.of("rawScript", "exec /opt/datahub/datax/bin/run " + payload,
-                "localParams", List.of(), "resourceList", List.of());
-    }
-
-    private static Map<String, Object> seaTunnelParameters(TableSyncJob job) {
-        String config = JsonUtils.toJsonString(job);
-        if (config.getBytes(StandardCharsets.UTF_8).length > MAX_WORKER_PAYLOAD_LENGTH) {
-            throw invalid("SeaTunnel 单表同步计划超出 Worker 参数上限");
-        }
-        return Map.of("startupScript", "seatunnel.sh", "useCustom", true, "rawScript", config,
-                "localParams", List.of(), "resourceList", List.of());
-    }
-
-    private record DataxDorisJob(String sourceDatabaseId, String targetDatabaseId, String sourceProduct,
-                                 String sourceSchema, String sourceTable, String targetSchema, String targetTable,
-                                 List<String> columns, int batchSize) {
-    }
-
+    /** Worker 启动器按固定字段读取的单表计划；upsertKeys 为空表示追加，否则按这些主键插入或更新。 */
     private record TableSyncJob(String sourceDatabaseId, String targetDatabaseId, String sourceProduct,
                                 String targetProduct, String sourceSchema, String sourceTable, String targetSchema,
                                 String targetTable, List<String> columns, int batchSize, List<String> upsertKeys) {
     }
 
+    /**
+     * Worker 启动器按固定字段读取的实时同步计划，mode 固定为 CDC。
+     *
+     * <p>失败重试交给 Zeta 在作业内从断点恢复：retryTimes 是恢复次数，retryIntervalSeconds 是两次恢复的间隔。</p>
+     */
+    private record CdcSyncJob(String mode, String taskId, String sourceDatabaseId, String targetDatabaseId,
+                              String sourceProduct, String targetProduct, String sourceSchema, String targetSchema,
+                              List<TableRoute> tables, int batchSize, String startupMode, boolean syncDelete,
+                              int retryTimes, int retryIntervalSeconds) {
+    }
+
+    private record TableRoute(String source, String target) {
+    }
+
     private static void requireSupportedOptions(FullSyncWizardConfigVO config) {
-        if (!Set.of("DATAX", "DBSWITCH", "SEATUNNEL").contains(Objects.toString(config.getEngine(), ""))
-                || !Objects.equals(config.getSourceType(), 1)
+        if (!FullSyncProductCatalog.ENGINE.equals(config.getEngine())) {
+            throw invalid("整库同步统一由 DolphinScheduler 调度 SeaTunnel Zeta 执行");
+        }
+        if (!Objects.equals(config.getSourceType(), 1)
                 || !Objects.equals(config.getIncludeOrExclude(), 1) || !config.isTargetSyncExit()
                 || config.isTargetOnlyCreate() || config.isTargetDropTable() || config.isTargetTruncateData()
                 || config.isTargetDataSync() || config.isTargetIndexCreate() || config.isSyncDefaultVal()
@@ -283,7 +341,7 @@ class FullSyncPlanCompiler {
     }
 
     private static void verifyFields(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
-                                     ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct, boolean dbSwitch) {
+                                     ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct) {
         if (source.getColumns().size() != target.getColumns().size()) {
             throw invalid("目标表 " + target.getTableName() + " 与来源表的同名字段集合不一致");
         }
@@ -291,44 +349,17 @@ class FullSyncPlanCompiler {
             var input = source.getColumns().get(index);
             var output = target.getColumns().get(index);
             if (!input.getFieldName().equals(output.getFieldName()) || unsafeIdentifier(input.getFieldName())
-                    || Boolean.TRUE.equals(output.getAutoIncrement())
-                    || !Boolean.FALSE.equals(input.getNullable()) && Boolean.FALSE.equals(output.getNullable())
-                    || dbSwitch && sourceProduct == targetProduct && !sameNativeField(input, output)
-                    || !dbSwitch && !compatibleDataxField(input, output, sourceProduct, targetProduct)) {
+                    || !FullSyncColumnCompatibility.compatible(input, output, sourceProduct, targetProduct)) {
                 throw invalid("目标表 " + target.getTableName() + " 的字段顺序、类型、容量或可空性不匹配：" + input.getFieldName());
             }
         }
     }
 
-    private static boolean sameNativeField(DatabaseTableColumnRespVO input, DatabaseTableColumnRespVO output) {
-        String from = Objects.toString(input.getFieldTypeName(), "").trim();
-        String to = Objects.toString(output.getFieldTypeName(), "").trim();
-        return !from.isEmpty() && from.equalsIgnoreCase(to)
-                && Objects.equals(input.getLength(), output.getLength())
-                && Objects.equals(input.getPrecision(), output.getPrecision())
-                && Objects.equals(input.getScale(), output.getScale());
-    }
-
-    private static void requireDorisDuplicateKey(DatabaseTableMetaRespVO target) {
-        var comments = target.getColumns().stream().collect(Collectors.toMap(DatabaseTableColumnRespVO::getFieldName,
-                column -> Objects.toString(column.getRemarks(), "")));
-        try {
-            if ("DUPLICATE".equals(DorisNativeSchema.parseCatalog(target.getCreateSql(),
-                    Objects.toString(target.getRemarks(), ""), comments).model())) {
-                return;
-            }
-        } catch (IllegalArgumentException ignored) {
-            // 无法确认表模型时拒绝追加，防止实际写入发生聚合或覆盖。
-        }
-        throw invalid("DataX 追加要求目标是可核对的 Doris DUPLICATE KEY 表：" + target.getTableName());
-    }
-
-    private static void requireWorkerIdentifiers(String engine, EtlTableReference input,
-                                                  EtlTableReference output, List<String> columns) {
+    private static void requireWorkerIdentifiers(EtlTableReference input, EtlTableReference output, List<String> columns) {
         if (columns.size() > 1600 || columns.stream().anyMatch(name -> !workerIdentifier(name))
                 || !workerIdentifier(input.schema()) || !workerIdentifier(input.table())
                 || !workerIdentifier(output.schema()) || !workerIdentifier(output.table())) {
-            throw invalid(engine + "要求库名、表名和列名为 63 字符以内的普通英文标识符");
+            throw invalid("SeaTunnel 要求库名、表名和列名为 63 字符以内的普通英文标识符");
         }
     }
 
@@ -336,42 +367,50 @@ class FullSyncPlanCompiler {
         return name != null && WORKER_IDENTIFIER.matcher(name).matches();
     }
 
-    private static boolean compatibleDataxField(DatabaseTableColumnRespVO input, DatabaseTableColumnRespVO output,
-                                               ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct) {
-        String from = baseType(input.getFieldTypeName());
-        String to = baseType(output.getFieldTypeName());
-        if (sourceProduct == ProductTypeEnum.POSTGRESQL && targetProduct == ProductTypeEnum.POSTGRESQL) {
-            return SUPPORTED_TYPES.contains(from) && from.equals(to)
-                    && Objects.equals(input.getLength(), output.getLength())
-                    && Objects.equals(input.getPrecision(), output.getPrecision())
-                    && Objects.equals(input.getScale(), output.getScale());
-        }
-        return FullSyncDataxAdapter.compatibleColumn(input, output, sourceProduct, targetProduct);
-    }
-
     private static void verifyMatchingKeys(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
-                                           boolean dbSwitch) {
+                                           String purpose) {
         List<String> keys = target.getPrimaryKeys();
         if (keys == null || keys.isEmpty() || source.getPrimaryKeys() == null
                 || !new HashSet<>(keys).equals(new HashSet<>(source.getPrimaryKeys()))
                 || target.getColumns().stream().anyMatch(column -> keys.contains(column.getFieldName())
                     && !Boolean.FALSE.equals(column.getNullable()))) {
-            throw invalid("周期全量要求来源与目标具有相同的非空主键：" + target.getTableName());
+            throw invalid(purpose + "要求来源与目标具有相同的非空主键：" + target.getTableName());
         }
-        if (dbSwitch && !keys.equals(source.getPrimaryKeys())) {
-            throw invalid("DB Switch 周期同步要求来源与目标的主键列顺序一致：" + target.getTableName());
+    }
+
+    /**
+     * Doris 的写入语义由表模型决定：DUPLICATE KEY 表只追加，UNIQUE KEY 表按键覆盖，AGGREGATE 表会聚合。
+     * 手动任务只写 DUPLICATE KEY 表，周期任务只写键与来源主键一致的 UNIQUE KEY 表；返回周期任务的写入键。
+     */
+    private static List<String> dorisWriteKeys(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
+                                               boolean repeatable) {
+        DorisNativeSchema.Table table;
+        try {
+            var comments = target.getColumns().stream().collect(Collectors.toMap(
+                    DatabaseTableColumnRespVO::getFieldName, column -> Objects.toString(column.getRemarks(), "")));
+            table = DorisNativeSchema.parseCatalog(target.getCreateSql(),
+                    Objects.toString(target.getRemarks(), ""), comments);
+        } catch (RuntimeException unverifiable) {
+            // 无法确认表模型时拒绝写入，防止实际发生聚合或覆盖。
+            throw invalid("无法核对 Doris 目标表的表模型：" + target.getTableName());
         }
+        if (!repeatable) {
+            if (!"DUPLICATE".equals(table.model())) {
+                throw invalid("手动追加要求目标是 Doris DUPLICATE KEY 表，UNIQUE KEY 表请改用周期任务按主键写入："
+                        + target.getTableName());
+            }
+            return List.of();
+        }
+        if (!"UNIQUE".equals(table.model()) || source.getPrimaryKeys() == null
+                || !new HashSet<>(table.keys()).equals(new HashSet<>(source.getPrimaryKeys()))) {
+            throw invalid("周期全量要求目标是 Doris UNIQUE KEY 表，且键列与来源主键一致：" + target.getTableName());
+        }
+        return table.keys();
     }
 
     private static boolean unsafeIdentifier(String name) {
         return name == null || name.isBlank() || name.indexOf(0) >= 0
                 || name.contains("${") || name.contains("$[") || name.contains("!{");
-    }
-
-    private static String baseType(String type) {
-        String value = Objects.toString(type, "").toUpperCase(Locale.ROOT);
-        int parameters = value.indexOf('(');
-        return (parameters < 0 ? value : value.substring(0, parameters)).trim();
     }
 
     private static boolean blank(String text) {

@@ -14,7 +14,10 @@ import {
   getWizardInstanceLog,
   getWizardInstances,
   hasFullSyncInstanceHistory,
+  isActiveFullSync,
+  isConvertibleFullSyncDraft,
   isManagedFullSync,
+  isRetiredFullSyncMode,
   offlineWizard,
   publishWizard,
   reconcileWizard,
@@ -55,8 +58,8 @@ describe('整库同步配置契约', () => {
       `/dataforge/full-sync/wizard/${id}/step`,
       { id, step: 4, config, expectedRevision: revision },
     );
-    expect(config.executionMode).toBe('DOLPHIN_DATAX');
-    expect(config.engine).toBe('DATAX');
+    expect(config.executionMode).toBe('DOLPHIN_SEATUNNEL');
+    expect(config.engine).toBe('SEATUNNEL');
     expect(config.targetSyncExit).toBe(true);
     expect(config.writeMode).toBeUndefined();
     expect(config.targetDropTable).toBeUndefined();
@@ -100,17 +103,16 @@ describe('整库同步配置契约', () => {
     expect(request.post).toHaveBeenCalledWith(`${prefix}/145/stop`);
   });
 
-  it('读取整库同步引擎的服务端能力说明', async () => {
+  it('读取整库同步 SeaTunnel 引擎的服务端能力说明', async () => {
     const capabilities = [
-      { code: 'DATAX', available: true, description: '执行引擎', sourceProducts: ['MYSQL', 'POSTGRESQL'], targetProducts: ['POSTGRESQL'], periodicTargetProducts: ['POSTGRESQL'], targetWorkerGroups: {}, targetUnavailableReasons: { DORIS: '需配置 DataX Doris 运行程序和受管 Worker 分组' } },
-      { code: 'DBSWITCH', available: false, description: '未配置受管 Worker 分组', workerGroups: [] },
+      { code: 'SEATUNNEL', available: true, description: '执行引擎', workerGroups: ['seatunnel-batch'], sourceProducts: ['MYSQL', 'POSTGRESQL'], targetProducts: ['POSTGRESQL'], periodicTargetProducts: ['POSTGRESQL'], targetsBySource: { MYSQL: ['POSTGRESQL'], POSTGRESQL: ['POSTGRESQL'] } },
     ];
     request.get.mockResolvedValueOnce(capabilities);
     expect(await getFullSyncCapabilities()).toEqual(capabilities);
     expect(request.get).toHaveBeenCalledWith('/dataforge/full-sync/wizard/capabilities');
   });
 
-  it('区分受管 DB Switch 与历史本地 DB Switch，实例历史关联工作流', () => {
+  it('区分已停用的受管 DB Switch 与历史本地 DB Switch，实例历史关联工作流', () => {
     const legacy: Wizard = {
       id: '1',
       revision: '2',
@@ -127,9 +129,31 @@ describe('整库同步配置契约', () => {
     expect(isManagedFullSync(legacy)).toBe(false);
     expect(fullSyncEngineLabel(legacy)).toBe('DB Switch（历史）');
     expect(hasFullSyncInstanceHistory(legacy)).toBe(false);
+    expect(isRetiredFullSyncMode(legacy.config.executionMode)).toBe(false);
     expect(isManagedFullSync(managed)).toBe(true);
-    expect(fullSyncEngineLabel(managed)).toBe('DB Switch');
+    expect(fullSyncEngineLabel(managed)).toBe('DB Switch（已停用）');
+    expect(isRetiredFullSyncMode(managed.config.executionMode)).toBe(true);
+    expect(isActiveFullSync(managed)).toBe(false);
     expect(hasFullSyncInstanceHistory(managed)).toBe(true);
+    const datax: Wizard = { ...managed, config: { ...managed.config, engine: 'DATAX', executionMode: 'DOLPHIN_DATAX' } };
+    expect(fullSyncEngineLabel(datax)).toBe('DataX（已停用）');
+    expect(isActiveFullSync(datax)).toBe(false);
+  });
+
+  it('只有未在调度器留下对象的草稿可以改由 SeaTunnel 执行', () => {
+    const draft: Wizard = {
+      id: '1',
+      revision: '2',
+      currentStep: 2,
+      status: 'DRAFT',
+      managed: true,
+      config: { ...createDefaultConfig(), engine: 'DATAX', executionMode: 'DOLPHIN_DATAX' },
+    };
+    expect(isConvertibleFullSyncDraft(draft)).toBe(true);
+    expect(isConvertibleFullSyncDraft({ ...draft, status: 'FAILED' })).toBe(true);
+    expect(isConvertibleFullSyncDraft({ ...draft, status: 'FAILED', dsWorkflowCode: '90071992547409931' })).toBe(false);
+    expect(isConvertibleFullSyncDraft({ ...draft, dataAccessId: 0 })).toBe(false);
+    expect(isConvertibleFullSyncDraft({ ...draft, status: 'SUBMITTED' })).toBe(false);
   });
 
   it('识别受管 SeaTunnel 任务的引擎名称及运行实例历史', () => {
@@ -143,7 +167,9 @@ describe('整库同步配置契约', () => {
       config: { ...createDefaultConfig(), engine: 'SEATUNNEL', executionMode: 'DOLPHIN_SEATUNNEL' },
     };
     expect(fullSyncEngineForMode(wizard.config.executionMode)).toBe('SEATUNNEL');
-    expect(fullSyncEngineLabel(wizard)).toBe('SeaTunnel');
+    expect(fullSyncEngineLabel(wizard)).toBe('SeaTunnel Zeta');
+    expect(isActiveFullSync(wizard)).toBe(true);
+    expect(isActiveFullSync({ ...wizard, managed: false })).toBe(false);
     expect(hasFullSyncInstanceHistory(wizard)).toBe(true);
   });
 

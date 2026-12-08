@@ -8,6 +8,7 @@ import {
 import { requestClient } from '#/api/request';
 
 export type Id = number | string;
+/** DATAX、DBSWITCH 已停用，只出现在升级前发布的原任务中。 */
 export type FullSyncManagedEngine = 'DATAX' | 'DBSWITCH' | 'SEATUNNEL';
 export interface DatabaseOption {
   id: Id;
@@ -148,8 +149,6 @@ export interface FullSyncEngineCapability {
   available: boolean;
   description: string;
   workerGroups?: string[];
-  targetWorkerGroups?: Record<string, string[]>;
-  targetUnavailableReasons?: Record<string, string>;
   sourceProducts?: string[];
   targetProducts?: string[];
   periodicTargetProducts?: string[];
@@ -164,8 +163,10 @@ export interface WizardPageParams {
 }
 const base = '/dataforge/full-sync/wizard';
 export const LIST_PATH = '/develop/integrate/full-sync';
+/** 整库同步统一由 DolphinScheduler 调度 SeaTunnel Zeta，这是唯一可新建、发布和运行的引擎。 */
+export const FULL_SYNC_ENGINE = 'SEATUNNEL' satisfies FullSyncManagedEngine;
 export const fullSyncExecutionModes = { DATAX: 'DOLPHIN_DATAX', DBSWITCH: 'DOLPHIN_DBSWITCH', SEATUNNEL: 'DOLPHIN_SEATUNNEL' };
-export const fullSyncEngineLabels = { DATAX: 'DataX', DBSWITCH: 'DB Switch', SEATUNNEL: 'SeaTunnel' };
+export const fullSyncEngineLabels = { DATAX: 'DataX', DBSWITCH: 'DB Switch', SEATUNNEL: 'SeaTunnel Zeta' };
 export function fullSyncEngineForMode(mode?: string): FullSyncManagedEngine | undefined {
   switch (mode) {
     case fullSyncExecutionModes.DATAX: { return 'DATAX'; }
@@ -180,9 +181,23 @@ export function isManagedExecutionMode(mode?: string) {
 export function isManagedFullSync(wizard: Wizard) {
   return wizard.managed ?? wizard.nativeDatax ?? false;
 }
+/** DataX、DB Switch 受管任务已停用：只能停用调度、下线、对账和查看。 */
+export function isRetiredFullSyncMode(mode?: string) {
+  return mode === fullSyncExecutionModes.DATAX || mode === fullSyncExecutionModes.DBSWITCH;
+}
+/** 可以发布、运行和开启调度的受管 SeaTunnel 任务。 */
+export function isActiveFullSync(wizard: Wizard) {
+  return isManagedFullSync(wizard) && wizard.config.executionMode === fullSyncExecutionModes.SEATUNNEL;
+}
+/** 尚未在 DolphinScheduler 留下工作流、调度或实例的草稿；保存时后端会把它改由 SeaTunnel 执行。 */
+export function isConvertibleFullSyncDraft(wizard: Wizard) {
+  return ['DRAFT', 'FAILED'].includes(wizard.status) && wizard.dataAccessId == null
+    && wizard.dsWorkflowCode == null && wizard.dsScheduleId == null && wizard.dsInstanceId == null;
+}
 export function fullSyncEngineLabel(wizard: Wizard) {
   const label = fullSyncEngineLabels[fullSyncEngineForMode(wizard.config.executionMode) ?? 'DBSWITCH'];
-  return isManagedFullSync(wizard) ? label : `${label}（历史）`;
+  if (!isManagedFullSync(wizard)) return `${label}（历史）`;
+  return isRetiredFullSyncMode(wizard.config.executionMode) ? `${label}（已停用）` : label;
 }
 export function hasFullSyncInstanceHistory(wizard: Wizard) {
   return wizard.dsWorkflowCode != null && isManagedExecutionMode(wizard.config.executionMode);
@@ -200,7 +215,7 @@ export function createDefaultConfig(): FullSyncConfig {
     engineType: 1,
     accessMode: 2,
     includeOrExclude: 1,
-    executionMode: fullSyncExecutionModes.DATAX,
+    executionMode: fullSyncExecutionModes[FULL_SYNC_ENGINE],
     mapperType: 'SINGLE',
     configMap: {},
     tableProperties: {},
@@ -211,7 +226,7 @@ export function createDefaultConfig(): FullSyncConfig {
     cron: '',
     errorContinue: false,
     dirtyDataStrategy: 'STOP',
-    engine: 'DATAX',
+    engine: FULL_SYNC_ENGINE,
     executionStrategy: 'SERIAL_WAIT',
     taskPriority: 'MEDIUM',
     workerGroup: 'default',

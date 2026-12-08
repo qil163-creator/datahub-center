@@ -39,9 +39,12 @@ import {
   getWizard,
   getWizardPage,
   hasFullSyncInstanceHistory,
+  isActiveFullSync,
+  isConvertibleFullSyncDraft,
   isManagedExecutionMode,
   isManagedFullSync,
   isPublishedFullSync,
+  isRetiredFullSyncMode,
   offlineWizard,
   publishWizard,
   reconcileWizard,
@@ -100,18 +103,21 @@ const creatorPhone = (id?: string) =>
   users.value.find((user) => String(user.id) === id)?.mobile;
 const editable = (row: Wizard) => ['DRAFT', 'FAILED'].includes(row.status);
 const canEdit = (row: Wizard) => editable(row) &&
-  (isManagedFullSync(row) || !isManagedExecutionMode(row.config.executionMode));
+  (isManagedFullSync(row) || !isManagedExecutionMode(row.config.executionMode)) &&
+  (!isRetiredFullSyncMode(row.config.executionMode) || isConvertibleFullSyncDraft(row));
+// DataX、DB Switch 已停用：原任务不能再运行、重新发布或开启调度，只保留关闭调度、下线和核对。
 const canSchedule = (row: Wizard) => can('schedule') && isManagedFullSync(row) &&
-  isPublishedFullSync(row) && row.config.executionMethod === 'CRON';
+  isPublishedFullSync(row) && row.config.executionMethod === 'CRON' &&
+  (isActiveFullSync(row) || row.config.scheduleEnabled === true);
 const pending = computed(() => !!pendingSchedule.value || !!pendingOperation.value);
 const canRun = (row: Wizard) =>
-  can('run') && isManagedFullSync(row) && isPublishedFullSync(row) &&
+  can('run') && isActiveFullSync(row) && isPublishedFullSync(row) &&
   (row.dsInstanceId == null || row.repeatable === true);
 const canOffline = (row: Wizard) =>
   can('release') && isManagedFullSync(row) && isPublishedFullSync(row) &&
   !row.config.scheduleEnabled;
 const canRepublish = (row: Wizard) =>
-  can('release') && isManagedFullSync(row) && row.status === 'SUBMITTED' &&
+  can('release') && isActiveFullSync(row) && row.status === 'SUBMITTED' &&
   row.config.taskStatus === 0 && row.dsWorkflowCode != null;
 const canReconcile = (row: Wizard) =>
   can('release') && isManagedFullSync(row) && row.status === 'UNKNOWN';
@@ -199,14 +205,14 @@ async function toggle(
   row: Wizard,
   checked: boolean,
 ) {
-  if (pending.value || !canSchedule(row)) return;
+  if (pending.value || !canSchedule(row) || (checked && !isActiveFullSync(row))) return;
   const current = actionRequest.begin();
   const attempt = { id: String(row.id) };
   pendingSchedule.value = attempt;
   try {
     const latest = await getWizard(row.id);
     if (!current()) return;
-    if (!canSchedule(latest)) {
+    if (!canSchedule(latest) || (checked && !isActiveFullSync(latest))) {
       await load();
       return;
     }
@@ -567,7 +573,7 @@ watch(
                       label: '执行一次',
                       type: 'link',
                       icon: 'lucide:play',
-                      ifShow: can('run') && isManagedFullSync(row) && isPublishedFullSync(row),
+                      ifShow: can('run') && isActiveFullSync(row) && isPublishedFullSync(row),
                       disabled: pending || !canRun(row),
                       onClick: () => performRuntimeAction(row, 'run'),
                     },
