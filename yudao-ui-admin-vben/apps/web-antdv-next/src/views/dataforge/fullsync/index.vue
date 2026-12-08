@@ -444,7 +444,7 @@ const [Grid, gridApi] = useVbenVxeGrid<Wizard>({
         slots: { default: 'creator' },
       },
       { field: 'createTime', title: '创建时间', width: 180, slots: { default: 'createTime' } },
-      { field: 'actions', title: '操作', width: 192, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
+      { field: 'actions', title: '操作', width: 220, fixed: 'right', showOverflow: false, slots: { default: 'actions' } },
     ],
     checkboxConfig: { checkMethod: ({ row }) => editable(row as Wizard) },
     data: [],
@@ -678,18 +678,18 @@ watch(
                   class="inline-flex items-center whitespace-nowrap"
                   :actions="[
                     {
+                      label: '配置任务',
+                      type: 'link',
+                      icon: ACTION_ICON.EDIT,
+                      ifShow: can('update'),
+                      disabled: pending || !editable(row),
+                      onClick: () => openWizard(row),
+                    },
+                    {
                       label: '详情',
                       type: 'link',
                       icon: ACTION_ICON.VIEW,
                       onClick: () => details(row),
-                    },
-                    {
-                      label: '配置',
-                      type: 'link',
-                      icon: ACTION_ICON.CONFIG,
-                      ifShow: can('update'),
-                      disabled: pending || !editable(row),
-                      onClick: () => openWizard(row),
                     },
                   ]"
                   :drop-down-actions="[

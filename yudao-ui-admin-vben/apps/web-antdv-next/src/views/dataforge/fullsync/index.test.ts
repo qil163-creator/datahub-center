@@ -520,7 +520,7 @@ describe('整库同步列表行操作', () => {
   it('通过任务状态开关确认发布及取消发布，任务按服务端状态切换且不启动同步', async () => {
     const released = { ...published, dsWorkflowCode: '88', revision: '9007199254740995' };
     const restored = { ...row, dsWorkflowCode: released.dsWorkflowCode, revision: '9007199254740996' };
-    const edit = () => host.querySelector<HTMLButtonElement>('[data-row-action="配置"]')!;
+    const edit = () => host.querySelector<HTMLButtonElement>('[data-row-action="配置任务"]')!;
     expectPublication('草稿', false);
     expect(edit().disabled).toBe(false);
     stateSwitch('任务状态').click();
@@ -603,10 +603,10 @@ describe('整库同步列表行操作', () => {
     expect(harness.push).toHaveBeenNthCalledWith(2, route);
   });
 
-  it('详情和配置平铺，更多中确认后才删除草稿', async () => {
+  it('依次展示配置任务、详情和更多，删除草稿需要确认', async () => {
     const group = host.querySelector('.test-row-actions')!;
     const direct = [...group.querySelectorAll('[data-row-action]')];
-    expect(direct.map((button) => button.textContent)).toEqual(['详情', '配置']);
+    expect(direct.map((button) => button.textContent)).toEqual(['配置任务', '详情']);
 
     const menu = [...group.querySelectorAll<HTMLButtonElement>('[data-more-action]')];
     expect(menu.map((button) => button.textContent)).toEqual(['删除任务']);
