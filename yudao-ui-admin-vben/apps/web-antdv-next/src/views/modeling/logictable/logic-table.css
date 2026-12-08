@@ -1224,7 +1224,18 @@ th.descending .qd-sort-caret.descending {
 }
 
 .qd-logic-page .qd-table__inner tbody tr:hover td {
-  background: #f5f8ff;
+  background: color-mix(in srgb, hsl(var(--primary)) 5%, hsl(var(--card)));
+}
+
+.qd-logic-page .qd-table__inner tbody tr.is-selected td {
+  background: color-mix(in srgb, hsl(var(--primary)) 10%, hsl(var(--card)));
+}
+
+.qd-logic-page [data-column-key='selection'] .ant-checkbox-wrapper {
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
 }
 
 .qd-logic-page .qd-table__inner th .qd-cell {

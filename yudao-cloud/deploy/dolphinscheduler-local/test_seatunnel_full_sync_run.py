@@ -117,6 +117,52 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         with self.assertRaises(runner.InvalidPlan):
             runner.validate_plan(self.plan)
 
+    def test_range_hash_and_decimal_metadata_match_actual_doris_layout(self):
+        template = self.create_plan("DORIS")
+        del template["bucketColumn"]
+        template.update(bucketColumns=["id", "event_date"], comment="订单",
+                        partitionRanges=[{"name": "p1", "lessThan": "2026-01-01"},
+                                         {"name": "pmax", "lessThan": "MAXVALUE"}])
+        template["appendColumns"] = [{"name": "fee", "type": "DECIMAL", "length": 16, "scale": 4,
+                                      "description": "固定金额", "value": "0.01"}]
+        runner.validate_plan(self.plan)
+        sql = runner.create_statement(self.plan)
+        self.assertIn("DUPLICATE KEY(`id`) COMMENT '订单'", sql)
+        self.assertIn("DECIMAL(16,4) NOT NULL DEFAULT '0.01' COMMENT '固定金额'", sql)
+        self.assertIn("DISTRIBUTED BY HASH(`id`, `event_date`) BUCKETS 3", sql)
+        catalog = (") ENGINE=OLAP\nDUPLICATE KEY(`id`)\nCOMMENT '订单'\nPARTITION BY RANGE(`event_date`)\n"
+                   "(PARTITION p1 VALUES [('0000-01-01'), ('2026-01-01')),\n"
+                   "PARTITION pmax VALUES [('2026-01-01'), (MAXVALUE)))\n"
+                   'DISTRIBUTED BY HASH(`id`, `event_date`) BUCKETS 3\nPROPERTIES (\n"replication_allocation" = "tag.location.default: 2"\n)')
+        actual = [["id", "INT", "NO", "", None], ["event_date", "DATE", "NO", "", None],
+                  ["fee", "DECIMAL(16, 4)", "NO", "", "0.0100"]]
+        runner.verify_created_table(self.plan, [catalog], actual)
+        for wrong in [catalog.replace("2026-01-01", "2026-02-01", 1),
+                      catalog.replace("pmax", "new_range"), catalog.replace("(`id`, `event_date`)", "(`event_date`, `id`)")]:
+            with self.assertRaises(runner.InvalidPlan):
+                runner.verify_layout(self.plan, [wrong])
+        for update in [{"bucketColumns": ["id", "id"]}, {"partitionUnit": "day"},
+                       {"partitionRanges": [{"name": "p", "lessThan": "2026-02-29"}]},
+                       {"comment": "换行\n"}, {"appendColumns": [{"name": "amount", "type": "DECIMAL", "length": 2,
+                                                           "scale": 2, "value": "1.00"}]}]:
+            with self.subTest(update=update), self.assertRaises(runner.InvalidPlan):
+                runner.validate_plan({**self.plan, "createTable": {**template, **update}})
+
+    def test_clickhouse_day_and_year_partitions_and_starrocks_string_length(self):
+        for unit, function in [("day", "toYYYYMMDD"), ("year", "toYear")]:
+            self.create_plan("CLICKHOUSE")["partitionUnit"] = unit
+            runner.validate_plan(self.plan)
+            self.assertIn(f"PARTITION BY {function}(`event_date`)", runner.create_statement(self.plan))
+            runner.verify_layout(self.plan, ["MergeTree", f"{function}(event_date)", "tuple()"])
+        template = self.create_plan("STARROCKS")
+        extra = template["appendColumns"][0]
+        extra.update(length=96, description="来源", value="同步")
+        runner.validate_plan(self.plan)
+        self.assertIn("VARCHAR(96) NOT NULL DEFAULT '同步' COMMENT '来源'", runner.create_statement(self.plan))
+        extra["length"] = 4
+        with self.assertRaises(runner.InvalidPlan):
+            runner.validate_plan(self.plan)
+
     def test_reused_table_must_match_object_model_columns_and_frozen_defaults(self):
         self.create_plan("CLICKHOUSE")
         actual = [["id", "Int32", "", "", ""], ["event_date", "Date", "", "", ""],

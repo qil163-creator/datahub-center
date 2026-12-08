@@ -7,11 +7,14 @@ import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.FullSyncWi
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.CLICKHOUSE;
@@ -22,11 +25,15 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SY
 /** Worker 建表协议只含平台选定的目标类型和真实来源列；不接受用户 DDL、表达式或列类型。 */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 record FullSyncCreateTable(List<Column> columns, String partitionColumn, String bucketColumn, Integer bucketCount,
-                           Integer replicaCount, @JsonInclude(JsonInclude.Include.NON_EMPTY) List<FixedColumn> appendColumns) {
+                           Integer replicaCount, @JsonInclude(JsonInclude.Include.NON_EMPTY) List<FixedColumn> appendColumns,
+                           String comment, List<PartitionRange> partitionRanges, String partitionUnit, List<String> bucketColumns) {
 
     record Column(String name, String type, boolean nullable) {}
 
-    record FixedColumn(String name, String type, String value) {}
+    record PartitionRange(String name, String lessThan) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record FixedColumn(String name, String type, String value, Integer length, Integer scale, String description) {}
 
     static FullSyncCreateTable plan(DatabaseTableMetaRespVO source, ProductTypeEnum from, ProductTypeEnum to,
                                     Map<?, ?> settings, List<FullSyncWizardConfigVO.AppendColumn> additions) {
@@ -44,17 +51,25 @@ record FullSyncCreateTable(List<Column> columns, String partitionColumn, String 
         String partition = option(settings, "partitionColumn"), bucket = option(settings, "bucketColumn");
         if (partition != null && columns.stream().noneMatch(c -> c.name().equals(partition) && !c.nullable()
                 && c.type().matches("(?i)Date(32)?|DateTime(64)?(\\([0-9]\\))?"))) {
-            throw invalid("按月分区须使用非空的日期或时间列：" + partition);
+            throw invalid("时间分区须使用非空的日期或时间列：" + partition);
         }
+        var ranges = partitionRanges(settings.get("partitionRanges"), partition, to);
+        String unit = option(settings, "partitionUnit");
+        if (unit != null && (to != CLICKHOUSE || partition == null || !Set.of("day", "month", "year").contains(unit))) {
+            throw invalid("ClickHouse 时间分区单位应为 day、month 或 year，并指定非空日期列");
+        }
+        var buckets = bucketColumns(settings.get("bucketColumns"), bucket);
+        var distribution = buckets != null ? buckets : bucket == null ? List.<String>of() : List.of(bucket);
         Integer count = null;
-        if (bucket != null || settings.get("bucketCount") != null) {
+        if (!distribution.isEmpty() || settings.get("bucketCount") != null) {
             if (to == CLICKHOUSE) throw invalid("ClickHouse 不支持配置分桶");
-            if (!(settings.get("bucketCount") instanceof Integer buckets) || buckets < 1 || buckets > 1024
-                    || bucket == null || columns.stream().noneMatch(c -> c.name().equals(bucket)
-                    && c.type().matches("TINYINT|SMALLINT|INT|BIGINT|DATE|VARCHAR\\([0-9]+\\)"))) {
+            if (!(settings.get("bucketCount") instanceof Integer requestedCount) || requestedCount < 1 || requestedCount > 1024
+                    || distribution.isEmpty() || !columns.stream()
+                    .filter(c -> c.type().matches("TINYINT|SMALLINT|INT|BIGINT|DATE|VARCHAR\\([0-9]+\\)"))
+                    .map(Column::name).toList().containsAll(distribution)) {
                 throw invalid("请指定整数、日期或 VARCHAR 分桶列和 1 至 1024 的桶数");
             }
-            count = buckets;
+            count = requestedCount;
         }
         Integer replicas = null;
         if (settings.get("replicaCount") != null) {
@@ -76,20 +91,92 @@ record FullSyncCreateTable(List<Column> columns, String partitionColumn, String 
                     || !names.add(extra.getName().toLowerCase(Locale.ROOT)) || extra.getType() == null
                     || extra.getValue() == null) throw invalid("追加字段的名称、类型、固定值须有效，名称不能与已有字段重复");
             String value = extra.getValue();
+            Integer length = extra.getLength(), scale = extra.getScale();
+            if (scale != null && !"DECIMAL".equals(extra.getType())
+                    || length != null && !("DECIMAL".equals(extra.getType()) || ("STRING".equals(extra.getType()) && to != CLICKHOUSE))) {
+                throw invalid("所选字段类型不支持该长度或小数位：" + extra.getName());
+            }
             if (to == DORIS && "STRING".equals(extra.getType()) && value.indexOf('\'') >= 0 && value.indexOf('"') >= 0) {
                 throw invalid("Doris 追加字段 " + extra.getName() + " 的固定值不能同时包含英文单引号和双引号");
             }
             boolean valid = switch (extra.getType()) {
-                case "STRING" -> value.getBytes(StandardCharsets.UTF_8).length <= 255 && value.indexOf('\\') < 0
+                case "STRING" -> (length == null || length >= 1 && length <= 65533)
+                        && value.getBytes(StandardCharsets.UTF_8).length <= (length == null ? 255 : length) && value.indexOf('\\') < 0
                         && value.chars().noneMatch(c -> c < 32 || c == 127);
                 case "BOOLEAN" -> value.equals("true") || value.equals("false");
                 case "INTEGER" -> integerLiteral(value);
+                case "DECIMAL" -> decimalLiteral(value, length == null ? 18 : length, scale == null ? 2 : scale);
                 default -> false;
             };
             if (!valid) throw invalid("追加字段 " + extra.getName() + " 的固定值不符合所选类型");
-            fixed.add(new FixedColumn(extra.getName(), extra.getType(), value));
+            fixed.add(new FixedColumn(extra.getName(), extra.getType(), value, length, scale, comment(extra.getDescription())));
         }
-        return new FullSyncCreateTable(columns, partition, bucket, count, replicas, List.copyOf(fixed));
+        return new FullSyncCreateTable(columns, partition, bucket, count, replicas, List.copyOf(fixed), comment(settings.get("targetComment")), ranges,
+                "month".equals(unit) ? null : unit, buckets);
+    }
+
+    private static List<String> bucketColumns(Object value, String single) {
+        if (value == null) return null;
+        if (!(value instanceof List<?> entries) || entries.size() < 2 || entries.size() > 1600 || single != null) {
+            throw invalid("多列 HASH 分桶须提供至少两个不同的来源字段");
+        }
+        var names = new ArrayList<String>();
+        var seen = new HashSet<String>();
+        for (var entry : entries) {
+            if (!(entry instanceof String name) || !name.matches("[A-Za-z_][A-Za-z0-9_]{0,62}")
+                    || !seen.add(name.toLowerCase(Locale.ROOT))) throw invalid("HASH 分桶字段无效或重复");
+            names.add(name);
+        }
+        return List.copyOf(names);
+    }
+
+    private static List<PartitionRange> partitionRanges(Object value, String column, ProductTypeEnum product) {
+        if (value == null) return null;
+        if (product == CLICKHOUSE || column == null || !(value instanceof List<?> entries)
+                || entries.isEmpty() || entries.size() > 256) {
+            throw invalid("Doris 或 StarRocks 的 RANGE 分区需要一个日期列和 1 至 256 个有序分区");
+        }
+        var ranges = new ArrayList<PartitionRange>();
+        var names = new HashSet<String>();
+        String previous = "";
+        for (var item : entries) {
+            if (!(item instanceof Map<?, ?> entry) || !entry.keySet().equals(Set.of("name", "lessThan"))
+                    || !(entry.get("name") instanceof String name) || !name.matches("[A-Za-z_][A-Za-z0-9_]{0,62}")
+                    || !names.add(name.toLowerCase(Locale.ROOT)) || !(entry.get("lessThan") instanceof String limit)) {
+                throw invalid("各范围分区须提供不同的分区名和上界");
+            }
+            if (!limit.equals("MAXVALUE")) {
+                try {
+                    if (!limit.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") || LocalDate.parse(limit).getYear() == 0) {
+                        throw invalid("范围上界须为有效日期或 MAXVALUE");
+                    }
+                } catch (DateTimeParseException e) {
+                    throw invalid("范围上界须为有效日期或 MAXVALUE");
+                }
+            }
+            if (previous.equals("MAXVALUE") || previous.compareTo(limit) >= 0) {
+                throw invalid("范围上界须严格递增，MAXVALUE 只能置于最后");
+            }
+            ranges.add(new PartitionRange(name, limit));
+            previous = limit;
+        }
+        return List.copyOf(ranges);
+    }
+
+    private static String comment(Object input) {
+        if (input == null || "".equals(input)) return null;
+        if (!(input instanceof String text) || text.getBytes(StandardCharsets.UTF_8).length > 1000
+                || text.indexOf('\\') >= 0 || text.chars().anyMatch(c -> c < 32 || c == 127)) {
+            throw invalid("表和字段备注限 1000 个 UTF-8 字节，不能包含反斜杠或控制字符");
+        }
+        return text;
+    }
+
+    private static boolean decimalLiteral(String value, int precision, int scale) {
+        if (precision < 1 || precision > 38 || scale < 0 || scale > precision
+                || !value.matches("-?(0|[1-9][0-9]*)(\\.[0-9]+)?")) return false;
+        var number = new java.math.BigDecimal(value);
+        return number.scale() <= scale && (number.signum() == 0 || number.precision() - number.scale() <= precision - scale);
     }
 
     private static boolean integerLiteral(String value) {
@@ -102,6 +189,7 @@ record FullSyncCreateTable(List<Column> columns, String partitionColumn, String 
 
     static boolean hasRules(Map<?, ?> settings) {
         return option(settings, "partitionColumn") != null || option(settings, "bucketColumn") != null
+                || settings.get("partitionRanges") != null || settings.get("partitionUnit") != null || settings.get("bucketColumns") != null
                 || settings.get("bucketCount") != null || settings.get("replicaCount") != null;
     }
 

@@ -363,13 +363,14 @@
   font-family: inherit;
 }
 
-.fws-transfer-panel .ant-checkbox {
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
+.fws-wizard .ant-checkbox-indeterminate::after {
+  width: 8px;
+  height: 2px;
 }
 
 .fws-transfer-panel header .ant-checkbox-wrapper {
+  align-items: center;
+  min-height: 24px;
   font-size: 16px;
 }
 

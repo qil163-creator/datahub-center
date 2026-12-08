@@ -555,6 +555,25 @@ class FullSyncPlanCompilerTest {
         }
     }
 
+    @Test
+    void compilesAppendColumnMetadataAndRejectsInvalidPrecision() {
+        var amount = new FullSyncWizardConfigVO.AppendColumn();
+        amount.setName("fixed_amount"); amount.setType("DECIMAL"); amount.setLength(12); amount.setScale(4);
+        amount.setValue("-12345678.1200"); amount.setDescription("入库金额");
+        var source = table("orders");
+        var settings = Map.of("targetComment", "订单");
+        var plan = FullSyncCreateTable.plan(source, ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS, settings, List.of(amount));
+        assertEquals("订单", plan.comment());
+        var fixed = plan.appendColumns().getFirst();
+        assertEquals(12, fixed.length()); assertEquals(4, fixed.scale()); assertEquals("入库金额", fixed.description());
+        amount.setValue("-123456789.00");
+        assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(source, ProductTypeEnum.POSTGRESQL, ProductTypeEnum.DORIS,
+                settings, List.of(amount)));
+        amount.setType("STRING"); amount.setLength(4); amount.setScale(null); amount.setValue("中文");
+        assertThrows(ServiceException.class, () -> FullSyncCreateTable.plan(source, ProductTypeEnum.POSTGRESQL, ProductTypeEnum.STARROCKS,
+                settings, List.of(amount)));
+    }
+
     private void allowRealtime(String product) {
         var products = List.of(product);
         when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(

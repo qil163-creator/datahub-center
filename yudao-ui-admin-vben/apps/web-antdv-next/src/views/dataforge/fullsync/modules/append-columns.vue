@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import type { FullSyncAppendColumn } from '#/api/dataforge/fullsync';
 
-import { computed, toRaw } from 'vue';
+import { computed, nextTick, ref, toRaw, useId } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
-import { Button, Input, Select, Table } from 'antdv-next';
+import { Button, Input, InputNumber, Select, Table } from 'antdv-next';
 
 import { ACTION_ICON } from '#/components/table-action/icons';
 
 import { appendColumnTypes } from './append-columns';
 
-const props = defineProps<{ columns: FullSyncAppendColumn[]; readonly?: boolean }>();
+const props = defineProps<{ columns: FullSyncAppendColumn[]; product?: string; readonly?: boolean }>();
 const emit = defineEmits<{ 'update:columns': [columns: FullSyncAppendColumn[]] }>();
+const expanded = ref(true);
+const section = ref<HTMLElement>();
+const tableId = useId();
 
 const rowKeys = new WeakMap<FullSyncAppendColumn, number>();
 let nextKey = 0;
@@ -28,16 +31,26 @@ const rows = computed(() => props.columns.map((column, index) => {
 const tableColumns = computed(() => [
   { key: 'index', title: '编号', width: 64 },
   { key: 'name', title: '字段名称' },
-  { key: 'type', title: '数据类型', width: 155 },
-  { key: 'value', title: '默认值' },
+  { key: 'description', title: '字段描述' },
+  { key: 'type', title: '数据类型', width: 130 },
+  { key: 'length', title: '属性长度', width: 140 },
+  { key: 'scale', title: '小数位', width: 104 },
+  { key: 'value', title: '默认值', width: 142 },
   ...(props.readonly ? [] : [{ key: 'actions', title: '操作', width: 84 }]),
 ]);
 const booleanValues = [{ value: 'true' }, { value: 'false' }];
 
-function add() {
-  if (!props.readonly && props.columns.length < 100) {
-    emit('update:columns', [...props.columns, { name: '', type: 'STRING', value: '' }]);
-  }
+function expand() {
+  expanded.value = true;
+}
+defineExpose({ expand });
+
+async function add() {
+  if (props.readonly || props.columns.length >= 100) return;
+  expand();
+  emit('update:columns', [...props.columns, { name: '', type: 'STRING', value: '' }]);
+  await nextTick();
+  section.value?.querySelector<HTMLElement>('.ant-table-row:last-child input')?.focus();
 }
 
 function patch(index: number, update: Partial<FullSyncAppendColumn>) {
@@ -53,7 +66,10 @@ function patch(index: number, update: Partial<FullSyncAppendColumn>) {
 function setType(index: number, type: unknown) {
   if (!appendColumnTypes.some((option) => option.value === type) || typeof type !== 'string') return;
   if (type === props.columns[index]?.type) return;
-  patch(index, { type, value: type === 'BOOLEAN' ? 'false' : type === 'INTEGER' ? '0' : '' });
+  patch(index, {
+    type, length: type === 'DECIMAL' ? 18 : undefined, scale: type === 'DECIMAL' ? 2 : undefined,
+    value: type === 'BOOLEAN' ? 'false' : type === 'STRING' ? '' : '0',
+  });
 }
 
 function remove(index: number) {
@@ -62,19 +78,35 @@ function remove(index: number) {
 </script>
 
 <template>
-  <section class="fsm-append-area">
-    <h2 class="fsm-heading">追加字段</h2>
-    <p class="mb-4 mt-2">自动建目标表时，将在原表基础上追加以下字段：</p>
-    <Button v-if="!readonly" class="mb-3" :disabled="columns.length >= 100" @click="add">
-      <template #icon><IconifyIcon icon="lucide:plus" /></template>
-      新增
-    </Button>
+  <section ref="section" class="fsm-append-area">
+    <div class="fsm-append-header">
+      <h2 class="fsm-heading">追加字段<span v-if="columns.length">（{{ columns.length }}）</span></h2>
+      <p class="fsm-append-hint">自动建表时添加到目标表。</p>
+      <div v-if="!readonly" class="fsm-append-actions">
+        <Button
+          v-if="columns.length"
+          type="link"
+          :aria-controls="tableId"
+          :aria-expanded="expanded"
+          @click="expanded = !expanded"
+        >
+          {{ expanded ? '收起' : '展开' }}
+        </Button>
+        <Button :disabled="columns.length >= 100" @click="add">
+          <template #icon><IconifyIcon icon="lucide:plus" /></template>
+          新增字段
+        </Button>
+      </div>
+    </div>
     <Table
+      v-if="rows.length"
+      v-show="expanded || readonly"
+      :id="tableId"
       class="fsm-table fsm-rows-table"
       :columns="tableColumns"
       :data-source="rows"
       :pagination="false"
-      :scroll="{ x: 640, y: '100%' }"
+      :scroll="{ x: 1080, y: '100%' }"
       row-key="key"
       size="small"
       table-layout="fixed"
@@ -93,8 +125,8 @@ function remove(index: number) {
             </button>
           </div>
         </template>
-        <template v-else-if="readonly && (column.key === 'name' || column.key === 'type' || column.key === 'value')">
-          {{ record.column[column.key] }}
+        <template v-else-if="readonly">
+          {{ record.column[column.key as keyof FullSyncAppendColumn] ?? '—' }}
         </template>
         <Input
           v-else-if="column.key === 'name'"
@@ -103,6 +135,36 @@ function remove(index: number) {
           :maxlength="63"
           placeholder="请输入字段名称"
           @update:value="patch(record.index, { name: $event })"
+        />
+        <Input
+          v-else-if="column.key === 'description'"
+          :value="record.column.description"
+          :aria-label="`第 ${record.index + 1} 个追加字段的描述`"
+          placeholder="请输入字段描述"
+          :maxlength="1000"
+          @update:value="patch(record.index, { description: $event })"
+        />
+        <InputNumber
+          v-else-if="column.key === 'length'"
+          :disabled="record.column.type !== 'DECIMAL' && (record.column.type !== 'STRING' || product === 'CLICKHOUSE')"
+          :value="record.column.length"
+          :aria-label="`第 ${record.index + 1} 个追加字段的属性长度`"
+          :placeholder="record.column.type === 'STRING' && product !== 'CLICKHOUSE' ? '255' : '属性长度'"
+          :min="1"
+          :max="record.column.type === 'DECIMAL' ? 38 : 65533"
+          :precision="0"
+          @update:value="patch(record.index, { length: $event == null ? undefined : Number($event) })"
+        />
+        <InputNumber
+          v-else-if="column.key === 'scale'"
+          :disabled="record.column.type !== 'DECIMAL'"
+          :value="record.column.scale"
+          :aria-label="`第 ${record.index + 1} 个追加字段的小数位`"
+          placeholder="小数位"
+          :min="0"
+          :max="record.column.length ?? 18"
+          :precision="0"
+          @update:value="patch(record.index, { scale: $event == null ? undefined : Number($event) })"
         />
         <Select
           v-else-if="column.key === 'type'"
@@ -123,10 +185,10 @@ function remove(index: number) {
           :value="record.column.value"
           :aria-label="`第 ${record.index + 1} 个追加字段的默认值`"
           placeholder="请输入默认值"
+          :maxlength="2000"
           @update:value="patch(record.index, { value: $event })"
         />
       </template>
-      <template #emptyText><div class="fsm-empty">暂无数据</div></template>
     </Table>
   </section>
 </template>

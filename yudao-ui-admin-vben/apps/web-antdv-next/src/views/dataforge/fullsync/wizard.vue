@@ -66,7 +66,9 @@ import {
   realtimeUnavailableReason,
   realtimeWorkerGroups,
   reconcileTableSelection,
+  tableCheckboxState,
   targetProductsForSource,
+  toggleVisibleTables,
   workerGroupsFor,
 } from './selection';
 
@@ -76,6 +78,13 @@ defineOptions({ name: 'DataforgeFullSyncWizard' });
 const referenceTheme = {
   algorithm: theme.defaultAlgorithm,
   inherit: false,
+  components: {
+    Table: {
+      rowHoverBg: '#f5f7ff',
+      rowSelectedBg: '#eef3ff',
+      rowSelectedHoverBg: '#e3ebff',
+    },
+  },
   token: {
     colorPrimary: '#2663ff',
     colorText: '#333333',
@@ -157,7 +166,6 @@ const scrollArea = ref<HTMLElement>();
 const mappingStep = ref<InstanceType<typeof MappingStep>>();
 const mappingUnavailable = computed(() => step.value === 2 && !mappingStep.value?.targetsReady);
 const steps = ['配置基础信息', '选择来源表', '配置多表映射', '配置任务属性'];
-const engineLabel = `${FULL_SYNC_ENGINE_LABEL}（DolphinScheduler 调度）`;
 const canRelease = computed(() => hasAccessByCodes(['dataforge:full-sync:release']));
 const engineCapability = computed(() => capabilities.value.find((item) => item.code === FULL_SYNC_ENGINE));
 const sourceProducts = computed(() => engineCapability.value?.sourceProducts);
@@ -266,6 +274,8 @@ const filteredSelected = computed(() =>
     tableLabel(table).toLowerCase().includes(rightSearch.value.toLowerCase()),
   ),
 );
+const sourceHeader = computed(() => tableCheckboxState(filteredAvailable.value, sourceChecked.value));
+const targetHeader = computed(() => tableCheckboxState(filteredSelected.value, targetChecked.value));
 const busy = computed(() => loading.value || saving.value);
 const writable = computed(() => allowed.value && !failed.value && !busy.value &&
   (!existing.value || ['DRAFT', 'FAILED'].includes(existing.value.status)));
@@ -314,6 +324,7 @@ function clearSource() {
   resetSourceTables();
 }
 function clearTableMappings() {
+  config.value.defaultTargetTablePrefix = undefined;
   config.value.autoCreateTargetTables = false;
   config.value.appendColumns = [];
   config.value.configMap = {};
@@ -461,9 +472,9 @@ function validation(checkWorkerGroup: boolean) {
   if (step.value >= 2 && config.value.autoCreateTargetTables &&
       !engineCapability.value?.autoCreateTargetProducts?.includes(selectedTarget.value?.productId ?? ''))
     return '当前目标库不支持自动建表，请使用已有目标表。';
-  if (step.value === 2 && mappingStep.value?.invalidSource)
-    return `请为 ${mappingStep.value.invalidSource} 选择一个有效的目标表`;
-  if (step.value >= 2) {
+  if (step.value === 2 && mappingStep.value?.validationIssue)
+    return mappingStep.value.validationIssue.message;
+  if (step.value === 3) {
     if (config.value.autoCreateTargetTables) {
       const columnError = validateAppendColumns(config.value.appendColumns, selectedTarget.value?.productId);
       if (columnError) return columnError;
@@ -502,10 +513,14 @@ function validation(checkWorkerGroup: boolean) {
 async function saveStep(action: 'draft' | 'next' | 'publish' | 'validate' = 'next') {
   if (!writable.value || tableLoading.value || optionError.value || mappingUnavailable.value) return;
   if (action === 'publish' && !canRelease.value) return;
-  error.value = validation(action === 'publish' || action === 'validate');
+  const issue = validation(action === 'publish' || action === 'validate');
+  error.value = step.value === 2 ? '' : issue;
   validationNotice.value = '';
   validationNotes.value = [];
-  if (error.value) return;
+  if (issue) {
+    if (step.value === 2) await mappingStep.value?.reportValidation(issue);
+    return;
+  }
   const current = saver.begin();
   saving.value = true;
   const payload = JSON.parse(
@@ -745,10 +760,6 @@ watch(
                       placeholder="随责任人自动带出"
                     />
                   </div>
-                  <div class="fws-field">
-                    <label for="fws-engine">执行引擎</label>
-                    <Input id="fws-engine" :value="engineLabel" disabled />
-                  </div>
                   <div class="fws-field fws-full-field">
                     <label for="fws-description">描述</label><TextArea
                       id="fws-description"
@@ -845,23 +856,8 @@ watch(
                     <section class="fws-transfer-panel">
                       <header>
                         <Checkbox
-                          :checked="
-                            filteredAvailable.length > 0 &&
-                            filteredAvailable.every((item) =>
-                              sourceChecked.includes(item.name),
-                            )
-                          "
-                          :indeterminate="
-                            sourceChecked.length > 0 &&
-                            !filteredAvailable.every((item) =>
-                              sourceChecked.includes(item.name),
-                            )
-                          "
-                          @update:checked="
-                            sourceChecked = $event
-                              ? filteredAvailable.map((item) => item.name)
-                              : []
-                          "
+                          v-bind="sourceHeader"
+                          @update:checked="sourceChecked = toggleVisibleTables(filteredAvailable, sourceChecked, $event)"
                         >
                           来源表
                         </Checkbox>
@@ -915,23 +911,8 @@ watch(
                     <section class="fws-transfer-panel">
                       <header>
                         <Checkbox
-                          :checked="
-                            filteredSelected.length > 0 &&
-                            filteredSelected.every((item) =>
-                              targetChecked.includes(item.name),
-                            )
-                          "
-                          :indeterminate="
-                            targetChecked.length > 0 &&
-                            !filteredSelected.every((item) =>
-                              targetChecked.includes(item.name),
-                            )
-                          "
-                          @update:checked="
-                            targetChecked = $event
-                              ? filteredSelected.map((item) => item.name)
-                              : []
-                          "
+                          v-bind="targetHeader"
+                          @update:checked="targetChecked = toggleVisibleTables(filteredSelected, targetChecked, $event)"
                         >
                           已选来源表
                         </Checkbox>

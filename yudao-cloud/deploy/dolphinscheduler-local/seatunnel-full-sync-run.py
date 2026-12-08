@@ -8,6 +8,8 @@ DS 实例在即作业在，停止 DS 实例时由本程序停止 Zeta 作业。
 """
 
 import base64
+from datetime import date
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -245,6 +247,38 @@ def validate_plan(plan):
 
 CREATE_TARGETS = {"DORIS", "STARROCKS", "CLICKHOUSE"}
 OLAP_KEY_TYPES = {"TINYINT", "SMALLINT", "INT", "BIGINT", "DATE", "DATETIME", "VARCHAR"}
+CH_PARTITION_FUNCTIONS = {"month": "toYYYYMM", "day": "toYYYYMMDD", "year": "toYear"}
+
+
+def sql_comment(text):
+    if text is None or text == "":
+        return ""
+    if (not isinstance(text, str) or len(text.encode("utf-8")) > 1000 or
+            any(c == "\\" or ord(c) < 32 or ord(c) == 127 for c in text)):
+        raise InvalidPlan("表或字段备注格式无效")
+    return " COMMENT '" + text.replace("'", "''") + "'"
+
+
+def validate_ranges(ranges):
+    if not isinstance(ranges, list) or not 1 <= len(ranges) <= 256:
+        raise InvalidPlan("范围分区必须有 1 至 256 个分区")
+    names, previous = set(), ""
+    for item in ranges:
+        if (not isinstance(item, dict) or item.keys() != {"name", "lessThan"} or not identifier(item["name"])
+                or item["name"].lower() in names):
+            raise InvalidPlan("分区名无效或重复")
+        names.add(item["name"].lower())
+        bound = item["lessThan"]
+        if bound != "MAXVALUE":
+            if not isinstance(bound, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", bound):
+                raise InvalidPlan("分区上界格式无效")
+            try:
+                date.fromisoformat(bound)
+            except ValueError:
+                raise InvalidPlan("分区上界不是有效日期") from None
+        if previous == "MAXVALUE" or previous >= bound:
+            raise InvalidPlan("分区上界必须严格递增")
+        previous = bound
 
 
 def create_column_type(product_name, value):
@@ -280,8 +314,10 @@ def validate_create_table(plan):
     if target not in CREATE_TARGETS or plan["upsertKeys"]:
         raise InvalidPlan("该写入计划不能自动建表")
     if (not isinstance(template, dict) or "columns" not in template or
-            template.keys() - {"columns", "partitionColumn", "bucketColumn", "bucketCount", "appendColumns", "replicaCount"}):
+            template.keys() - {"columns", "partitionColumn", "partitionRanges", "partitionUnit", "bucketColumn",
+                               "bucketColumns", "bucketCount", "appendColumns", "replicaCount", "comment"}):
         raise InvalidPlan("自动建表计划字段无效")
+    sql_comment(template.get("comment"))
     columns = template["columns"]
     if not isinstance(columns, list) or len(columns) != len(plan["columns"]):
         raise InvalidPlan("建表列与写入列不一致")
@@ -298,11 +334,23 @@ def validate_create_table(plan):
     partition = template.get("partitionColumn")
     if partition is not None and (not identifier(partition) or partition not in types or types[partition][1] or
                                   types[partition][0].upper() not in {"DATE", "DATE32", "DATETIME", "DATETIME64"}):
-        raise InvalidPlan("月分区需要一个非空的日期或时间戳列")
-    bucket, count = template.get("bucketColumn"), template.get("bucketCount")
-    if bucket is not None or count is not None:
-        if (target == "CLICKHOUSE" or not identifier(bucket) or bucket not in types or
-                types[bucket][0] not in OLAP_KEY_TYPES - {"DATETIME"} or type(count) is not int or not 1 <= count <= 1024):
+        raise InvalidPlan("时间分区需要一个非空的日期或时间戳列")
+    if "partitionRanges" in template:
+        if target == "CLICKHOUSE" or not partition:
+            raise InvalidPlan("范围分区需要 Doris 或 StarRocks 的日期列")
+        validate_ranges(template["partitionRanges"])
+    if "partitionUnit" in template:
+        unit = template["partitionUnit"]
+        if target != "CLICKHOUSE" or not partition or not isinstance(unit, str) or unit not in CH_PARTITION_FUNCTIONS:
+            raise InvalidPlan("ClickHouse 时间分区单位无效")
+    buckets, single, count = template.get("bucketColumns"), template.get("bucketColumn"), template.get("bucketCount")
+    if buckets is not None:
+        if single is not None or not identifiers(buckets, 2, 1600):
+            raise InvalidPlan("多列分桶字段无效")
+    if single is not None or buckets is not None or count is not None:
+        keys = buckets if buckets is not None else [single]
+        if (target == "CLICKHOUSE" or type(count) is not int or not 1 <= count <= 1024 or
+                any(not identifier(k) or k not in types or types[k][0] not in OLAP_KEY_TYPES - {"DATETIME"} for k in keys)):
             raise InvalidPlan("目标分桶字段或桶数无效")
     replicas = template.get("replicaCount")
     if replicas is not None and (target == "CLICKHOUSE" or type(replicas) is not int or not 1 <= replicas <= 100):
@@ -314,10 +362,12 @@ def validate_create_table(plan):
         raise InvalidPlan("目标表追加字段无效")
     names = {name.lower() for name in types}
     for col in extras:
-        if (not isinstance(col, dict) or col.keys() != {"name", "type", "value"} or
+        if (not isinstance(col, dict) or not {"name", "type", "value"} <= col.keys() or
+                col.keys() - {"name", "type", "value", "length", "scale", "description"} or
                 not identifier(col["name"]) or col["name"].lower() in names):
             raise InvalidPlan("追加字段名无效或与现有列重名")
         names.add(col["name"].lower())
+        sql_comment(col.get("description"))
         fixed_column(target, col)
 
 
@@ -326,14 +376,27 @@ def fixed_column(target, column):
     if not isinstance(value, str):
         raise InvalidPlan("固定字段默认值必须是字符串")
     clickhouse = target == "CLICKHOUSE"
+    length_supported = kind == "DECIMAL" or (kind == "STRING" and not clickhouse)
+    if ("length" in column and not length_supported) or ("scale" in column and kind != "DECIMAL"):
+        raise InvalidPlan("所选追加字段类型不支持长度或小数位")
+    if kind == "DECIMAL":
+        precision, scale = column.get("length", 18), column.get("scale", 2)
+        digits = re.fullmatch(r"-?(0|[1-9][0-9]*)(?:\.([0-9]+))?", value)
+        if (type(precision) is not int or type(scale) is not int or not 1 <= precision <= 38 or
+                not 0 <= scale <= precision or not digits or len(digits[1].lstrip("0")) > precision - scale or
+                len(digits[2] or "") > scale):
+            raise InvalidPlan("追加小数字段的精度、小数位或默认值无效")
+        return f"{'Decimal' if clickhouse else 'DECIMAL'}({precision},{scale})", value
     if kind == "STRING":
-        if len(value.encode("utf-8")) <= 255 and all(ord(c) >= 32 and ord(c) != 127 and c != "\\" for c in value):
+        length = column.get("length", 255)
+        if (type(length) is int and 1 <= length <= 65533 and len(value.encode("utf-8")) <= length
+                and all(ord(c) >= 32 and ord(c) != 127 and c != "\\" for c in value)):
             # Doris 4.0 的列 DEFAULT 会保留分隔符的转义字符。选用内容里没有的引号，以保留原值。
             if target == DORIS and "'" in value:
                 if '"' in value:
                     raise InvalidPlan("Doris 固定字符串不能同时包含单引号和双引号")
-                return "VARCHAR(255)", '"' + value + '"'
-            return ("String" if clickhouse else "VARCHAR(255)"), "'" + value.replace("'", "''") + "'"
+                return f"VARCHAR({length})", '"' + value + '"'
+            return ("String" if clickhouse else f"VARCHAR({length})"), "'" + value.replace("'", "''") + "'"
     if kind == "INTEGER" and re.fullmatch(r"0|-?[1-9][0-9]{0,9}", value) and -2**31 <= int(value) < 2**31:
         return ("Int32" if clickhouse else "INT"), value
     if kind == "BOOLEAN" and value in ("true", "false"):
@@ -359,22 +422,35 @@ def create_statement(plan):
             # OLAP 的默认值采用字符串字面量，FE 按列类型解析。
             if column["type"] != "STRING":
                 literal = "'" + literal + "'"
-        clauses.append(f"{quote(target, column['name'])} {datatype} DEFAULT {literal}")
+        elif column["type"] == "DECIMAL":
+            literal = "'" + literal + "'"
+        clauses.append(f"{quote(target, column['name'])} {datatype} DEFAULT {literal}" + sql_comment(column.get("description")))
     sql = f"CREATE TABLE IF NOT EXISTS {table_sql(plan, 'target')} ({', '.join(clauses)}) "
     partition = template.get("partitionColumn")
     if target == "CLICKHOUSE":
         sql += "ENGINE = MergeTree() "
         if partition:
-            sql += f"PARTITION BY toYYYYMM({quote(target, partition)}) "
-        return sql + "ORDER BY tuple()"
+            function = CH_PARTITION_FUNCTIONS[template.get("partitionUnit", "month")]
+            sql += f"PARTITION BY {function}({quote(target, partition)}) "
+        return sql + "ORDER BY tuple()" + sql_comment(template.get("comment"))
     sql += f"ENGINE=OLAP DUPLICATE KEY({quote(target, plan['columns'][0])}) "
-    if partition:
+    if template.get("comment"):
+        sql += sql_comment(template["comment"]).strip() + " "
+    if template.get("partitionRanges"):
+        ranges = []
+        for item in template["partitionRanges"]:
+            bound = item["lessThan"]
+            limit = "MAXVALUE" if bound == "MAXVALUE" else f"('{bound}')"
+            ranges.append(f"PARTITION {quote(target, item['name'])} VALUES LESS THAN {limit}")
+        sql += f"PARTITION BY RANGE({quote(target, partition)}) ({', '.join(ranges)}) "
+    elif partition:
         col = quote(target, partition)
         sql += (f"AUTO PARTITION BY RANGE (date_trunc({col}, 'month')) () " if target == DORIS else
                 f"PARTITION BY date_trunc('month', {col}) ")
     bucket = template.get("bucketColumn")
-    if bucket:
-        sql += f"DISTRIBUTED BY HASH({quote(target, bucket)}) BUCKETS {template['bucketCount']}"
+    keys = template.get("bucketColumns") or ([bucket] if bucket else [])
+    if keys:
+        sql += f"DISTRIBUTED BY HASH({', '.join(quote(target, k) for k in keys)}) BUCKETS {template['bucketCount']}"
     else:
         sql += "DISTRIBUTED BY RANDOM BUCKETS AUTO" if target == DORIS else "DISTRIBUTED BY RANDOM"
     replicas = template.get("replicaCount")
@@ -392,6 +468,39 @@ def catalog_type(value, expected):
     return "DATETIME" if name == "DATETIME(0)" else name
 
 
+def verify_range_layout(clauses, column, ranges):
+    """FE 可能回显 LESS THAN，或将其规范化为前闭后开的上下界。两种格式都逐项比对。"""
+    match = re.search(rf"^PARTITION BY RANGE\s*\(\s*`{column}`\s*\)\s*\((.*?)\)\s*^DISTRIBUTED BY ",
+                      clauses, re.I | re.M | re.S)
+    mismatch = InvalidPlan("目标表的 RANGE 分区名或边界与建表计划不一致")
+    if not match:
+        raise mismatch
+    body = match[1].strip()
+    # 日期列和 DATETIME 列的 FE 回显可分别带或省略整点时间与零小数秒。
+    def endpoint(value):
+        if value == "MAXVALUE":
+            token = "MAXVALUE"
+        else:
+            token = rf"""['"]{value}(?: 00:00:00(?:\.0+)?)?['"]"""
+            if value == "0000-01-01":
+                token = f"(?:MINVALUE|{token})"
+        return rf"(?:\(\s*{token}\s*\)|{token})"
+
+    position, previous = 0, "0000-01-01"
+    for index, item in enumerate(ranges):
+        name, upper = item["name"], endpoint(item["lessThan"])
+        lower = endpoint(previous)
+        separator = r"\s*,\s*" if index else ""
+        part = re.compile(separator + rf"PARTITION\s+(?:`{name}`|{name})\s+VALUES\s+"
+                          rf"(?:LESS\s+THAN\s+{upper}|\[\s*{lower}\s*,\s*{upper}\s*\))", re.I)
+        row = part.match(body, position)
+        if not row:
+            raise mismatch
+        position, previous = row.end(), item["lessThan"]
+    if body[position:].strip():
+        raise mismatch
+
+
 def verify_layout(plan, layout):
     template, product_name = plan["createTable"], plan["targetProduct"]
     partition = template.get("partitionColumn")
@@ -400,8 +509,9 @@ def verify_layout(plan, layout):
         if len(layout) != 3:
             raise mismatch
         engine, actual_partition, sort_key = layout
+        function = CH_PARTITION_FUNCTIONS[template.get("partitionUnit", "month")]
         if (engine != "MergeTree" or sort_key not in ("", "tuple()") or
-                actual_partition not in ((f"toYYYYMM({partition})", f"toYYYYMM(`{partition}`)") if partition else ("",))):
+                actual_partition not in ((f"{function}({partition})", f"{function}(`{partition}`)") if partition else ("",))):
             raise mismatch
         return
 
@@ -419,7 +529,9 @@ def verify_layout(plan, layout):
     if not re.match(rf"\s*DUPLICATE KEY\s*\(\s*`{first_column}`\s*\)\s*\n", clauses, re.I):
         raise mismatch
     partitions = re.findall(r"^(?:AUTO\s+)?PARTITION BY[^\n]*", clauses, re.I | re.M)
-    if partition:
+    if template.get("partitionRanges"):
+        verify_range_layout(clauses, partition, template["partitionRanges"])
+    elif partition:
         column = rf"`{partition}`"
         # FE 版本会用单引号或双引号输出月份常量。
         month = """(?:'month'|"month")"""
@@ -430,8 +542,10 @@ def verify_layout(plan, layout):
     elif partitions:
         raise mismatch
     bucket = template.get("bucketColumn")
-    distribution = (rf"HASH\s*\(\s*`{bucket}`\s*\)\s+BUCKETS\s+{template['bucketCount']}"
-                    if bucket else r"RANDOM(?:\s+BUCKETS\s+(?:AUTO|[0-9]+))?")
+    keys = template.get("bucketColumns") or ([bucket] if bucket else [])
+    columns = r"\s*,\s*".join(f"`{key}`" for key in keys)
+    distribution = (rf"HASH\s*\(\s*{columns}\s*\)\s+BUCKETS\s+{template['bucketCount']}"
+                    if keys else r"RANDOM(?:\s+BUCKETS\s+(?:AUTO|[0-9]+))?")
     matches = re.findall(r"^DISTRIBUTED BY ([^\n]*)", clauses, re.I | re.M)
     if len(matches) != 1 or not re.fullmatch(distribution, matches[0].strip(), re.I):
         raise mismatch
@@ -480,6 +594,11 @@ def verify_created_table(plan, layout, actual):
                 default = re.sub(r"\\'|''", "'", default[1:-1])
             if column["type"] == "BOOLEAN":
                 valid_default = (default or "").lower() in ({"1", "true"} if column["value"] == "true" else {"0", "false"})
+            elif column["type"] == "DECIMAL":
+                value = default or ""
+                if clickhouse and value.startswith("'") and value.endswith("'"):
+                    value = value[1:-1]
+                valid_default = bool(re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value)) and Decimal(value) == Decimal(column["value"])
             else:
                 valid_default = default == column["value"]
             if not valid_default:

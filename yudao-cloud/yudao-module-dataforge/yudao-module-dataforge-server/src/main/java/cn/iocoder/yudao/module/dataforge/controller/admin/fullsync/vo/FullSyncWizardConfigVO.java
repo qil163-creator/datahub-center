@@ -137,6 +137,10 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @Schema(description = "手动同步时为缺失的目标表生成建表计划")
     private boolean autoCreateTargetTables;
 
+    @Schema(description = "第三步批量匹配及新增映射使用的目标表名前缀")
+    @Pattern(regexp = "(?:[A-Za-z_][A-Za-z0-9_]{0,61})?")
+    private String defaultTargetTablePrefix;
+
     @Schema(description = "按来源表保存的映射属性；新表可配置分区列、分桶列和桶数")
     @Size(max = 10000)
     @NotNull

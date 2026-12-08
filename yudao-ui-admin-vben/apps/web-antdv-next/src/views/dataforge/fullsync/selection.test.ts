@@ -9,7 +9,9 @@ import {
   realtimeWorkerGroups,
   reconcileTableSelection,
   switchExecutionMethod,
+  tableCheckboxState,
   targetProductsForSource,
+  toggleVisibleTables,
   workerGroupsFor,
 } from './selection';
 
@@ -165,6 +167,21 @@ describe('整库同步切换执行方式', () => {
 });
 
 describe('整库同步来源表重新选择', () => {
+  it('表头仅按搜索结果显示未选、半选和全选，空结果禁用', () => {
+    const visible = [{ name: 'A' }, { name: 'B' }];
+    expect(tableCheckboxState(visible, ['C'])).toEqual({ checked: false, indeterminate: false, disabled: false });
+    expect(tableCheckboxState(visible, ['A', 'C'])).toEqual({ checked: false, indeterminate: true, disabled: false });
+    expect(tableCheckboxState(visible, ['A', 'B', 'C'])).toEqual({ checked: true, indeterminate: false, disabled: false });
+    expect(tableCheckboxState([], ['C'])).toEqual({ checked: false, indeterminate: false, disabled: true });
+  });
+
+  it('勾选或取消当前搜索结果时保留其他已勾选的表', () => {
+    const visible = [{ name: 'A' }, { name: 'B' }];
+    const all = toggleVisibleTables(visible, ['C', 'A'], true);
+    expect(all).toEqual(['C', 'A', 'B']);
+    expect(toggleVisibleTables(visible, all, false)).toEqual(['C']);
+  });
+
   it('配置两张表后移除一张，后续保存仅保留可见表的映射和属性', () => {
     const config: FullSyncConfig = {
       taskName: '选择来源表回归',

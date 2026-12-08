@@ -133,6 +133,7 @@ describe('逻辑表工具栏', () => {
     expect(api.getLogicTablePage).toHaveBeenLastCalledWith(expect.objectContaining({ name: undefined, dataDomainId: undefined }));
     host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click();
     await flush();
+    expect(host.querySelector('tbody tr.is-selected')).not.toBeNull();
     expect(button('批量删除').disabled).toBe(false);
     button('批量删除').click();
     await flush();

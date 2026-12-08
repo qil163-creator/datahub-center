@@ -50,7 +50,10 @@ export interface FullSyncAppendColumn {
 }
 export interface FullSyncTableProperties {
   partitionColumn?: string;
+  partitionRanges?: { name: string; lessThan: string }[];
+  partitionUnit?: 'day' | 'month' | 'year';
   bucketColumn?: string;
+  bucketColumns?: string[];
   bucketCount?: number;
   sourceComment?: string;
   targetTable?: string;
@@ -71,6 +74,8 @@ export interface TableMapping {
   increaseColumnName?: string;
 }
 export interface FullSyncConfig {
+  defaultTargetTablePrefix?: string;
+  batchSize?: number;
   autoCreateTargetTables?: boolean;
   taskName: string;
   description?: string;

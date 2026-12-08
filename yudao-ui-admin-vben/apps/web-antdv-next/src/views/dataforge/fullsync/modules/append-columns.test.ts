@@ -52,7 +52,7 @@ it('新增和删除只更新当前列，编辑时保持焦点，只读模式显�
   });
   try {
     app.mount(host);
-    host.querySelector('button')!.click();
+    host.querySelector<HTMLButtonElement>('.fsm-append-actions .ant-btn-default')!.click();
     await nextTick();
     expect(columns.value).toHaveLength(2);
     const name = host.querySelector<HTMLInputElement>('[aria-label="第 2 个追加字段的名称"]')!;
@@ -72,5 +72,51 @@ it('新增和删除只更新当前列，编辑时保持焦点，只读模式显�
   } finally {
     app.unmount();
     host.remove();
+  }
+});
+
+it('空字段区不占表格空间，收起后保留配置并在新增时恢复编辑', async () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const columns = ref<FullSyncAppendColumn[]>([]);
+  const app = createApp(() => h(AppendColumns, {
+    columns: columns.value,
+    'onUpdate:columns': (value) => { columns.value = value; },
+  }));
+  try {
+    app.mount(host);
+    expect(host.querySelector('table')).toBeNull();
+    const add = host.querySelector<HTMLButtonElement>('.fsm-append-actions button')!;
+    add.click();
+    await nextTick();
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    toggle.click();
+    await nextTick();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(columns.value).toHaveLength(1);
+    add.click();
+    await nextTick();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(columns.value).toHaveLength(2);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('第 2 个追加字段的名称');
+    columns.value = [];
+    await nextTick();
+    expect(host.querySelector('table')).toBeNull();
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});
+
+it('按目标产品校验字段描述、字符串字节长度和精确小数', () => {
+  const smallString = { ...column('STRING', '中文'), length: 6, description: '来源标签' };
+  expect(validateAppendColumns([smallString], 'DORIS')).toBe('');
+  expect(validateAppendColumns([{ ...smallString, length: 5 }], 'STARROCKS')).toContain('5 个 UTF-8 字节');
+  expect(validateAppendColumns([smallString], 'CLICKHOUSE')).toContain('长度');
+  expect(validateAppendColumns([{ ...smallString, description: 'a\nb' }], 'DORIS')).toContain('描述');
+  const decimal = { ...column('DECIMAL', '0.12'), length: 2, scale: 2 };
+  expect(validateAppendColumns([decimal], 'CLICKHOUSE')).toBe('');
+  for (const value of ['1.12', '0.123', '1e-2', '0.11+1']) {
+    expect(validateAppendColumns([{ ...decimal, value }])).toContain('DECIMAL(2,2)');
   }
 });

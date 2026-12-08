@@ -180,13 +180,22 @@ it('目标表加载中、加载失败或为空时阻止下一步，重试后校�
   expect(api.put).not.toHaveBeenCalled();
   empty.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click();
   await vi.waitFor(() => expect(next.disabled).toBe(false));
+  const filter = host.querySelector<HTMLInputElement>('[aria-label="筛选来源表"]')!;
+  filter.value = 'no_match';
+  filter.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect(host.querySelector('tbody input[type="checkbox"]')).toBeNull());
   next.click();
-  await vi.waitFor(() => expect(host.textContent).toContain('请为 sync_source 选择一个有效的目标表'));
+  await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-invalid')).toBe('true'));
+  expect(filter.value).toBe('');
+  expect(host.querySelector('.fws-error')).toBeNull();
+  next.click();
+  await vi.waitFor(() => expect([...document.querySelectorAll('.ant-message-notice')].filter((el) =>
+    el.textContent?.includes('请为 sync_source 选择一个有效的目标表'))).toHaveLength(1));
   expect(api.put).not.toHaveBeenCalled();
   host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click();
   await vi.waitFor(() => expect(button('自动匹配目标表').disabled).toBe(false));
   button('自动匹配目标表').click();
-  await vi.waitFor(() => expect(host.textContent).not.toContain('请为 sync_source'));
+  await vi.waitFor(() => expect(host.querySelector('[aria-invalid="true"]')).toBeNull());
   next.click();
   await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`${base}/23/step`, expect.objectContaining({
     step: 3, config: expect.objectContaining({ configMap: { sync_source: { targetTableName: 'sync_source' } } }),
@@ -204,7 +213,7 @@ it.each(['DORIS', 'STARROCKS', 'CLICKHOUSE'])('手动同步到 %s 时可从空�
   expect(button('下一步').disabled).toBe(true);
   empty.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click();
   await vi.waitFor(() => expect(button('下一步').disabled).toBe(false));
-  expect(host.textContent).toContain('自动建目标表时');
+  expect(host.textContent).toContain('自动建表时添加到目标表');
   expect(button('目标表分区设置').disabled).toBe(true);
   host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click();
   await vi.waitFor(() => expect(button('目标表分区设置').disabled).toBe(false));
@@ -234,15 +243,56 @@ it('自动建表时不能把目标端的同名视图当作缺失的表', async (
   empty.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click();
   await vi.waitFor(() => expect(button('下一步').disabled).toBe(false));
   button('下一步').click();
-  await vi.waitFor(() => expect(host.textContent).toContain('请为 sync_source 选择一个有效的目标表'));
+  await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-invalid')).toBe('true'));
+  expect(host.querySelector('.fws-error')).toBeNull();
+  button('上一步').click();
+  await vi.waitFor(() => expect(document.querySelector('.ant-message-notice')?.textContent || '').not.toContain('请为 sync_source'));
   expect(api.put).not.toHaveBeenCalled();
+});
+
+it('收起的追加字段自动展开并聚焦无效默认值，修正后才允许进入下一步', async () => {
+  api.params.id = '23';
+  api.targetProduct = 'DORIS';
+  caps = [{ ...capability, targetProducts: ['DORIS'], autoCreateTargetProducts: ['DORIS'] }];
+  api.targetTables.mockResolvedValue([]);
+  await mount();
+  const empty = await targetNotice('暂无可选目标表');
+  empty.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click();
+  const add = await vi.waitFor(() => {
+    const el = host.querySelector<HTMLButtonElement>('.fsm-append-area .ant-btn');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  add.click();
+  const name = await vi.waitFor(() => {
+    const el = host.querySelector<HTMLInputElement>('[aria-label="第 1 个追加字段的名称"]');
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  const fill = (input: HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  fill(name, 'origin');
+  const value = host.querySelector<HTMLInputElement>('[aria-label="第 1 个追加字段的默认值"]')!;
+  fill(value, 'a'.repeat(256));
+  const toggle = host.querySelector<HTMLButtonElement>('.fsm-append-area button[aria-expanded]')!;
+  toggle.click();
+  await vi.waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('false'));
+  button('下一步').click();
+  await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('第 1 个追加字段的默认值'));
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(host.querySelector('.fws-error')).toBeNull();
+  expect(api.put).not.toHaveBeenCalled();
+  fill(document.activeElement as HTMLInputElement, 'DataHub');
+  await vi.waitFor(() => expect(host.querySelector('[aria-invalid="true"]')).toBeNull());
+  button('下一步').click();
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledOnce());
 });
 
 it('新增整库同步固定使用 SeaTunnel Zeta，第一步保存调度模式与受管 Worker 分组', async () => {
   await mount();
-  const engine = host.querySelector<HTMLInputElement>('#fws-engine')!;
-  expect(engine.value).toBe('SeaTunnel Zeta（DolphinScheduler 调度）');
-  expect(engine.disabled).toBe(true);
+  expect(host.textContent).not.toContain('执行引擎');
   await fillFirstStep();
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith(base, {
     step: 1,

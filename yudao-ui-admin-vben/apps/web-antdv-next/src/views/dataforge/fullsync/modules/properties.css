@@ -1,0 +1,112 @@
+.fws-properties .fws-schedule-grid,
+.fws-properties .fws-execution-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 24px;
+  width: min(100%, 860px);
+}
+
+.fws-properties .fws-execution-grid .fws-field {
+  grid-template-columns: 140px minmax(0, 1fr);
+}
+
+.fws-properties .fws-schedule-grid .fws-field {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.fws-properties .fws-cron-input {
+  width: min(100%, 258px);
+}
+
+.fws-properties .fws-policy-list {
+  display: grid;
+  gap: 10px;
+}
+
+.fws-properties .fws-policy-row {
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.fws-properties .fws-policy-caption {
+  padding-top: 3px;
+  color: #303133;
+}
+
+.fws-properties .fws-policy-caption p {
+  padding-left: 10px;
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #787d85;
+}
+
+.fws-properties .fws-policy-options.ant-radio-group {
+  display: grid;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid #eceef5;
+  border-radius: 3px;
+}
+
+.fws-properties .fws-policy-option.ant-radio-wrapper {
+  display: flex;
+  align-items: flex-start;
+  padding: 8px 10px;
+  line-height: 20px;
+  color: #303133;
+  background: linear-gradient(90deg, #f1f6ff, #fff);
+}
+
+.fws-properties .fws-policy-option.ant-radio-wrapper-disabled {
+  color: #777d87;
+  background: linear-gradient(90deg, #f6f6f7, #fff);
+}
+
+.fws-properties .fws-policy-option > .ant-radio {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.fws-properties .fws-policy-name,
+.fws-properties .fws-policy-description {
+  display: block;
+}
+
+.fws-properties .fws-policy-name {
+  font-weight: 500;
+}
+
+.fws-properties .fws-policy-description {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+@container (max-width: 720px) {
+  .fws-properties .fws-schedule-grid,
+  .fws-properties .fws-execution-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fws-properties .fws-execution-grid .fws-field {
+    grid-template-columns: 108px minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 510px) {
+  .fws-properties .fws-policy-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .fws-properties .fws-policy-caption p {
+    padding-left: 0;
+    margin-top: 2px;
+  }
+
+  .fws-properties .fws-policy-options.ant-radio-group {
+    padding: 6px;
+  }
+}

@@ -105,6 +105,36 @@ const executionMethods = computed(() => [
     description: props.realtimeUnavailable || '两端须有相同的非空主键。再次启动会从断点继续，表结构变更和清空表操作不会同步。',
   },
 ]);
+const policies = [
+  {
+    key: 'error',
+    label: '错误处理策略',
+    help: '建表、连接或写入发生错误时',
+    options: [
+      { label: '错误继续执行', value: 'CONTINUE', description: '当前同步任务不支持跳过失败步骤。' },
+      { label: '停止任务', value: 'STOP', description: '记录错误并结束本次执行。已配置重试时，按重试规则处理。' },
+    ],
+  },
+  {
+    key: 'dirty',
+    label: '脏数据处理策略',
+    help: '字段值违反目标表约束时',
+    options: [
+      { label: '忽略', value: 'IGNORE', description: '当前同步任务不支持直接丢弃异常行。' },
+      { label: '停止任务', value: 'STOP', description: '目标库报告数据写入错误时，停止执行并记录错误。' },
+      { label: '继续执行', value: 'CONTINUE', description: '当前同步任务不支持单独记录异常行后继续写入。' },
+    ],
+  },
+] as const;
+function policyValue(key: 'dirty' | 'error') {
+  if (key === 'dirty') return props.config.dirtyDataStrategy ?? 'STOP';
+  return props.config.errorContinue ? 'CONTINUE' : 'STOP';
+}
+function changePolicy(key: 'dirty' | 'error', value: unknown) {
+  if (value !== 'STOP') return;
+  if (key === 'error') patch('errorContinue', false);
+  else patch('dirtyDataStrategy', 'STOP');
+}
 const retryFields = [
   { key: 'retryTimes', label: '失败重试次数', unit: '次', max: 1000 },
   { key: 'retryInterval', label: '失败重试间隔', unit: '分', max: 10_080 },
@@ -114,8 +144,8 @@ const retryFields = [
 <template>
   <section class="fws-properties">
     <h2 class="fws-section-title">调度周期</h2>
-    <p class="fws-section-description">设置任务的运行频率，例如每天、每小时或按自定义 Cron 表达式执行，让任务按计划自动触发。</p>
-    <div class="fws-basic-grid">
+    <p class="fws-section-description">选择手动执行、按 Cron 表达式调度或持续同步数据变更。</p>
+    <div class="fws-basic-grid fws-schedule-grid">
       <div class="fws-field" :class="{ 'fws-full-field': config.executionMethod !== 'CRON' }">
         <span id="fws-method-label" class="fws-field-label fws-required">执行方式</span>
         <RadioGroup
@@ -173,54 +203,36 @@ const retryFields = [
     </div>
 
     <h2 class="fws-section-title">异常处理策略</h2>
-    <p class="fws-section-description">用于控制任务在执行异常或数据异常发生时的处理方式。</p>
-    <div class="fws-basic-grid">
-      <div class="fws-field">
-        <span id="fws-error-label" class="fws-field-label">错误处理策略</span>
-        <RadioGroup aria-labelledby="fws-error-label" :value="false"><Radio :value="false">停止任务</Radio></RadioGroup>
-      </div>
-      <div class="fws-field">
-        <span id="fws-dirty-label" class="fws-field-label">脏数据处理策略</span>
-        <RadioGroup aria-labelledby="fws-dirty-label" value="STOP"><Radio value="STOP">停止任务</Radio></RadioGroup>
-      </div>
-      <template v-if="config.executionMethod !== 'MANUAL'">
-        <div v-for="field in retryFields" :key="field.key" class="fws-field">
-          <label :for="`fws-${field.key}`">{{ field.label }}</label>
-          <div class="fws-unit-input">
-            <InputNumber
-              :id="`fws-${field.key}`"
-              :value="config[field.key]"
-              :min="0"
-              :max="field.max"
-              :precision="0"
-              :placeholder="`请输入${field.label}`"
-              @update:value="patch(field.key, $event ?? 0)"
-            />
-            <span>{{ field.unit }}</span>
-          </div>
+    <p class="fws-section-description">设置任务遇到执行错误或数据异常时的处理方式。</p>
+    <div class="fws-policy-list">
+      <div v-for="policy in policies" :key="policy.key" class="fws-policy-row">
+        <div class="fws-policy-caption">
+          <span :id="`fws-policy-${policy.key}`" class="fws-required">{{ policy.label }}</span>
+          <p>{{ policy.help }}</p>
         </div>
-      </template>
+        <RadioGroup
+          class="fws-policy-options"
+          :aria-labelledby="`fws-policy-${policy.key}`"
+          :value="policyValue(policy.key)"
+          @update:value="(value) => changePolicy(policy.key, value)"
+        >
+          <Radio
+            v-for="option in policy.options"
+            :key="option.value"
+            class="fws-policy-option"
+            :disabled="option.value !== 'STOP'"
+            :value="option.value"
+          >
+            <span class="fws-policy-name">{{ option.label }}</span>
+            <span class="fws-policy-description">{{ option.description }}</span>
+          </Radio>
+        </RadioGroup>
+      </div>
     </div>
 
     <h2 class="fws-section-title">执行参数配置</h2>
-    <p class="fws-section-description">任务使用 SeaTunnel 执行，可在这里设置任务优先级、Worker 分组等运行参数。</p>
-    <div class="fws-basic-grid">
-      <div class="fws-field">
-        <span id="fws-engine-label" class="fws-field-label">执行引擎</span>
-        <RadioGroup aria-labelledby="fws-engine-label" :value="FULL_SYNC_ENGINE">
-          <Radio :value="FULL_SYNC_ENGINE">SeaTunnel</Radio>
-        </RadioGroup>
-      </div>
-      <div v-if="!realtime" class="fws-field">
-        <label for="fws-strategy" class="fws-required">执行策略</label>
-        <Select
-          id="fws-strategy"
-          :value="config.executionStrategy"
-          :options="strategies"
-          placeholder="请选择执行策略"
-          @update:value="setStrategy"
-        />
-      </div>
+    <p class="fws-section-description">配置任务的优先级、Worker 分组和 SeaTunnel 写入参数。</p>
+    <div class="fws-basic-grid fws-execution-grid">
       <div class="fws-field">
         <label for="fws-priority">任务优先级</label>
         <Select
@@ -242,6 +254,23 @@ const retryFields = [
           @update:value="setWorkerGroup"
         />
       </div>
+      <template v-if="config.executionMethod !== 'MANUAL'">
+        <div v-for="field in retryFields" :key="field.key" class="fws-field">
+          <label :for="`fws-${field.key}`">{{ field.label }}</label>
+          <div class="fws-unit-input">
+            <InputNumber
+              :id="`fws-${field.key}`"
+              :value="config[field.key]"
+              :min="0"
+              :max="field.max"
+              :precision="0"
+              :placeholder="`请输入${field.label}`"
+              @update:value="patch(field.key, $event ?? 0)"
+            />
+            <span>{{ field.unit }}</span>
+          </div>
+        </div>
+      </template>
       <div v-if="!realtime" class="fws-field">
         <label for="fws-delay">延迟执行时间</label>
         <div class="fws-unit-input">
@@ -257,6 +286,38 @@ const retryFields = [
           <span>分</span>
         </div>
       </div>
+      <div class="fws-field">
+        <span id="fws-engine-label" class="fws-field-label">执行引擎</span>
+        <RadioGroup aria-labelledby="fws-engine-label" :value="FULL_SYNC_ENGINE">
+          <Radio :value="FULL_SYNC_ENGINE">SeaTunnel</Radio>
+        </RadioGroup>
+      </div>
+      <div v-if="!realtime" class="fws-field">
+        <label for="fws-strategy" class="fws-required">执行策略</label>
+        <Select
+          id="fws-strategy"
+          :value="config.executionStrategy"
+          :options="strategies"
+          placeholder="请选择执行策略"
+          @update:value="setStrategy"
+        />
+      </div>
+      <div class="fws-field">
+        <label for="fws-batch-size">每批写入行数</label>
+        <div class="fws-unit-input">
+          <InputNumber
+            id="fws-batch-size"
+            :value="config.batchSize ?? 1000"
+            :min="1"
+            :max="10000"
+            :precision="0"
+            @update:value="patch('batchSize', $event ?? 1000)"
+          />
+          <span>行</span>
+        </div>
+      </div>
     </div>
   </section>
 </template>
+
+<style src="./properties.css"></style>

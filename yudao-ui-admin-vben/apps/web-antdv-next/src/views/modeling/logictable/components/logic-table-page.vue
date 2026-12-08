@@ -728,12 +728,15 @@ const themeConfig = computed(() => ({
                         <div class="qd-cell">
                           <Checkbox
                             v-if="col.key === 'selection'"
+                            :classes="{ label: 'sr-only' }"
                             :checked="allChecked"
                             :indeterminate="someChecked"
                             :disabled="rows.length === 0"
                             @click.stop
                             @change="toggleAll($event.target.checked)"
-                          />
+                          >
+                            全选当前页
+                          </Checkbox>
                           <template v-else-if="col.tip">
                             <span class="qd-th-tip">
                               {{ col.label }}
@@ -763,7 +766,10 @@ const themeConfig = computed(() => ({
                     <tr
                       v-for="(row, rowIndex) in rows"
                       :key="String(row.id)"
-                      :class="{ 'is-striped': rowIndex % 2 === 1 }"
+                      :class="{
+                        'is-selected': selectedIds.has(String(row.id)),
+                        'is-striped': rowIndex % 2 === 1,
+                      }"
                       @dblclick="page.kind !== 'source' && openDetail(row)"
                     >
                       <td
@@ -783,9 +789,12 @@ const themeConfig = computed(() => ({
                         <div class="qd-cell" :class="{ 'qd-row-actions': col.key === 'action' }">
                           <Checkbox
                             v-if="col.key === 'selection'"
+                            :classes="{ label: 'sr-only' }"
                             :checked="selectedIds.has(String(row.id))"
                             @change="toggleRow(row, $event.target.checked)"
-                          />
+                          >
+                            选择{{ row.name || row.code || row.id }}
+                          </Checkbox>
                           <template v-else-if="col.key === 'id'">{{ row.id }}</template>
                           <div v-else-if="col.key === 'info'" class="qd-table-info">
                             <div class="qd-table-info__main">

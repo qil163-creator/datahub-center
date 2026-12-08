@@ -5,7 +5,7 @@ import type {
   FullSyncTableProperties,
 } from '#/api/dataforge/fullsync';
 
-import { computed, ref, watch } from 'vue';
+import { computed, h, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue';
 
 import { IconifyIcon } from '@vben/icons';
 
@@ -15,8 +15,10 @@ import { getDatabaseTables } from '#/api/dataforge/fullsync';
 import { ACTION_ICON } from '#/components/table-action/icons';
 import { useObjectRequest } from '#/hooks/use-object-request';
 
+import { findAppendColumnIssue, validateCreateComment } from './append-columns';
 import AppendColumns from './append-columns.vue';
 import TargetLayoutDialog from './target-layout-dialog.vue';
+import { formatBucketRule, formatPartitionRule } from './target-layout-rules';
 
 const props = withDefaults(
   defineProps<{
@@ -38,6 +40,7 @@ interface MappingRow extends FullSyncTableProperties {
 const query = ref('');
 const targetCatalog = ref<DatabaseTable[]>([]);
 const targetTables = computed(() => targetCatalog.value.filter((table) => !table.viewTable));
+const targetByName = computed(() => new Map(targetTables.value.map((table) => [table.name, table])));
 const catalogNames = computed(() => new Set(targetCatalog.value.map((table) => table.name.toLowerCase())));
 const targetLoading = ref(false);
 const targetError = ref(false);
@@ -82,6 +85,16 @@ watch(() => props.config.targetDatabaseId, () => loadTargetTables(), { immediate
 const selected = ref<string[]>([]);
 const prefixDialog = ref(false);
 const prefix = ref('');
+const sourceDialog = ref(false);
+const sourcesToAdd = ref<string[]>([]);
+const availableSources = computed(() => props.tables.filter((table) =>
+  !table.viewTable && !props.config.sourceSelectedTables.includes(table.name)));
+const sourceCapacity = computed(() => 100 - props.config.sourceSelectedTables.length);
+const sourceOptions = computed(() => availableSources.value.map((table) => ({
+  label: table.comment ? `${table.name} / ${table.comment}` : table.name,
+  value: table.name,
+})));
+const validPrefix = computed(() => !prefix.value || /^[A-Za-z_][A-Za-z0-9_]{0,61}$/.test(prefix.value));
 watch(() => props.config.sourceSelectedTables, (tables) => {
   selected.value = selected.value.filter((source) => tables.includes(source));
 });
@@ -89,6 +102,8 @@ const rows = computed<MappingRow[]>(() =>
   props.config.sourceSelectedTables.map((source) => {
     const item = props.config.tableProperties?.[source];
     const mapping = props.config.configMap?.[source];
+    const targetTable = item?.targetTable ?? mapping?.targetTableName ?? '';
+    const existing = targetByName.value.get(targetTable);
     return {
       ...item,
       source,
@@ -96,8 +111,8 @@ const rows = computed<MappingRow[]>(() =>
         item?.sourceComment ??
         props.tables.find((table) => table.name === source)?.comment ??
         '',
-      targetTable: item?.targetTable ?? mapping?.targetTableName ?? '',
-      targetComment: item?.targetComment ?? mapping?.targetTableComment ?? '',
+      targetTable,
+      targetComment: existing ? (existing.comment ?? '') : (item?.targetComment ?? mapping?.targetTableComment ?? ''),
     };
   }),
 );
@@ -108,17 +123,23 @@ const visibleRows = computed(() =>
       .includes(query.value.trim().toLowerCase()),
   ),
 );
-type Layout = Pick<FullSyncTableProperties, 'bucketColumn' | 'bucketCount' | 'partitionColumn' | 'replicaCount'>;
+type Layout = Pick<FullSyncTableProperties, 'bucketColumn' | 'bucketColumns' | 'bucketCount' | 'partitionColumn' | 'partitionRanges' | 'partitionUnit' | 'replicaCount'>;
 type LayoutKind = 'bucket' | 'partition';
-const emptyLayout: Layout = { bucketColumn: undefined, bucketCount: undefined, partitionColumn: undefined, replicaCount: undefined };
+function tableLayout(row: Layout = {}): Layout {
+  const { bucketColumn, bucketColumns, bucketCount, partitionColumn, partitionRanges, partitionUnit, replicaCount } = row;
+  return { bucketColumn, bucketColumns, bucketCount, partitionColumn, partitionRanges, partitionUnit, replicaCount };
+}
+const emptyLayout = tableLayout();
 const replicasOpen = ref(false);
 const replicas = ref<number>();
 const editingSource = ref<string>();
 const draftTarget = ref<string>();
+const draftComment = ref('');
 const draftLayout = ref<Layout>({});
 const layoutEdit = ref<{ kind: LayoutKind; sources: string[]; single: boolean }>();
 const editingRow = computed(() => rows.value.find((row) => row.source === editingSource.value));
 const draftTable = computed(() => targetTables.value.find((table) => table.name === draftTarget.value));
+const draftCommentError = computed(() => isNewTable(draftTarget.value) ? validateCreateComment(draftComment.value) : '');
 function isNewTable(name?: string) {
   return !!name && createMissing.value && !targetNames.value.has(name);
 }
@@ -136,12 +157,9 @@ const layoutInitial = computed(() => {
   const items = rows.value.filter((row) => edit.sources.includes(row.source));
   const first = items[0];
   if (!first) return {};
-  const { partitionColumn, bucketColumn, bucketCount } = first;
-  return {
-    partitionColumn: items.every((row) => row.partitionColumn === partitionColumn) ? partitionColumn : undefined,
-    bucketColumn: items.every((row) => row.bucketColumn === bucketColumn) ? bucketColumn : undefined,
-    bucketCount: items.every((row) => row.bucketCount === bucketCount) ? bucketCount : undefined,
-  };
+  const firstLayout = tableLayout(first);
+  return Object.fromEntries(Object.entries(firstLayout).filter(([key, value]) =>
+    items.every((item) => JSON.stringify(item[key]) === JSON.stringify(value))));
 });
 function openLayout(kind: LayoutKind, single = false) {
   const source = editingSource.value;
@@ -161,17 +179,20 @@ function closeMapping() {
   layoutEdit.value = undefined;
   replicasOpen.value = false;
   prefixDialog.value = false;
+  sourceDialog.value = false;
+  sourcesToAdd.value = [];
 }
 function openMapping(row: MappingRow) {
   editingSource.value = row.source;
   draftTarget.value = row.targetTable || undefined;
-  draftLayout.value = { partitionColumn: row.partitionColumn, bucketColumn: row.bucketColumn, bucketCount: row.bucketCount, replicaCount: row.replicaCount };
+  draftComment.value = row.targetComment;
+  draftLayout.value = tableLayout(row);
 }
 function saveMapping() {
-  if (editingRow.value && draftTarget.value && validTarget(draftTarget.value) && !props.readonly) {
+  if (editingRow.value && draftTarget.value && validTarget(draftTarget.value) && !draftCommentError.value && !props.readonly) {
     const name = draftTarget.value;
     applyRows([editingRow.value.source], () => ({
-      targetTable: name, targetComment: draftTable.value?.comment ?? '',
+      targetTable: name, targetComment: draftTable.value ? (draftTable.value.comment ?? '') : draftComment.value,
       ...(isNewTable(name) ? draftLayout.value : emptyLayout),
     }));
     closeMapping();
@@ -191,7 +212,17 @@ const columns = computed(() => [
   { key: 'targetComment', title: '目标中文表名称', width: 180 },
   ...(createMissing.value ? [{ key: 'partitionColumn', title: '分区规则', width: 105 }] : []),
   ...(createMissing.value && hasBuckets.value ? [{ key: 'bucket', title: '分桶规则', width: 120 }] : []),
-  ...(createMissing.value && hasBuckets.value ? [{ key: 'replicas', title: '副本数量', width: 90 }] : []),
+  ...(createMissing.value && hasBuckets.value ? [{
+    key: 'replicas',
+    title: props.readonly ? '副本数量' : () => h('button', {
+      class: 'fsm-replica-header',
+      disabled: !canConfigureSelection.value,
+      title: '设置所选新表的副本数量',
+      type: 'button',
+      onClick: openReplicas,
+    }, [h('span', { class: 'sr-only' }, '设置'), '副本数量']),
+    width: 100,
+  }] : []),
   {
     key: 'actions',
     title: '操作',
@@ -206,6 +237,8 @@ const selection = computed(() =>
     : {
         selectedRowKeys: selected.value,
         preserveSelectedRowKeys: true,
+        getTitleCheckboxProps: () => ({ 'aria-label': '全选当前列表', title: '全选当前列表' }),
+        getCheckboxProps: (row: MappingRow) => ({ 'aria-label': `选择来源表 ${row.source}` }),
         onChange: (keys: (number | string)[]) => {
           selected.value = keys.map(String);
         },
@@ -218,8 +251,8 @@ function update(config: FullSyncConfig) {
 function selectTarget(source: string, name: unknown) {
   if (typeof name !== 'string' || props.readonly) return;
   const table = targetTables.value.find((entry) => entry.name === name);
-  if (table || createMissing.value) applyRows([source], () => ({
-    targetTable: name, targetComment: table?.comment ?? '', ...(table ? emptyLayout : {}),
+  if (table || createMissing.value) applyRows([source], (row) => ({
+    targetTable: name, targetComment: table ? (table.comment ?? '') : row.targetComment, ...(table ? emptyLayout : {}),
   }));
 }
 function applyRows(
@@ -229,6 +262,7 @@ function applyRows(
 ) {
   const properties = { ...props.config.tableProperties };
   const configMap = { ...props.config.configMap };
+  const allowNewTargets = props.canCreate && (configPatch.autoCreateTargetTables ?? props.config.autoCreateTargetTables);
   for (const row of rows.value.filter((item) =>
     sources.includes(item.source),
   )) {
@@ -240,7 +274,12 @@ function applyRows(
       ...patch(row),
     };
     properties[row.source] = next;
-    configMap[row.source] = { ...configMap[row.source], targetTableName: next.targetTable };
+    const mapping = { ...configMap[row.source], targetTableName: next.targetTable };
+    if (allowNewTargets && next.targetTable && !targetNames.value.has(next.targetTable) && next.targetComment) {
+      mapping.targetTableComment = next.targetComment;
+    }
+    else delete mapping.targetTableComment;
+    configMap[row.source] = mapping;
   }
   update({
     ...props.config,
@@ -255,8 +294,9 @@ function setCreateMissing(enabled: boolean) {
   closeMapping();
   applyRows(props.config.sourceSelectedTables, (row) => {
     if (enabled) {
-      const name = row.targetTable || row.source;
-      return { targetTable: name, targetComment: targetTables.value.find((table) => table.name === name)?.comment ?? '' };
+      const name = row.targetTable || `${props.config.defaultTargetTablePrefix ?? ''}${row.source}`;
+      const table = targetTables.value.find((entry) => entry.name === name);
+      return { targetTable: name, targetComment: table ? (table.comment ?? '') : (row.targetComment || row.sourceComment) };
     }
     return targetNames.value.has(row.targetTable) ? emptyLayout : { ...emptyLayout, targetTable: '', targetComment: '' };
   }, { autoCreateTargetTables: enabled, appendColumns: enabled ? props.config.appendColumns : [] });
@@ -283,11 +323,12 @@ function removeRow(source: string) {
   });
 }
 function openPrefix() {
-  prefix.value = '';
+  prefix.value = props.config.defaultTargetTablePrefix ?? '';
   prefixDialog.value = true;
 }
 function savePrefix() {
-  matchTargetTables(prefix.value);
+  if (!validPrefix.value || props.readonly || !targetsReady.value) return;
+  matchTargetTables(prefix.value, { defaultTargetTablePrefix: prefix.value });
   prefixDialog.value = false;
 }
 function resetRows() {
@@ -305,28 +346,112 @@ function applyReplicas() {
   replicasOpen.value = false;
 }
 /** 在已加载的目标表中按“前缀 + 来源表名”精确匹配选中的来源表。 */
-function matchTargetTables(targetPrefix = '') {
+function matchTargetTables(targetPrefix = props.config.defaultTargetTablePrefix ?? '', configPatch: Partial<FullSyncConfig> = {}) {
   const byName = new Map(targetTables.value.map((table) => [table.name, table]));
   const matched = selected.value.filter((source) => validTarget(`${targetPrefix}${source}`));
   applyRows(matched, (row) => {
     const name = `${targetPrefix}${row.source}`;
     const table = byName.get(name);
-    return { targetTable: name, targetComment: table?.comment ?? '', ...(table ? emptyLayout : {}) };
+    return { targetTable: name, targetComment: table ? (table.comment ?? '') :
+      (isNewTable(row.targetTable) && row.targetComment ? row.targetComment : row.sourceComment), ...(table ? emptyLayout : {}) };
+  }, configPatch);
+  message.info({
+    key: 'fullsync-match-targets',
+    content: `已${createMissing.value ? '配置' : '匹配'} ${matched.length} 张目标表`,
   });
-  message.info(`已${createMissing.value ? '配置' : '匹配'} ${matched.length} 张目标表`);
 }
-const invalidSource = computed(() => {
-  return rows.value.find((row) => !validTarget(row.targetTable))?.source;
+const validationIssue = computed(() => {
+  if (!rows.value.length) return { label: '新增来源表', message: '请至少选择一张来源表' };
+  if (props.config.autoCreateTargetTables && !props.canCreate) return {
+    label: '目标表不存在时自动建表', message: '当前目标库不支持自动建表，请使用已有目标表。',
+  };
+  const targets = new Set<string>();
+  for (const row of rows.value) {
+    const source = row.source;
+    const label = `${source}目标物理表名称`;
+    if (!validTarget(row.targetTable) || !props.config.configMap?.[source]?.targetTableName?.trim()) {
+      return { source, label, message: `请为 ${source} 选择一个有效的目标表` };
+    }
+    const target = createMissing.value ? row.targetTable.toLowerCase() : row.targetTable;
+    if (targets.has(target)) return { source, label, message: `${source} 的目标表已被其他来源表使用` };
+    targets.add(target);
+    const error = isNewTable(row.targetTable) && validateCreateComment(row.targetComment);
+    if (error) return { source, label: `${source}目标中文表名称`, message: `${source} 的目标中文表名称${error}` };
+  }
+  if (createMissing.value) {
+    const issue = findAppendColumnIssue(props.config.appendColumns, props.product);
+    if (issue) return { ...issue, append: true };
+  }
+  return undefined;
 });
-defineExpose({ targetsReady, invalidSource });
+
+const panel = ref<HTMLElement>();
+const appendSection = ref<InstanceType<typeof AppendColumns>>();
+const toastKey = `fullsync-mapping-${useId()}`;
+const reported = ref('');
+let markedControl: HTMLElement | undefined;
+function clearValidation() {
+  if (reported.value) message.destroy(toastKey);
+  reported.value = '';
+  markedControl?.removeAttribute('aria-invalid');
+  markedControl?.closest('td')?.classList.remove('fsm-invalid-cell');
+  markedControl = undefined;
+}
+async function reportValidation(text: string) {
+  const issue = validationIssue.value;
+  if (reported.value !== text) clearValidation();
+  reported.value = text;
+  message.warning({ content: text, key: toastKey, duration: 3 });
+  if (!issue || issue.message !== text) return;
+  if (issue.source && !visibleRows.value.some((row) => row.source === issue.source)) query.value = '';
+  if (issue.append) appendSection.value?.expand();
+  await nextTick();
+  if (reported.value !== text) return;
+  const element = Array.from(panel.value?.querySelectorAll<HTMLElement>('[aria-label]') ?? [])
+    .find((node) => node.getAttribute('aria-label') === issue.label);
+  if (!element) return;
+  const input = element.matches('input, button, textarea') ? element : element.querySelector<HTMLElement>('input, button, textarea');
+  if (!input) return;
+  markedControl = input;
+  input.setAttribute('aria-invalid', 'true');
+  input.closest('td')?.classList.add('fsm-invalid-cell');
+  input.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+  input.focus({ preventScroll: true });
+}
+watch(() => validationIssue.value?.message, (_next, previous) => {
+  if (reported.value && reported.value === previous) clearValidation();
+});
+onDeactivated(clearValidation);
+onBeforeUnmount(clearValidation);
+function addSources() {
+  if (props.readonly || !sourcesToAdd.value.length || sourcesToAdd.value.length > sourceCapacity.value) return;
+  const additions = availableSources.value.filter((table) => sourcesToAdd.value.includes(table.name));
+  const configMap = { ...props.config.configMap };
+  const properties = { ...props.config.tableProperties };
+  for (const table of additions) {
+    const name = `${props.config.defaultTargetTablePrefix ?? ''}${table.name}`;
+    const existing = targetTables.value.find((target) => target.name === name);
+    const targetTable = targetsReady.value && validTarget(name) ? name : '';
+    const targetComment = existing ? (existing.comment ?? '') : targetTable ? (table.comment ?? '') : '';
+    properties[table.name] = { sourceComment: table.comment, targetTable, targetComment };
+    configMap[table.name] = { targetTableName: targetTable, ...(isNewTable(targetTable) && targetComment ? { targetTableComment: targetComment } : {}) };
+  }
+  update({ ...props.config, sourceSelectedTables: [...props.config.sourceSelectedTables, ...additions.map((table) => table.name)],
+    configMap, tableProperties: properties });
+  query.value = '';
+  sourceDialog.value = false;
+  sourcesToAdd.value = [];
+}
+defineExpose({ targetsReady, validationIssue, reportValidation });
 </script>
 
 <template>
-  <div class="fsm-step">
+  <div ref="panel" class="fsm-step">
     <div class="fsm-heading-row">
       <h2 class="fsm-heading">配置多表映射</h2>
       <Checkbox
         v-if="canCreate || config.autoCreateTargetTables"
+        aria-label="目标表不存在时自动建表"
         :checked="!!config.autoCreateTargetTables"
         :disabled="readonly || targetLoading || targetError"
         @update:checked="setCreateMissing"
@@ -343,13 +468,21 @@ defineExpose({ targetsReady, invalidSource });
       <div v-if="!readonly" class="fsm-toolbar-buttons">
         <Button
           class="fsm-primary"
+          aria-label="新增来源表"
+          :disabled="!availableSources.length || sourceCapacity <= 0"
+          @click="sourceDialog = true"
+        >
+          新增
+        </Button>
+        <Button
+          class="fsm-primary"
           :disabled="!selected.length || !targetsReady"
           @click="matchTargetTables()"
         >
-          {{ createMissing ? '按来源表名配置' : '自动匹配目标表' }}
+          自动匹配目标表
         </Button>
         <Button class="fsm-primary" :disabled="!selected.length || !targetsReady" @click="openPrefix">
-          {{ createMissing ? '配置目标表前缀' : '按前缀匹配目标表' }}
+          配置目标表默认前缀
         </Button>
         <template v-if="createMissing">
           <Button class="fsm-primary" :disabled="!canConfigureSelection" title="勾选待创建的目标表后设置分区" @click="openLayout('partition')">
@@ -358,12 +491,9 @@ defineExpose({ targetsReady, invalidSource });
           <Button v-if="hasBuckets" class="fsm-primary" :disabled="!canConfigureSelection" title="勾选待创建的目标表后设置分桶" @click="openLayout('bucket')">
             目标表分桶设置
           </Button>
-          <Button v-if="hasBuckets" class="fsm-primary" :disabled="!canConfigureSelection" @click="openReplicas">
-            设置副本数量
-          </Button>
         </template>
-        <Button class="fsm-primary" :disabled="!selected.length" @click="resetRows">
-          重置所选映射
+        <Button class="fsm-primary" :disabled="!selected.length" title="重置所选来源表的映射和建表设置" @click="resetRows">
+          列表重置
         </Button>
       </div>
       <Button
@@ -396,8 +526,21 @@ defineExpose({ targetsReady, invalidSource });
         <template v-else-if="column.key === 'source'">
           <span class="fsm-table-name" :title="record.source">{{ record.source }}</span>
         </template>
-        <template v-else-if="column.key === 'sourceComment' || column.key === 'targetComment'">
-          <span class="fsm-table-name" :title="record[column.key]">{{ record[column.key] || '—' }}</span>
+        <template v-else-if="column.key === 'sourceComment'">
+          <span class="fsm-source-comment" :title="record.sourceComment">{{ record.sourceComment || '—' }}</span>
+        </template>
+        <template v-else-if="column.key === 'targetComment'">
+          <Input
+            v-if="createMissing && !readonly && (!record.targetTable || isNewTable(record.targetTable))"
+            :value="record.targetComment"
+            :disabled="!targetsReady"
+            :status="validateCreateComment(record.targetComment) ? 'error' : undefined"
+            :title="validateCreateComment(record.targetComment) || record.targetComment"
+            :aria-label="`${record.source}目标中文表名称`"
+            placeholder="请输入目标中文表名称"
+            @update:value="applyRows([record.source], () => ({ targetComment: $event }))"
+          />
+          <span v-else class="fsm-table-name" :title="record.targetComment">{{ record.targetComment || '—' }}</span>
         </template>
         <template v-else-if="column.key === 'targetTable'">
           <span v-if="readonly" class="fsm-table-name" :title="record.targetTable">{{ record.targetTable }}</span>
@@ -407,7 +550,7 @@ defineExpose({ targetsReady, invalidSource });
             :options="targetOptions"
             :filter-option="(input, option) => String(option?.label).toLowerCase().includes(input.toLowerCase())"
             :disabled="!targetsReady"
-            placeholder="输入或选择目标表"
+            placeholder="请输入目标物理表名称"
             :aria-label="`${record.source}目标物理表名称`"
             @update:value="selectTarget(record.source, $event)"
           />
@@ -433,11 +576,11 @@ defineExpose({ targetsReady, invalidSource });
             :disabled="readonly || !targetsReady" placeholder="默认" :aria-label="`${record.source}副本数量`"
             @update:value="applyRows([record.source], () => ({ replicaCount: $event ?? undefined }))"
           />
-          <span v-else-if="column.key === 'partitionColumn'" class="fsm-table-name" :title="record.partitionColumn">
-            {{ record.partitionColumn ? `${record.partitionColumn}（按月）` : '不分区' }}
+          <span v-else-if="column.key === 'partitionColumn'" class="fsm-table-name" :title="formatPartitionRule(record, product)">
+            {{ formatPartitionRule(record, product) || '不分区' }}
           </span>
-          <span v-else class="fsm-table-name" :title="record.bucketColumn">
-            {{ record.bucketColumn ? `${record.bucketColumn} · ${record.bucketCount} 桶` : '随机分桶' }}
+          <span v-else class="fsm-table-name" :title="formatBucketRule(record, product)">
+            {{ formatBucketRule(record, product) || '随机分桶' }}
           </span>
         </template>
         <template v-else-if="column.key === 'actions'">
@@ -465,11 +608,37 @@ defineExpose({ targetsReady, invalidSource });
       <template #emptyText><div class="fsm-empty">暂无记录</div></template>
     </Table>
     <AppendColumns
+      ref="appendSection"
       v-if="createMissing"
       :columns="config.appendColumns ?? []"
+      :product="product"
       :readonly="readonly"
       @update:columns="update({ ...config, appendColumns: $event })"
     />
+    <Modal
+      v-model:open="sourceDialog"
+      class="fsm-dialog"
+      title="新增来源表"
+      :width="520"
+      centered
+      ok-text="确定"
+      cancel-text="取消"
+      :ok-button-props="{ disabled: !sourcesToAdd.length || sourcesToAdd.length > sourceCapacity || readonly }"
+      @ok="addSources"
+      @cancel="sourcesToAdd = []"
+    >
+      <Select
+        v-model:value="sourcesToAdd"
+        class="w-full"
+        mode="multiple"
+        show-search
+        option-filter-prop="label"
+        :options="sourceOptions"
+        :max-count="sourceCapacity"
+        placeholder="请选择要添加的来源表"
+        aria-label="待添加的来源表"
+      />
+    </Modal>
     <Modal
       v-if="targetNotice"
       open
@@ -504,13 +673,13 @@ defineExpose({ targetsReady, invalidSource });
     </Modal>
     <Modal
       :open="!!editingRow"
-      class="fsm-dialog"
-      title="配置表映射"
-      :width="640"
+      class="fsm-dialog fsm-row-dialog"
+      title="配置"
+      :width="760"
       centered
       ok-text="确定"
       cancel-text="取消"
-      :ok-button-props="{ disabled: !validTarget(draftTarget) || readonly }"
+      :ok-button-props="{ disabled: !validTarget(draftTarget) || !!draftCommentError || readonly }"
       @ok="saveMapping"
       @cancel="closeMapping"
     >
@@ -519,13 +688,13 @@ defineExpose({ targetsReady, invalidSource });
         <Input id="fsm-row-source" :value="editingRow.source" readonly />
         <label for="fsm-row-source-comment">来源中文表名称</label>
         <Input id="fsm-row-source-comment" :value="editingRow.sourceComment || '—'" readonly />
-        <label for="fsm-row-target">目标物理表名称</label>
+        <label class="fsm-required" for="fsm-row-target">目标物理表名称</label>
         <AutoComplete
           v-if="createMissing"
           id="fsm-row-target"
           v-model:value="draftTarget"
           :options="targetOptions"
-          placeholder="输入或选择目标表"
+          placeholder="请输入目标物理表名称"
           :filter-option="(input, option) => String(option?.label).toLowerCase().includes(input.toLowerCase())"
         />
         <Select
@@ -538,19 +707,21 @@ defineExpose({ targetsReady, invalidSource });
           option-filter-prop="label"
         />
         <label for="fsm-row-target-comment">目标中文表名称</label>
-        <Input id="fsm-row-target-comment" :value="draftTable?.comment || '—'" readonly />
+        <div v-if="createMissing && !draftTable">
+          <Input id="fsm-row-target-comment" v-model:value="draftComment" :status="draftCommentError ? 'error' : undefined" placeholder="请输入目标中文表名称" />
+          <p v-if="draftCommentError" class="fsm-field-error" role="alert">{{ draftCommentError }}</p>
+        </div>
+        <Input v-else id="fsm-row-target-comment" :value="draftTable?.comment ?? ''" readonly />
         <template v-if="isNewTable(draftTarget) && validTarget(draftTarget)">
           <span>分区规则</span>
           <Button class="fsm-rule-button" @click="openLayout('partition', true)">
-            {{ draftLayout.partitionColumn || '配置分区规则' }}
+            配置分区规则
           </Button>
           <template v-if="hasBuckets">
             <span>分桶规则</span>
             <Button class="fsm-rule-button" @click="openLayout('bucket', true)">
-              {{ draftLayout.bucketColumn || '配置分桶规则' }}
+              配置分桶规则
             </Button>
-            <label for="fsm-row-replicas">副本数量</label>
-            <InputNumber id="fsm-row-replicas" v-model:value="draftLayout.replicaCount" :min="1" :max="100" :precision="0" placeholder="使用目标库默认值" />
           </template>
         </template>
       </div>
@@ -568,18 +739,23 @@ defineExpose({ targetsReady, invalidSource });
     <Modal
       v-model:open="prefixDialog"
       class="fsm-dialog fsm-prefix-dialog"
-      :title="createMissing ? '配置目标表前缀' : '按前缀匹配目标表'"
+      title="配置目标表默认前缀"
       :width="520"
       centered
       ok-text="确定"
       cancel-text="取消"
+      :ok-button-props="{ disabled: !validPrefix || readonly || !targetsReady }"
       @ok="savePrefix"
     >
       <div class="fsm-prefix-input">
         <Input
           v-model:value="prefix"
+          :status="validPrefix ? undefined : 'error'"
+          aria-label="目标表默认前缀"
           placeholder="请输入目标表默认前缀"
+          @press-enter="savePrefix"
         />
+        <p v-if="!validPrefix" class="fsm-field-error" role="alert">前缀限 62 个英文字母、数字或下划线，首位须为字母或下划线。</p>
       </div>
     </Modal>
   </div>

@@ -1,11 +1,27 @@
 import type {
   DatabaseOption,
+  DatabaseTable,
   FullSyncConfig,
   FullSyncEngineCapability,
   FullSyncExecutionMethod,
 } from '#/api/dataforge/fullsync';
 
 const structuredCategories = new Set(['ANALYTICAL', 'RELATIONAL', 'TIME_SERIES']);
+
+export function tableCheckboxState(visible: readonly DatabaseTable[], checked: readonly string[]) {
+  const names = new Set(checked);
+  const count = visible.filter((table) => names.has(table.name)).length;
+  return {
+    checked: count > 0 && count === visible.length,
+    indeterminate: count > 0 && count < visible.length,
+    disabled: visible.length === 0,
+  };
+}
+
+export function toggleVisibleTables(visible: readonly DatabaseTable[], checked: readonly string[], select: boolean) {
+  const names = new Set(visible.map((table) => table.name));
+  return select ? [...new Set([...checked, ...names])] : checked.filter((name) => !names.has(name));
+}
 
 export function isStructuredCategory(category?: string) {
   return structuredCategories.has(category ?? '');
