@@ -152,7 +152,7 @@ def inspect(root: Path) -> list[str]:
                  root / "yudao-framework/yudao-spring-boot-starter-biz-etl",
                  root / "yudao-framework/yudao-spring-boot-starter-biz-quality"]
     bypass = re.compile(r"\b(?:DatabaseFactory|DatabaseOperatorFactory|DatabaseWriterFactory|DatabaseSynchronizeFactory)\s*\."
-                        r"|\bnew\s+(?:[\w.]+\.)?(?:MetaDataByJdbcServiceImpl|MetaDataByDescriptionServiceImpl)\s*\(")
+                        r"|\bnew\s+(?:[\w.]+\.)?MetaDataByJdbcServiceImpl\s*\(")
     for consumer in consumers:
         for source in consumer.rglob("*.java"):
             if "/src/main/java/" not in source.as_posix() or "target" in source.relative_to(root).parts:

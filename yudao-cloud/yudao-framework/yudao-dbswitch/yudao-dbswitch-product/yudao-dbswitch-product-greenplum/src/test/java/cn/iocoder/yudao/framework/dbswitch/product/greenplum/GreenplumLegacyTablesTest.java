@@ -96,7 +96,7 @@ class GreenplumLegacyTablesTest {
         String definition = "PARTITION BY RANGE(dt) \n          (\n          START ('2026-01-01'::date) END ('2026-02-01'::date)"
                 + " WITH (tablename='orders_1_prt_2', appendonly='false')\n          )";
         String template = "ALTER TABLE orders ALTER PARTITION FOR (RANK(1)) \nSET SUBPARTITION TEMPLATE \n          (\n"
-                + "          START (1) END (2)\n          );\n\nALTER TABLE orders \nSET SUBPARTITION TEMPLATE \n          (\n"
+                + "          START (1) END (2)\n          );\n\nALTER TABLE app.orders \nSET SUBPARTITION TEMPLATE \n          (\n"
                 + "          SUBPARTITION e VALUES('e')\n          )\n";
         catalog.on("pg_get_constraintdef(oid)", row("orders_pkey", true, "PRIMARY KEY (id, dt)"))
                 .on("pg_get_partition_def(", row(definition, template, 1L, 2L)).on("pg_get_triggerdef");
@@ -108,7 +108,7 @@ class GreenplumLegacyTablesTest {
         assertTrue(ddl.contains(";\nALTER TABLE \"app\".\"orders\" ALTER PARTITION FOR (RANK(1)) \nSET SUBPARTITION TEMPLATE"),
                 ddl);
         assertTrue(ddl.contains(";\n\nALTER TABLE \"app\".\"orders\" \nSET SUBPARTITION TEMPLATE"), ddl);
-        assertFalse(ddl.contains("ALTER TABLE orders"), ddl);
+        assertFalse(ddl.contains("ALTER TABLE orders") || ddl.contains("ALTER TABLE app.orders"), ddl);
         assertTrue(ddl.endsWith(";\n-- 说明：有 1 个子分区是外部表，外部表的定义不在上面的语句里"
                 + "\n-- 说明：有 2 个子分区的索引数量与根表不一致，上面的语句只包含根表上的索引"), ddl);
     }
@@ -117,7 +117,7 @@ class GreenplumLegacyTablesTest {
     void greenplum6UnloggedOidsAndTablespaceAreKept() {
         var catalog = new ScriptedCatalog().on("SELECT pg_catalog.version()", row(GP6))
                 .on("pg_get_table_distributedby", row(16384L, "r", "h", "u", true, new Object[]{"fillfactor=70"},
-                        "fast_disk", "DISTRIBUTED REPLICATED", false, null, false, "orders"))
+                        "fast_disk", "DISTRIBUTED REPLICATED", false, null, false, "app", "orders"))
                 .on("a.attcollation<>t.typcollation", row("id", "integer", false, null, null, null))
                 .on("pg_get_constraintdef(oid)").on("pg_get_triggerdef");
 
@@ -132,20 +132,20 @@ class GreenplumLegacyTablesTest {
     void greenplum6RejectsRelationsOneCreateTableCannotExpressAndSaysWhy() {
         assertEquals("Greenplum 6 的表 app.orders 是分区表 app.sales 的子分区，结构由根表的建表语句给出，请选择分区根表",
                 rejected(row(16384L, "r", "h", "p", false, null, null, "DISTRIBUTED BY (id)", false, "app.sales", true,
-                        "orders")));
+                        "app", "orders")));
         assertEquals("Greenplum 6 的表 app.orders 通过 INHERITS 继承自其他表，无法用单独一条建表语句表达",
                 rejected(row(16384L, "r", "h", "p", false, null, null, "DISTRIBUTED BY (id)", false, null, true,
-                        "orders")));
+                        "app", "orders")));
         assertEquals("Greenplum 6 的表 app.orders 是外部表，平台只读取堆表和追加优化表的结构",
-                rejected(row(16384L, "r", "x", "p", false, null, null, null, false, null, false, "orders")));
+                rejected(row(16384L, "r", "x", "p", false, null, null, null, false, null, false, "app", "orders")));
         assertEquals("Greenplum 6 的表 app.orders 不是普通表（relkind=v）",
-                rejected(row(16384L, "v", "v", "p", false, null, null, null, false, null, false, "orders")));
+                rejected(row(16384L, "v", "v", "p", false, null, null, null, false, null, false, "app", "orders")));
         assertEquals("Greenplum 6 的表 app.orders 是临时表（relpersistence=t）",
                 rejected(row(16384L, "r", "h", "t", false, null, null, "DISTRIBUTED BY (id)", false, null, false,
-                        "orders")));
+                        "app", "orders")));
         assertEquals("Greenplum 6 的表 app.orders 的存储参数无法原样渲染",
                 rejected(row(16384L, "r", "h", "p", false, new Object[]{"x=a b"}, null, "DISTRIBUTED BY (id)", false,
-                        null, false, "orders")));
+                        null, false, "app", "orders")));
     }
 
     @Test
@@ -233,7 +233,8 @@ class GreenplumLegacyTablesTest {
     }
 
     private static Object[] relation(String storage, Object[] options, String distribution, boolean partitionRoot) {
-        return row(16384L, "r", storage, "p", false, options, null, distribution, partitionRoot, null, false, "orders");
+        return row(16384L, "r", storage, "p", false, options, null, distribution, partitionRoot, null, false, "app",
+                "orders");
     }
 
     private static String rejected(Object[] relation) {

@@ -101,7 +101,7 @@ DB Switch 登记的 27 种产品中，整库同步支持 25 种：25 种都可�
 | Hive（`HIVE`） | 支持 | 不支持 | 不支持 | `jdbc:hive2://主机:端口/库` | `org.apache.hive.jdbc.HiveDriver` | 读取已实测（4.1，hive-jdbc 4.1.0 standalone） |
 | TDengine（`TDENGINE`） | 支持 | 不支持 | 不支持 | `jdbc:TAOS-WS://主机:端口/库` | `cn.iocoder.yudao.datahub.seatunnel.TdengineSourceDriver`（仓库的适配驱动，内部使用官方驱动） | 读取已实测（3.3.8.8，taos-jdbcdriver 3.10.0，毫秒、微秒、纳秒精度的库各一个） |
 | InfluxDB 3（`INFLUXDB3`） | 支持 | 不支持 | 不支持 | `jdbc:arrow-flight-sql://主机:端口/?useEncryption=0&database=库` | `org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver` | 读取已实测（Core 3.12.3，flight-sql-jdbc-driver 20.0.0，未启用 TLS）。`time` 字段对目标有要求，见表后 |
-| Greenplum（`GREENPLUM`） | 支持 | 支持 | 不支持 | `jdbc:postgresql://主机:端口/库` | `org.postgresql.Driver` | 读取、追加已在 Worker 一层实测（6.8）；平台读不了 Greenplum 6 的表结构，见表后 |
+| Greenplum（`GREENPLUM`） | 支持 | 支持 | 不支持 | `jdbc:postgresql://主机:端口/库` | `org.postgresql.Driver` | 读取、追加已在 Worker 一层实测（6.8）；平台读表结构已在 6.8.1 上对照数据库字典实测，Greenplum 7 未复核，限制见表后 |
 | 人大金仓（`KINGBASE`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:kingbase8://主机:端口/库` | `com.kingbase8.Driver` | 待验收 |
 | 瀚高（`HIGHGO`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:highgo://主机:端口/库` | `com.highgo.jdbc.Driver` | 待验收 |
 | 优炫（`UXDB`） | 支持 | 支持 | `ON CONFLICT` | `jdbc:uxdb://主机:端口/库` | `com.uxsino.uxdb.Driver` | 待验收 |
@@ -148,7 +148,12 @@ ClickHouse、TDengine、InfluxDB 3 仍然关闭的部分（都是实测后关闭
 - **达梦**：实测在默认模式和 Oracle 兼容模式（`COMPATIBLE_MODE=2`）下读写。Oracle 兼容模式下建的 `DATE` 列带时间，在字典和元数据里是 `TIMESTAMP(0)`，平台按时间戳核对；空字符串在这个模式下存成 `NULL`。`VARCHAR` 的长度按字节还是按字符取决于实例参数 `LENGTH_IN_CHAR`，平台从元数据分不出来，一律按字节核对（实测按字节的实例里 2 个汉字写入 `VARCHAR(4)` 失败）。DB Switch 读达梦时曾把所有字段都报成可空（探测语句外面包的一层子查询让驱动丢了非空标记），导致达梦的非空字段不能写入目标的非空字段，现已修正。
 - **DB2** 的驱动要用 4.39 及以上（随 Db2 12.1 发布）。实测 `jcc` 11.5.9.0（4.33.31）读取值为空的 `DATE`、`TIMESTAMP` 字段时在驱动内部报空指针，任务失败；4.39.19 正常。DB2 的批量写入不是整批生效：一批里个别行失败时，同批的其他行已经写入，任务仍以失败结束，重跑追加任务前要先清掉这些行。
 - **openGauss**：实测 PostgreSQL 兼容库和 Oracle 兼容库（`DBCOMPATIBILITY 'A'`）。Oracle 兼容库里建的 `DATE` 列在字典和元数据里是 `TIMESTAMP(0)`，平台按时间戳核对；空字符串存成 `NULL`；`VARCHAR` 按字节计长（PostgreSQL 兼容库按字符），平台从元数据分不出来，一律按字节核对。实测用的是不带内存表引擎的轻量版；企业版 6.0.0 和 7.0.0 的容器镜像在验收机器上启动失败，没有测到。
-- **Greenplum**：实测 6.8 上 Worker 一层的读取和追加，值逐列一致。但 DB Switch 读 Greenplum 表结构用的是 Greenplum 7 才有的系统目录（PostgreSQL 12 一代），在 Greenplum 6 上报 `Greenplum native DDL capture failed`，向导里选不了 Greenplum 6 的表。Greenplum 7 尚未验收。
+- **Greenplum**：实测 6.8 上 Worker 一层的读取和追加，值逐列一致。平台读表结构按服务端报告的大版本分开处理，只支持 6 和 7，其他版本会被拒绝并报出服务端版本。
+  - Greenplum 6（PostgreSQL 9.4 一代）读它自己的系统目录。已在 6.8.1 上对普通表、带主键和非空字段的表、分区根表逐项对照 `information_schema` 和主键约束，字段名、类型、长度、精度、非空、主键一致；经 DataForge 读表清单和表结构的路径也已对同一批表核对。尚未在运行中的后端和向导页面上点选验证。
+  - Greenplum 6 默认用 GPORCA 生成计划，驱动报不出字段是否可空、是否自增，这两项改从系统目录读取。`serial` 字段的类型名仍显示为 `int4`、`int8`，是否自增以自增标记为准。
+  - 分区表请选分区根表。表清单里也会列出子分区，选子分区、外部表、`INHERITS` 子表或临时表时读取被拒绝，并说明原因。
+  - Greenplum 6 的建表语句只用于查看，取自服务端的反解析结果，不含属主、权限、注释和统计设置。个别子分区是外部表，或索引与根表不一致时，语句末尾有说明。
+  - Greenplum 7 的读取逻辑没有改动，未在真实 Greenplum 7 上复核。上面的可空性补正只对 Greenplum 6 生效；Greenplum 7 在 GPORCA 下是否有同样的问题没有验证。
 - **Sybase** 只作为来源。实测 jConnect 16.0 SP02（JDBC 4.0）：整数、`NUMERIC`、`REAL`、`DOUBLE PRECISION`、`DATE`、`BIT`、`VARCHAR`、`UNIVARCHAR`、`TEXT`、`UNITEXT` 读出的值与库内一致；`DATETIME`、`SMALLDATETIME`、`BIGDATETIME`、`TIME` 读取即失败（驱动没有实现 SeaTunnel 读时间戳要用的 `getObject(列, 类型)`），平台不接受这些字段；无符号的 `TINYINT` 大于 127 的值读取溢出，同样不接受。不能作为目标的原因：SeaTunnel 的通用方言用 `setObject(列, null)` 写空值，jConnect 直接拒绝；同一批里中文行后面跟纯英文行时驱动报 `Illegal byte sequence`；空字符串入库后变成一个空格。更新的 jConnect（JDBC 4.2）没有拿到，未验证。
 - **SQLite** 的库文件须放在每台 Worker 的同一路径上。SQLite 不强制列类型，来源表要自行保证列值与声明的类型一致。实测声明为 `INTEGER`、`INT` 的列被按 32 位读取，超出范围的值被静默截断，所以来源表的整数列须声明为 `BIGINT`；作为目标时三种声明都能完整保存 64 位整数。SQLite 里除 `INTEGER PRIMARY KEY` 外的主键字段默认可空，来源表的主键要显式写 `NOT NULL`，否则不能写入目标的非空字段。
 - **ClickHouse、Hive、TDengine、InfluxDB 3、Sybase、优炫、神通** 在 SeaTunnel 3.0.0 的 JDBC 连接器里没有专用方言，按通用方言读写。

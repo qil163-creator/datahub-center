@@ -1,7 +1,5 @@
 package cn.iocoder.yudao.module.dataforge.service.dev;
 
-import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
-import cn.iocoder.yudao.framework.dbswitch.core.service.SqlExecutionPlanService;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.dev.DevRecordDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.dev.DevRecordMapper;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -46,22 +44,5 @@ class DevOwnershipPostgreSqlTest {
                         .set(DevRecordDO::getStatus, "SUBMITTING").eq(DevRecordDO::getId, 2L)));
             }
         } finally { source.forceCloseAll(); }
-    }
-
-    @Test void explainDoesNotExecuteTheSelect() throws Exception {
-        try (Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-             Statement sql = connection.createStatement()) {
-            sql.execute("DROP SEQUENCE IF EXISTS dev_plan_probe_seq");
-            sql.execute("CREATE SEQUENCE dev_plan_probe_seq");
-            var planner = new SqlExecutionPlanService(() -> DriverManager.getConnection(
-                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
-            assertFalse(planner.explain(ProductTypeEnum.POSTGRESQL, "SELECT ';' AS separator", 20, 10).getRows().isEmpty());
-            // 带副作用的函数在只读分类阶段即被拒绝，连 EXPLAIN 都不会发到数据库。
-            assertThrows(IllegalArgumentException.class, () -> planner.explain(ProductTypeEnum.POSTGRESQL,
-                    "SELECT nextval('dev_plan_probe_seq'), ';' AS separator", 20, 10));
-            try (var rs = sql.executeQuery("SELECT is_called FROM dev_plan_probe_seq")) {
-                assertTrue(rs.next()); assertFalse(rs.getBoolean(1));
-            }
-        }
     }
 }

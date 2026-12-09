@@ -295,6 +295,25 @@ public class DatabaseGreenplumImpl extends AbstractDatabase implements IDatabase
     }
 
     /**
+     * 读取表的字段结构。Greenplum 6 上驱动报不出可空性和自增，由系统目录补正；其他版本沿用驱动的结果。
+     */
+    @Override
+    public List<ColumnDescription> queryTableColumnMeta(Connection connection, String schemaName, String tableName) {
+        return cn.iocoder.yudao.framework.dbswitch.product.greenplum.GreenplumColumnFacts.apply(connection, schemaName,
+                tableName, super.queryTableColumnMeta(connection, schemaName, tableName), 30);
+    }
+
+    /**
+     * 只读字段结构、不补注释的轻量读取，可空性和自增的补正与 {@link #queryTableColumnMeta} 相同。
+     */
+    @Override
+    public List<ColumnDescription> queryTableColumnMetaOnly(Connection connection, String schemaName,
+            String tableName) {
+        return cn.iocoder.yudao.framework.dbswitch.product.greenplum.GreenplumColumnFacts.apply(connection, schemaName,
+                tableName, super.queryTableColumnMetaOnly(connection, schemaName, tableName), 30);
+    }
+
+    /**
      * 获取指定视图表的DDL语句。
      */
     @Override

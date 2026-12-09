@@ -36,7 +36,8 @@ final class GreenplumLegacyTables {
     private static final Pattern TEMPLATE_STATEMENT = Pattern.compile("(?m)^ALTER TABLE ");
 
     private record Relation(long oid, String storage, String persistence, boolean oids, List<String> options,
-                            String tablespace, String distribution, boolean partitionRoot, String quotedName) {
+                            String tablespace, String distribution, boolean partitionRoot, String quotedSchema,
+                            String quotedName) {
 
     }
 
@@ -112,7 +113,8 @@ final class GreenplumLegacyTables {
                 + "FROM pg_catalog.pg_partition_rule r JOIN pg_catalog.pg_partition p ON p.oid=r.paroid "
                 + "JOIN pg_catalog.pg_class pc ON pc.oid=p.parrelid JOIN pg_catalog.pg_namespace pn ON pn.oid=pc.relnamespace "
                 + "WHERE r.parchildrelid=c.oid LIMIT 1),"
-                + "EXISTS(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid),pg_catalog.quote_ident(c.relname) "
+                + "EXISTS(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid),"
+                + "pg_catalog.quote_ident(n.nspname),pg_catalog.quote_ident(c.relname) "
                 + "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
                 + "WHERE n.nspname=? AND c.relname=?";
         try (var statement = connection.prepareStatement(query)) {
@@ -134,7 +136,8 @@ final class GreenplumLegacyTables {
                 boolean partitionRoot = rows.getBoolean(9);
                 String parent = rows.getString(10);
                 boolean inherits = rows.getBoolean(11);
-                String quotedName = rows.getString(12);
+                String quotedSchema = rows.getString(12);
+                String quotedName = rows.getString(13);
                 if (rows.next()) {
                     throw unsupported(schema, name, "在系统目录里不唯一");
                 }
@@ -156,11 +159,11 @@ final class GreenplumLegacyTables {
                 if (!"p".equals(persistence) && !"u".equals(persistence)) {
                     throw unsupported(schema, name, "是临时表（relpersistence=" + persistence + "）");
                 }
-                if (oid < 1 || quotedName == null) {
+                if (oid < 1 || quotedSchema == null || quotedName == null) {
                     throw unsupported(schema, name, "的系统目录记录不完整");
                 }
                 return new Relation(oid, storage, persistence, oids, options, tablespace, distribution, partitionRoot,
-                        quotedName);
+                        quotedSchema, quotedName);
             }
         }
     }
@@ -291,22 +294,26 @@ final class GreenplumLegacyTables {
                     notes.add("有 " + indexDrift + " 个子分区的索引数量与根表不一致，上面的语句只包含根表上的索引");
                 }
                 return template == null || template.isBlank() ? null
-                        : qualifyTemplate(template, relation.quotedName(), target, schema, name);
+                        : qualifyTemplate(template, relation, target, schema, name);
             }
         }
     }
 
     /**
-     * 服务端给出的子分区模板语句不带模式名（{@code ALTER TABLE 表名 ...}），这里只把每条语句开头的表名补成全名。
+     * 服务端给出的子分区模板语句（{@code ALTER TABLE 表名 ...}）是否带模式名取决于会话的 search_path，
+     * 这里只把每条语句开头的表名统一成带引号的全名，语句其余部分不动。
      */
-    private static String qualifyTemplate(String template, String quotedName, String target, String schema,
+    private static String qualifyTemplate(String template, Relation relation, String target, String schema,
             String name) {
-        String prefix = "ALTER TABLE " + quotedName + " ";
+        String qualified = "ALTER TABLE " + relation.quotedSchema() + "." + relation.quotedName() + " ";
+        String bare = "ALTER TABLE " + relation.quotedName() + " ";
         var result = new StringBuilder();
         int copied = 0;
         var starts = TEMPLATE_STATEMENT.matcher(template);
         while (starts.find()) {
-            if (!template.startsWith(prefix, starts.start())) {
+            String prefix = template.startsWith(qualified, starts.start()) ? qualified
+                    : template.startsWith(bare, starts.start()) ? bare : null;
+            if (prefix == null) {
                 throw unsupported(schema, name, "的子分区模板语句格式无法识别");
             }
             result.append(template, copied, starts.start()).append("ALTER TABLE ").append(target).append(' ');
