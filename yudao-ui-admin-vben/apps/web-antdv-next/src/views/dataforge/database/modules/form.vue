@@ -259,13 +259,6 @@ onBeforeUnmount(reset);
   <Modal title="修改连接信息" class="w-[1240px] max-w-[calc(100vw-32px)]">
     <div class="connection-edit" data-testid="connection-edit-wizard">
       <ConnectionSteps :step="step" :steps="steps" label="修改数据连接步骤" />
-      <p class="connection-edit__hint">
-        {{
-          step === 0
-            ? '第一步：修改连接信息。凭据留空时保留原凭据，连接目标或认证配置变化后需重新输入才能测试和保存。'
-            : '第二步：核对当前修改并测试连接，确认后保存。测试结果不代替保存，也不修改已存连接。'
-        }}
-      </p>
       <div v-if="loading" class="connection-edit__loading">
         <Spin />正在读取连接信息…
       </div>
@@ -303,14 +296,13 @@ onBeforeUnmount(reset);
           selectedType?.typeName || draft.databaseTypeName || '连接配置'
         }}</span>
         <div class="connection-edit__actions">
-          <Button :disabled="saving" @click="modalApi.close()">取消</Button
-          ><Button
+          <Button :disabled="saving" @click="modalApi.close()">取消</Button><Button
             v-if="step === 1"
             :disabled="saving || moving"
             @click="previous"
           >
-            上一步 </Button
-          ><Button
+            上一步
+</Button><Button
             v-if="step === 0"
             type="primary"
             class="connection-edit__primary"
@@ -325,8 +317,8 @@ onBeforeUnmount(reset);
             "
             @click="next"
           >
-            下一步 </Button
-          ><Button
+            下一步
+</Button><Button
             v-else
             type="primary"
             class="connection-edit__primary"
@@ -351,13 +343,6 @@ onBeforeUnmount(reset);
   padding: 20px 24px 0;
   color: hsl(var(--foreground));
   background: hsl(var(--background));
-}
-
-.connection-edit__hint {
-  flex-shrink: 0;
-  margin: 0;
-  font-size: var(--datahub-popup-help-font-size, 12px);
-  line-height: 22px;
 }
 
 .connection-edit__body {
@@ -409,10 +394,6 @@ onBeforeUnmount(reset);
     gap: 12px;
     max-height: calc(100dvh - 180px);
     padding: 12px 12px 0;
-  }
-
-  .connection-edit__hint {
-    line-height: 20px;
   }
 
   .connection-edit__footer {

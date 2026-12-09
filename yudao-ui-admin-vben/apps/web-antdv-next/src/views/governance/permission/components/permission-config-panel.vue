@@ -9,10 +9,15 @@ import { CommonStatusEnum } from '@vben/constants';
 import { IconifyIcon } from '@vben/icons';
 
 import {
+  Alert,
   Button,
   Collapse,
   CollapsePanel,
+  Descriptions,
+  DescriptionsItem,
   Empty,
+  Form,
+  FormItem,
   message,
   Modal,
   Radio,
@@ -392,10 +397,11 @@ defineExpose({
               </div>
             </template>
             <div v-if="item.legacyUnbound" class="mb-3 space-y-2">
-              <div class="datahub-popup-help">
-                数据源 {{ item.databaseId }}：必须人工确认物理
-                schema/表和字段，不能自动猜测或覆盖已有策略。
-              </div>
+              <Alert
+                type="warning"
+                show-icon
+                :message="`数据源 ${item.databaseId}：必须人工确认物理 schema/表和字段，不能自动猜测或覆盖已有策略。`"
+              />
               <Button
                 v-access:code="'governance:safety-permission:update'"
                 @click="openLegacyBinding(item)"
@@ -438,21 +444,39 @@ defineExpose({
       ok-text="确认核验并绑定"
       @ok="confirmLegacyBinding"
     >
-      <div class="mb-3 text-sm">
-        历史组：数据源 {{ legacyConfig?.databaseId }} /
-        {{ legacyConfig?.tableName }}
-      </div>
-      <div class="mb-3 text-sm">目标：{{ bindingTarget?.tableReference }}</div>
-      <div class="datahub-popup-help mb-3 text-red-600">
-        请确认实际数据含义、物理 schema
-        和全部字段。原表/字段限制、行条件、脱敏规则及状态均保留；冲突和字段不匹配将拒绝绑定。
-      </div>
-      <TextArea
-        v-model:value="bindingNote"
-        :maxlength="500"
-        :rows="3"
-        placeholder="填写核验依据（必填）"
+      <Alert
+        class="mb-3"
+        type="warning"
+        show-icon
+        message="请确认实际数据含义、物理 schema 和全部字段。原表/字段限制、行条件、脱敏规则及状态均保留；冲突和字段不匹配将拒绝绑定。"
       />
+      <Descriptions
+        bordered
+        size="small"
+        class="mb-4"
+        :column="1"
+        :styles="{ label: { width: '110px' } }"
+      >
+        <DescriptionsItem label="历史策略组">
+          数据源 {{ legacyConfig?.databaseId }} / {{ legacyConfig?.tableName }}
+        </DescriptionsItem>
+        <DescriptionsItem label="绑定目标">
+          {{ bindingTarget?.tableReference }}
+        </DescriptionsItem>
+      </Descriptions>
+      <Form
+        :label-col="{ style: { width: '110px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem label="核验依据" required class="mb-0">
+          <TextArea
+            v-model:value="bindingNote"
+            :maxlength="500"
+            :rows="3"
+            placeholder="请输入核验依据"
+          />
+        </FormItem>
+      </Form>
     </Modal>
   </div>
 </template>

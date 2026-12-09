@@ -197,7 +197,6 @@ defineExpose({ open: show });
       />
       <Alert
         v-if="editable"
-        :classes="{ description: 'datahub-popup-help' }"
         type="info"
         show-icon
         class="mb-3"
@@ -206,7 +205,6 @@ defineExpose({ open: show });
             ? '提交后按模型审批配置进入主数据审批，审批通过后：保留记录更新为黄金记录，其余参与合并的记录删除。'
             : '提交后立即生效：保留记录更新为黄金记录，其余参与合并的记录删除。'
         "
-        description="点击单元格可改变该字段取值来源；主键始终取保留记录。与保留记录不同的值以底色标出。"
       />
 
       <div class="match-detail__scroll">

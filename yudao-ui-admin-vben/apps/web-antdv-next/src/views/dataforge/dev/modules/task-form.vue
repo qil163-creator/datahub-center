@@ -395,7 +395,6 @@ onBeforeUnmount(() => {
               :options="[{ label: '串行', value: 'SERIAL' }]"
               disabled
             />
-            <div class="dev-task-form-help">定义任务节点的执行组织方式</div>
           </FormItem>
           <FormItem label="任务状态" class="dev-task-form-full">
             <div class="dev-task-form-status" aria-label="任务状态">
@@ -413,7 +412,7 @@ onBeforeUnmount(() => {
             />
           </FormItem>
           <h4 class="dev-task-form-section dev-task-form-full">
-            调度设置 <small>设置任务的调度周期及调度系统。</small>
+            调度设置
           </h4>
           <FormItem label="调度系统" class="dev-task-form-full">
             <div
@@ -439,7 +438,6 @@ onBeforeUnmount(() => {
               placeholder="请配置调度周期"
               @update:model-value="(value) => (formData.cronExpression = value)"
             />
-            <div class="dev-task-form-help">定义任务自动触发的时间和频率</div>
           </FormItem>
           <h4 class="dev-task-form-section dev-task-form-full">运行配置</h4>
           <Alert
@@ -597,19 +595,6 @@ onBeforeUnmount(() => {
   content: '';
   background: #2d63ff;
   border-radius: 3px;
-}
-
-.dev-task-form-section small {
-  margin-left: 10px;
-  font-size: 12px;
-  font-weight: 400;
-  color: hsl(var(--muted-foreground));
-}
-
-.dev-task-form-help {
-  margin-top: 3px;
-  font-size: 12px;
-  color: hsl(var(--muted-foreground));
 }
 
 .dev-task-form-status {

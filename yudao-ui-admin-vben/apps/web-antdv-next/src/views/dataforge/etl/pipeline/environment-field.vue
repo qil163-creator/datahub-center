@@ -247,8 +247,7 @@ onBeforeUnmount(() => {
         @change="(id) => (value = id == null ? undefined : String(id))"
       />
       <Button @click="open">
-        <template #icon><IconifyIcon icon="lucide:settings" /></template
-        >管理环境
+        <template #icon><IconifyIcon icon="lucide:settings" /></template>管理环境
       </Button>
     </div>
     <Alert v-if="error" type="error" :message="error" />
@@ -261,16 +260,15 @@ onBeforeUnmount(() => {
     @close="close"
   >
     <Alert
-      class="datahub-popup-help-alert mb-3"
-      type="info"
+      class="mb-3"
+      type="warning"
       show-icon
-      message="平台共享环境与逻辑连接。发布冻结连接和 Schema；修改绑定后旧发布运行会被阻止，需重新发布。这里不保存连接密码，发布和运行时会重新检查连接配置与环境绑定。"
+      message="修改连接绑定后，旧发布的运行会被阻止，需重新发布。"
     />
     <div class="mb-3 flex gap-2">
       <Button :loading="loading" @click="load">
-        <template #icon><IconifyIcon icon="lucide:refresh-cw" /></template
-        >刷新环境 </Button
-      ><Button v-if="canSave" :disabled="busy" @click="edit('environment')">
+        <template #icon><IconifyIcon icon="lucide:refresh-cw" /></template>刷新环境
+</Button><Button v-if="canSave" :disabled="busy" @click="edit('environment')">
         <template #icon><IconifyIcon icon="lucide:plus" /></template>
         新增环境
       </Button>
@@ -295,16 +293,16 @@ onBeforeUnmount(() => {
             @click="loadBindings(record.id)"
           >
             <template #icon><IconifyIcon icon="lucide:link" /></template>
-            连接绑定 </Button
-          ><Button
+            连接绑定
+</Button><Button
             v-if="canSave"
             size="small"
             :disabled="busy"
             @click="edit('environment', record)"
           >
             <template #icon><IconifyIcon icon="lucide:edit" /></template>
-            编辑环境 </Button
-          ><Popconfirm
+            编辑环境
+</Button><Popconfirm
             v-if="canSave"
             title="删除此环境？被流程引用的环境不能删除。"
             @confirm="remove('environment', record)"
@@ -351,8 +349,8 @@ onBeforeUnmount(() => {
               @click="edit('binding', record)"
             >
               <template #icon><IconifyIcon icon="lucide:edit" /></template>
-              编辑连接 </Button
-            ><Popconfirm
+              编辑连接
+</Button><Popconfirm
               title="删除绑定会阻止引用此修订的旧发布运行，确认删除？"
               @confirm="remove('binding', record)"
             >

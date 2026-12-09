@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import cn.iocoder.yudao.framework.dolphinscheduler.core.DolphinCronSchedule;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.*;
@@ -12,7 +13,7 @@ import cn.iocoder.yudao.module.dataforge.dal.mysql.fullsync.FullSyncWizardMapper
 import cn.iocoder.yudao.module.dataforge.service.database.DatabaseService;
 import cn.iocoder.yudao.module.dataforge.service.access.config.AccessNameMapping;
 import jakarta.annotation.Resource;
-import org.springframework.scheduling.support.CronExpression;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +40,7 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.*;
  * <p>运行统一由 DolphinScheduler 调度 SeaTunnel Zeta：手动和周期任务每次运行一个批实例；
  * 实时同步由一个常驻的 DS 实例守护 Zeta 上的 CDC 作业，实例在即作业在。</p>
  */
+@Slf4j
 @Service
 @Validated
 public class FullSyncWizardService {
@@ -180,8 +182,10 @@ public class FullSyncWizardService {
         } catch (ServiceException ex) {
             messages.add(ex.getMessage());
         } catch (IllegalArgumentException ex) {
+            log.warn("[fullsync] 校验未通过 wizard={} causes={}", id, kinds(ex));
             messages.add("同步参数或受管数据源绑定无法通过校验");
         } catch (RuntimeException ex) {
+            log.warn("[fullsync] 校验无法完成 wizard={} causes={}", id, kinds(ex));
             messages.add("无法核对表结构或同步运行配置");
         }
         FullSyncWizardValidateRespVO result = new FullSyncWizardValidateRespVO();
@@ -249,7 +253,7 @@ public class FullSyncWizardService {
             }
             runtime.release(prepared, true);
             if (!runtime.online(prepared)) {
-                throw new IllegalStateException("DS 尚未确认工作流上线");
+                throw new FullSyncDsRuntime.Unconfirmed("DS 尚未确认工作流上线");
             }
             config.setTaskStatus(1);
             complete(prepared, config, STATUS_SUBMITTING);
@@ -294,7 +298,7 @@ public class FullSyncWizardService {
                 }
             }
             if (runtime.findSchedule(prepared).online() != enable) {
-                throw new IllegalStateException("DS 尚未确认调度状态");
+                throw new FullSyncDsRuntime.Unconfirmed("DS 尚未确认调度状态");
             }
             config.setScheduleEnabled(enable);
             complete(prepared, config, STATUS_SUBMITTING);
@@ -338,6 +342,8 @@ public class FullSyncWizardService {
         try {
             last = runtime.lastRun(row, row.getDsInstanceId());
         } catch (RuntimeException failure) {
+            log.warn("[fullsync] 无法核对上一次执行的实例 wizard={} instance={} reason={}",
+                    row.getId(), row.getDsInstanceId(), reason(failure));
             throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对上一次执行的实例状态");
         }
         if (last == FullSyncDsRuntime.LastRun.SUCCEEDED) {
@@ -447,7 +453,7 @@ public class FullSyncWizardService {
         try {
             runtime.release(prepared, false);
             if (runtime.online(prepared)) {
-                throw new IllegalStateException("DS 尚未确认工作流下线");
+                throw new FullSyncDsRuntime.Unconfirmed("DS 尚未确认工作流下线");
             }
             config.setTaskStatus(0);
             complete(prepared, config, STATUS_SUBMITTING);
@@ -475,7 +481,7 @@ public class FullSyncWizardService {
                 runtime.release(prepared, false);
             }
             if (runtime.online(prepared)) {
-                throw new IllegalStateException("DS 尚未确认取消发布");
+                throw new FullSyncDsRuntime.Unconfirmed("DS 尚未确认取消发布");
             }
             requireInactive(prepared);
             completeAsDraft(prepared, config, STATUS_SUBMITTING);
@@ -506,6 +512,8 @@ public class FullSyncWizardService {
         } catch (ServiceException explained) {
             throw explained;
         } catch (RuntimeException failure) {
+            log.warn("[fullsync] 核对结果失败 wizard={} request={} reason={}",
+                    id, row.getSubmitRequestId(), reason(failure));
             throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "结果仍待核对，系统未再次提交执行");
         }
         return get(id);
@@ -642,6 +650,7 @@ public class FullSyncWizardService {
         try {
             online = runtime.online(row);
         } catch (RuntimeException failure) {
+            log.warn("[fullsync] 无法核对工作流发布状态 wizard={} reason={}", row.getId(), reason(failure));
             throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对 DolphinScheduler 工作流发布状态");
         }
         if (!online) {
@@ -660,6 +669,8 @@ public class FullSyncWizardService {
         } catch (ServiceException known) {
             throw known;
         } catch (RuntimeException failure) {
+            log.warn("[fullsync] 无法核对来源库的 CDC 前置条件 source={} causes={}",
+                    config.getSourceDatabaseId(), kinds(failure));
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "无法核对来源库的 CDC 前置条件");
         }
         if (!result.problems().isEmpty()) {
@@ -671,6 +682,7 @@ public class FullSyncWizardService {
         try {
             return runtime.findSchedule(row);
         } catch (RuntimeException failure) {
+            log.warn("[fullsync] 无法核对调度状态 wizard={} reason={}", row.getId(), reason(failure));
             throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对 DolphinScheduler 调度状态");
         }
     }
@@ -679,6 +691,7 @@ public class FullSyncWizardService {
         try {
             return runtime.activeInstances(row);
         } catch (RuntimeException failure) {
+            log.warn("[fullsync] 无法核对实例状态 wizard={} reason={}", row.getId(), reason(failure));
             throw exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, "无法核对 DolphinScheduler 实例状态");
         }
     }
@@ -692,9 +705,10 @@ public class FullSyncWizardService {
                 || !Objects.equals(row.getDsProjectCode(), plan.projectCode())
                 || !Objects.equals(row.getDsWorkerGroup(), plan.workerGroup())
                 || !Objects.equals(row.getDsTenantCode(), plan.executionUser())) {
+            // 不需要新建任务：取消发布会回到草稿，重新发布时按当前的表结构和运行环境冻结新的计划。
             throw exception(FULL_SYNC_WIZARD_STEP_INVALID, realtime(config)
-                    ? "运行配置已变更，请停止实时同步后新建并发布任务"
-                    : "运行配置已变更，请停用调度后新建并发布任务");
+                    ? "表结构或运行环境与发布时不一致，请停止实时同步并取消发布，重新发布后在更多菜单选择「重新同步」"
+                    : "表结构或运行环境与发布时不一致，请取消发布后重新发布");
         }
     }
 
@@ -773,8 +787,9 @@ public class FullSyncWizardService {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步任务类型仅支持实时同步、一次性全量或周期全量");
             }
             if (config.getTaskType() == 3
-                    && (StrUtil.isBlank(config.getCron()) || !CronExpression.isValidExpression(config.getCron()))) {
-                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步周期任务必须填写有效 Cron");
+                    && !DolphinCronSchedule.isValidExpression(config.getCron())) {
+                // 实际执行的是 DolphinScheduler 的 Quartz：六或七段，日和星期必须有一个写成 ?。
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 4 步周期任务必须填写调度器可执行的 Cron");
             }
             String method = switch (config.getTaskType()) {
                 case 1 -> FullSyncPlanCompiler.METHOD_REALTIME;
@@ -906,6 +921,8 @@ public class FullSyncWizardService {
             mapper.update(null, com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate(FullSyncWizardDO.class)
                     .eq(FullSyncWizardDO::getId, row.getId()).set(FullSyncWizardDO::getLastError, null));
         });
+        log.info("[fullsync] 操作完成 wizard={} request={} status={} workflow={} schedule={} instance={}", row.getId(),
+                row.getSubmitRequestId(), newStatus, row.getDsWorkflowCode(), row.getDsScheduleId(), row.getDsInstanceId());
     }
 
     private RuntimeException uncertain(FullSyncWizardDO row, RuntimeException failure) {
@@ -918,10 +935,14 @@ public class FullSyncWizardService {
                         "DolphinScheduler 拒绝了本次操作（错误码 " + rejection + "），任务已按调度器的当前状态恢复");
             } catch (RuntimeException unreadable) {
                 // 读不到远端状态时仍按结果未知处理。
+                log.warn("[fullsync] 被拒绝的操作无法按远端状态恢复 wizard={} request={} reason={}",
+                        row.getId(), row.getSubmitRequestId(), reason(unreadable));
             }
         }
-        // 外部错误可能回显任务参数，仅保留异常类别，禁止自动重试未知操作。
-        String message = "运行控制结果待核对：" + failure.getClass().getSimpleName();
+        // 禁止自动重试结果未知的操作。
+        String message = StrUtil.sub("运行控制结果待核对：" + reason(failure), 0, 500);
+        log.warn("[fullsync] 运行控制结果待核对 wizard={} request={} reason={}",
+                row.getId(), row.getSubmitRequestId(), reason(failure));
         transactionTemplate.executeWithoutResult(status -> {
             var current = requireForUpdate(row.getId());
             requireOperation(current, row, STATUS_SUBMITTING);
@@ -933,6 +954,29 @@ public class FullSyncWizardService {
             mapper.updateById(current);
         });
         return exception(FULL_SYNC_WIZARD_DS_CONTROL_FAILED, message);
+    }
+
+    /**
+     * 失败原因的可展示形式，用于任务上的错误说明和服务日志。
+     *
+     * <p>只有本模块自己写的说明可以原样使用；外部系统的错误可能回显连接地址或任务参数，
+     * 只保留异常类别和 DS 的错误码。</p>
+     */
+    private static String reason(RuntimeException failure) {
+        if (failure instanceof ServiceException || failure instanceof FullSyncDsRuntime.Unconfirmed) {
+            return failure.getMessage();
+        }
+        Integer code = FullSyncDsRuntime.rejectionCode(failure);
+        return kinds(failure) + (code == null ? "" : "（DS 错误码 " + code + "）");
+    }
+
+    /** 异常及其原因的类别，足以区分超时、连接失败和被拒绝，不含任何消息原文。 */
+    private static String kinds(Throwable failure) {
+        var names = new ArrayList<String>();
+        for (Throwable cause = failure; cause != null && names.size() < 5; cause = cause.getCause()) {
+            names.add(cause.getClass().getSimpleName());
+        }
+        return String.join(" <- ", names);
     }
 
     private void requireOperation(FullSyncWizardDO current, FullSyncWizardDO row, String expectedStatus) {

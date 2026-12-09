@@ -56,6 +56,9 @@ const columns = computed(() => [
   { title: '本次提供', key: 'supplied', width: 90, align: 'center' as const },
   { title: '参数值', key: 'value', width: 240 },
 ]);
+function setSupplied(name: string | undefined, value: boolean) {
+  if (name) supplied.value[name] = value;
+}
 function asItem(record: unknown) {
   return record as DataforgeEtlApi.ParamItem;
 }
@@ -203,7 +206,7 @@ defineExpose({ open, openPreview, close });
               v-if="record.name"
               :checked="supplied[record.name]"
               aria-label="本次提供"
-              @update:checked="(value) => (supplied[record.name] = value)"
+              @update:checked="(value) => setSupplied(record.name, value)"
             />
           </template>
           <template v-else-if="column.key === 'value'">

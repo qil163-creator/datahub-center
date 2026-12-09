@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Consumer;
 
 /** 以向导冻结的受管身份调用 DolphinScheduler。 */
 @Component
@@ -39,6 +38,10 @@ class FullSyncDsRuntime {
     static final String STREAM_RUN_PARAM = "full_sync_run";
     static final String STREAM_BASE_PARAM = "full_sync_base";
     private static final Set<String> FINISHED_STATES = Set.of("SUCCESS", "FAILURE", "STOP", "KILL");
+    /** 各版本 DS 都能按其筛选的结束状态；KILL 只有旧版本才有，不参与计数。 */
+    private static final List<String> COUNTED_FINAL_STATES = List.of("SUCCESS", "FAILURE", "STOP");
+    /** 逐页读实例时列表发生移动（新实例被触发）后的总尝试次数。 */
+    private static final int HISTORY_ATTEMPTS = 3;
 
     @Resource
     private DolphinSchedulerClient client;
@@ -53,7 +56,7 @@ class FullSyncDsRuntime {
                 .getJSONObject("data");
         Long workflowCode = data == null ? null : data.getLong("code");
         if (workflowCode == null || workflowCode <= 0) {
-            throw new IllegalStateException("DS 未返回工作流编码");
+            throw new Unconfirmed("DS 未返回工作流编码");
         }
         return workflowCode;
     }
@@ -74,7 +77,7 @@ class FullSyncDsRuntime {
         var codes = checked(client.taskDefinition().genTaskCodeList(row.getDsProjectCode(), nodes.size()))
                 .getJSONArray("data");
         if (codes == null || codes.size() != nodes.size()) {
-            throw new IllegalStateException("DS 未返回完整节点编码");
+            throw new Unconfirmed("DS 未返回完整节点编码");
         }
         // 实时同步的失败重试由 Zeta 在作业内从断点恢复；DS 重跑节点只会重复提交，所以节点不重试，
         // 并用串行抛弃保证同一任务不会并行出现两个守护实例。
@@ -97,7 +100,7 @@ class FullSyncDsRuntime {
                 row.getDsProjectCode(), name, null, null, 1, WORKFLOW_LOOKUP_SIZE)).getJSONObject("data");
         var items = data == null ? null : data.getJSONArray("totalList");
         if (items == null) {
-            throw new IllegalStateException("DS 工作流查询缺少分页数据");
+            throw new Unconfirmed("DS 工作流查询缺少分页数据");
         }
         var matches = items.stream().map(JSONObject::new).filter(item -> name.equals(item.getStr("name"))).toList();
         // 一页没有装满才说明看全了模糊匹配的结果。
@@ -105,7 +108,7 @@ class FullSyncDsRuntime {
             return null;
         }
         if (matches.size() != 1 || matches.getFirst().getLong("code", 0L) <= 0) {
-            throw new IllegalStateException("DS 工作流身份尚未确认");
+            throw new Unconfirmed("DS 工作流身份尚未确认");
         }
         return matches.getFirst().getLong("code");
     }
@@ -122,7 +125,7 @@ class FullSyncDsRuntime {
     boolean matchesWorkflowPlan(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
         String name = workflowByCode(row).getStr("name");
         if (name == null || name.isBlank()) {
-            throw new IllegalStateException("DS 工作流版本名称不可核验");
+            throw new Unconfirmed("DS 工作流版本名称不可核验");
         }
         return workflowName(row, config).equals(name);
     }
@@ -132,7 +135,7 @@ class FullSyncDsRuntime {
                 row.getDsProjectCode(), row.getDsWorkflowCode())).getJSONObject("data");
         var workflow = data == null ? null : data.getJSONObject("workflowDefinition");
         if (row.getDsWorkflowCode() == null || workflow == null || !row.getDsWorkflowCode().equals(workflow.getLong("code"))) {
-            throw new IllegalStateException("DS 工作流身份不可核验");
+            throw new Unconfirmed("DS 工作流身份不可核验");
         }
         return workflow;
     }
@@ -145,19 +148,17 @@ class FullSyncDsRuntime {
                 row.getDsProjectCode(), row.getDsWorkflowCode(), null, 1, 2)).getJSONObject("data");
         var items = data == null ? null : data.getJSONArray("totalList");
         if (items == null || items.size() > 1 || data.getInt("total", items.size()) > 1) {
-            throw new IllegalStateException("DS 调度状态不唯一");
+            throw new Unconfirmed("DS 调度状态不唯一");
         }
         if (items.isEmpty()) {
-            if (row.getDsScheduleId() != null) {
-                throw new IllegalStateException("DS 调度身份不可核验");
-            }
+            // 包括平台记过调度编号、但调度已被人在 DS 上删除的情况：按没有调度处理，下次启用时重新创建。
             return new Schedule(null, false);
         }
         var schedule = items.getJSONObject(0);
         Integer id = schedule.getInt("id");
         if (id == null || id <= 0 || !Objects.equals(row.getDsWorkflowCode(), schedule.getLong("workflowDefinitionCode"))
                 || row.getDsScheduleId() != null && !row.getDsScheduleId().equals(id)) {
-            throw new IllegalStateException("DS 调度身份不可核验");
+            throw new Unconfirmed("DS 调度身份不可核验");
         }
         return new Schedule(id, online(schedule.getStr("releaseState")));
     }
@@ -167,7 +168,7 @@ class FullSyncDsRuntime {
         var data = checked(client.schedule().createSchedule(row.getDsProjectCode(), request)).getJSONObject("data");
         Integer id = data == null ? null : data.getInt("id");
         if (id == null || id <= 0) {
-            throw new IllegalStateException("DS 未返回调度编号");
+            throw new Unconfirmed("DS 未返回调度编号");
         }
         return id;
     }
@@ -215,7 +216,7 @@ class FullSyncDsRuntime {
                 .getJSONArray("data");
         Long id = ids == null || ids.size() != 1 ? null : ids.getLong(0);
         if (id == null || id <= 0 || id > Integer.MAX_VALUE) {
-            throw new IllegalStateException("DS 未返回有效的唯一实例编号");
+            throw new Unconfirmed("DS 未返回有效的唯一实例编号");
         }
         return id.intValue();
     }
@@ -231,15 +232,14 @@ class FullSyncDsRuntime {
     /** 暂停中的旧实例仍可恢复，也必须阻止编辑或再次启动。 */
     List<ActiveInstance> activeInstances(FullSyncWizardDO row) {
         var active = new ArrayList<ActiveInstance>();
-        visitInstances(row, instance -> {
-            String state = instance.getStr("state");
-            if (state == null || state.isBlank()) {
-                throw new IllegalStateException("DS 实例状态不可核验");
+        for (var instance : history(row, true)) {
+            if (instance.state() == null || instance.state().isBlank()) {
+                throw new Unconfirmed("DS 实例状态不可核验");
             }
-            if (!FINISHED_STATES.contains(state)) {
-                active.add(new ActiveInstance(instance.getInt("id"), state));
+            if (!FINISHED_STATES.contains(instance.state())) {
+                active.add(new ActiveInstance(instance.id(), instance.state()));
             }
-        });
+        }
         return active;
     }
 
@@ -257,24 +257,18 @@ class FullSyncDsRuntime {
 
     /** 按本工作流的实例列表判断指定实例的结局；别的工作流的实例和已被清理的实例都算 MISSING。 */
     LastRun lastRun(FullSyncWizardDO row, int instanceId) {
-        var states = new ArrayList<String>(1);
-        visitInstances(row, instance -> {
-            if (!Objects.equals(instance.getInt("id"), instanceId)) {
-                return;
-            }
-            String state = instance.getStr("state");
-            if (state == null || state.isBlank()) {
-                throw new IllegalStateException("DS 实例状态不可核验");
-            }
-            states.add(state);
-        });
-        if (states.isEmpty()) {
+        var listed = history(row, false).stream().filter(instance -> instance.id() == instanceId).findFirst();
+        if (listed.isEmpty()) {
             return LastRun.MISSING;
         }
-        if ("SUCCESS".equals(states.getFirst())) {
+        String state = listed.get().state();
+        if (state == null || state.isBlank()) {
+            throw new Unconfirmed("DS 实例状态不可核验");
+        }
+        if ("SUCCESS".equals(state)) {
             return LastRun.SUCCEEDED;
         }
-        return FINISHED_STATES.contains(states.getFirst()) ? LastRun.UNSUCCESSFUL : LastRun.ACTIVE;
+        return FINISHED_STATES.contains(state) ? LastRun.UNSUCCESSFUL : LastRun.ACTIVE;
     }
 
     void stop(FullSyncWizardDO row, int instanceId) {
@@ -285,57 +279,133 @@ class FullSyncDsRuntime {
         return Boolean.TRUE.equals(config.getErrorContinue()) ? "CONTINUE" : "END";
     }
 
-    private void visitInstances(FullSyncWizardDO row, Consumer<JSONObject> visit) {
-        var seen = new HashSet<Integer>();
-        Long total = null;
-        for (int page = 1; ; page++) {
-            var query = new QueryWorkflowInstanceListRequest().setWorkflowDefinitionCode(row.getDsWorkflowCode())
-                    .setPageNo(page).setPageSize(INSTANCE_PAGE_SIZE);
-            var data = checked(client.workflowInstance().queryWorkflowInstanceList(row.getDsProjectCode(), query))
-                    .getJSONObject("data");
-            var items = data == null ? null : data.getJSONArray("totalList");
-            if (items == null) {
-                throw new IllegalStateException("DS 实例查询未返回分页结果");
-            }
-            Long pageTotal = data.getLong("total");
-            if (page > 1 && !Objects.equals(total, pageTotal)) {
-                throw new IllegalStateException("DS 实例列表已变化，请重新核对");
-            }
-            total = pageTotal;
-            for (Object item : items) {
-                var instance = new JSONObject(item);
-                Integer id = instance.getInt("id");
-                Long code = instance.getLong("workflowDefinitionCode");
-                if (id == null || id <= 0 || code == null || !seen.add(id)) {
-                    throw new IllegalStateException("DS 实例身份或分页不可核验");
+    /** 实例列表里属于本工作流的一行；requested 表示它带着当前这次操作的关联编号。 */
+    private record Listed(int id, String state, boolean requested) {
+    }
+
+    /** 一页实例：ids 是 DS 返回的全部行，unsettled 是其中状态不在可计数结束状态里的行数，两者都含不属于本工作流的行。 */
+    private record InstancePage(List<Integer> ids, List<Listed> owned, int unsettled, Long total) {
+    }
+
+    /** 读实例期间列表发生了移动，重新读一遍即可。 */
+    private static final class HistoryMoved extends Unconfirmed {
+
+        HistoryMoved() {
+            super("DS 实例列表已变化，请重新核对");
+        }
+    }
+
+    /**
+     * 本工作流的实例。
+     *
+     * @param unfinishedOnly 调用方只关心还没结束的实例：历史超过一页时，先用按状态的计数证明第一页之外全部已结束，
+     *                       证明成立就不再往后读；此时返回的只有第一页，不能用来查找某个具体的旧实例
+     */
+    private List<Listed> history(FullSyncWizardDO row, boolean unfinishedOnly) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return readHistory(row, unfinishedOnly);
+            } catch (HistoryMoved moved) {
+                if (attempt >= HISTORY_ATTEMPTS) {
+                    throw moved;
                 }
-                if (code.equals(row.getDsWorkflowCode())) {
-                    visit.accept(instance);
-                }
-            }
-            if (total != null && seen.size() == total || total == null && items.size() < INSTANCE_PAGE_SIZE) {
-                return;
-            }
-            if (items.size() != INSTANCE_PAGE_SIZE || total != null && seen.size() > total) {
-                throw new IllegalStateException("DS 实例分页数量不可核验");
             }
         }
     }
 
+    private List<Listed> readHistory(FullSyncWizardDO row, boolean unfinishedOnly) {
+        var seen = new HashSet<Integer>();
+        var owned = new ArrayList<Listed>();
+        Long total = null;
+        for (int page = 1; ; page++) {
+            var listed = instancePage(row, null, page, INSTANCE_PAGE_SIZE);
+            if (page > 1 && !Objects.equals(total, listed.total())) {
+                throw new HistoryMoved();
+            }
+            total = listed.total();
+            for (Integer id : listed.ids()) {
+                if (!seen.add(id)) {
+                    // 新实例插到前面时，上一页的末尾会在这一页再出现一次。
+                    throw new HistoryMoved();
+                }
+            }
+            owned.addAll(listed.owned());
+            if (total != null && seen.size() == total || total == null && listed.ids().size() < INSTANCE_PAGE_SIZE) {
+                return owned;
+            }
+            if (listed.ids().size() != INSTANCE_PAGE_SIZE || total != null && seen.size() > total) {
+                throw new Unconfirmed("DS 实例分页数量不可核验");
+            }
+            if (page == 1 && unfinishedOnly && total != null && restIsFinished(row, total, listed.unsettled())) {
+                return owned;
+            }
+        }
+    }
+
+    /**
+     * 第一页之外的实例是否全部已结束：各结束状态的实例数加上第一页上其余的实例，正好等于总数。
+     *
+     * <p>计数对不上、DS 不支持按状态筛选或期间总数有变化时返回 false，由调用方逐页核对，结论不会因此出错。</p>
+     */
+    private boolean restIsFinished(FullSyncWizardDO row, long total, int unsettledOnFirstPage) {
+        try {
+            long finished = 0;
+            for (String state : COUNTED_FINAL_STATES) {
+                Long count = instancePage(row, state, 1, 1).total();
+                if (count == null) {
+                    return false;
+                }
+                finished += count;
+            }
+            return finished + unsettledOnFirstPage == total
+                    && Objects.equals(instancePage(row, null, 1, 1).total(), total);
+        } catch (RuntimeException unsupported) {
+            return false;
+        }
+    }
+
+    private InstancePage instancePage(FullSyncWizardDO row, String state, int pageNo, int pageSize) {
+        var query = new QueryWorkflowInstanceListRequest().setWorkflowDefinitionCode(row.getDsWorkflowCode())
+                .setStateType(state).setPageNo(pageNo).setPageSize(pageSize);
+        var data = checked(client.workflowInstance().queryWorkflowInstanceList(row.getDsProjectCode(), query))
+                .getJSONObject("data");
+        var items = data == null ? null : data.getJSONArray("totalList");
+        if (items == null) {
+            throw new Unconfirmed("DS 实例查询未返回分页结果");
+        }
+        var ids = new ArrayList<Integer>(items.size());
+        var owned = new ArrayList<Listed>(items.size());
+        int unsettled = 0;
+        for (Object item : items) {
+            var instance = new JSONObject(item);
+            Integer id = instance.getInt("id");
+            Long code = instance.getLong("workflowDefinitionCode");
+            if (id == null || id <= 0 || code == null) {
+                throw new Unconfirmed("DS 实例身份或分页不可核验");
+            }
+            ids.add(id);
+            String instanceState = instance.getStr("state");
+            if (!COUNTED_FINAL_STATES.contains(String.valueOf(instanceState))) {
+                unsettled++;
+            }
+            if (code.equals(row.getDsWorkflowCode())) {
+                owned.add(new Listed(id, instanceState, requestedBy(row, instance)));
+            }
+        }
+        return new InstancePage(ids, owned, unsettled, data.getLong("total"));
+    }
+
+    private static boolean requestedBy(FullSyncWizardDO row, JSONObject instance) {
+        JSONArray params = instance.getJSONArray("globalParams");
+        return params != null && params.stream().map(JSONObject::new).anyMatch(param ->
+                RUN_PARAM.equals(param.getStr("prop")) && Objects.equals(row.getSubmitRequestId(), param.getStr("value")));
+    }
+
     Integer findTriggeredInstance(FullSyncWizardDO row) {
-        var matches = new ArrayList<Integer>(1);
-        visitInstances(row, instance -> {
-            JSONArray params = instance.getJSONArray("globalParams");
-            if (params == null || params.stream().map(JSONObject::new).noneMatch(param ->
-                    RUN_PARAM.equals(param.getStr("prop"))
-                            && Objects.equals(row.getSubmitRequestId(), param.getStr("value")))) {
-                return;
-            }
-            if (!matches.isEmpty()) {
-                throw new IllegalStateException("DS 实例身份不唯一");
-            }
-            matches.add(instance.getInt("id"));
-        });
+        var matches = history(row, false).stream().filter(Listed::requested).map(Listed::id).toList();
+        if (matches.size() > 1) {
+            throw new Unconfirmed("DS 实例身份不唯一");
+        }
         return matches.isEmpty() ? null : matches.getFirst();
     }
 
@@ -343,13 +413,21 @@ class FullSyncDsRuntime {
         return properties.getEngineEnvironmentCodes().getOrDefault(engine, properties.getEnvironmentCode());
     }
 
+    /** 本模块自己写的失败说明：不含外部系统返回的内容，可以展示给用户，也可以写入日志。 */
+    static class Unconfirmed extends IllegalStateException {
+
+        Unconfirmed(String message) {
+            super(message);
+        }
+    }
+
     /** DS 返回了明确的失败回执：请求没有被执行，不存在稍后才生效的可能。 */
-    private static final class Rejected extends IllegalStateException {
+    private static final class Rejected extends Unconfirmed {
 
         private final int code;
 
         Rejected(int code) {
-            super("DS 拒绝了操作");
+            super("DS 拒绝了操作（错误码 " + code + "）");
             this.code = code;
         }
     }
@@ -366,7 +444,7 @@ class FullSyncDsRuntime {
     private static JSONObject checked(JSONObject response) {
         Integer code = response == null ? null : response.getInt("code");
         if (code == null) {
-            throw new IllegalStateException("DS 操作未获得成功回执");
+            throw new Unconfirmed("DS 操作未获得成功回执");
         }
         if (code != 0) {
             throw new Rejected(code);
@@ -378,7 +456,7 @@ class FullSyncDsRuntime {
         return switch (String.valueOf(state)) {
             case "ONLINE" -> true;
             case "OFFLINE" -> false;
-            default -> throw new IllegalStateException("DS 返回未识别的上线状态");
+            default -> throw new Unconfirmed("DS 返回未识别的上线状态");
         };
     }
 }

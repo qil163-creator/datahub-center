@@ -8,7 +8,7 @@ import { IconifyIcon } from '@vben/icons';
 import { useAccessStore, useUserStore } from '@vben/stores';
 import { formatDateTime } from '@vben/utils';
 
-import { Button, Drawer, Modal, Table } from 'antdv-next';
+import { Alert, Button, Drawer, Modal, Table } from 'antdv-next';
 
 import { getEtlGrantAuditPage } from '#/api/supply/app';
 
@@ -151,6 +151,12 @@ onBeforeUnmount(reset);
     destroy-on-hidden
     @close="emit('close')"
   >
+    <Alert
+      class="mb-3"
+      type="info"
+      show-icon
+      message="历史状态不等于当前授权，此处不能恢复权限。"
+    />
     <Table
       class="supply-font-table"
       :columns="columns"

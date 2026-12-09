@@ -371,8 +371,7 @@ defineExpose({ validate });
                 ?.bucketMode === 'FIXED'
                 ? `${getTableMapping(modelValue, record.originalName).dorisOptions?.bucketCount} 桶`
                 : '自动分桶'
-            }}</span
-          >
+            }}</span>
           <span v-else class="text-xs">默认</span>
         </template>
         <template v-else-if="column.key === 'replication'">

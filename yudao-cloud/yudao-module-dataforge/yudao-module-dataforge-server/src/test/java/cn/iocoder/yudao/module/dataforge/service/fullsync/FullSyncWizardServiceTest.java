@@ -31,6 +31,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -1000,6 +1002,109 @@ class FullSyncWizardServiceTest {
         assertEquals("SUBMITTED", stored.get().getStatus());
 
         assertEquals(12, service.run(9L, confirmed).getDsInstanceId());
+    }
+
+    @Test
+    void changedRunConfigurationPointsToRepublishingInsteadOfCreatingANewTask() {
+        when(mapper.selectById(9L)).thenReturn(published(cronConfig()), published(realtimeConfig()));
+        when(planCompiler.compile(eq(9L), any())).thenReturn(
+                new FullSyncPlanCompiler.Plan(100L, "default", "datahub", -1L, List.of(), "changed", true),
+                new FullSyncPlanCompiler.Plan(100L, "default", "datahub", -1L, List.of(), "changed", true, true, null));
+
+        var batch = assertThrows(ServiceException.class, () -> service.run(9L, command(2L, null)));
+        var stream = assertThrows(ServiceException.class, () -> service.stream(9L, command(2L, true)));
+
+        for (var failure : List.of(batch, stream)) {
+            assertTrue(failure.getMessage().contains("取消发布"), failure.getMessage());
+            assertFalse(failure.getMessage().contains("新建"), failure.getMessage());
+        }
+        assertTrue(stream.getMessage().contains("重新同步"), stream.getMessage());
+    }
+
+    @Test
+    void cronIsCheckedByTheRulesOfTheSchedulerThatRunsIt() {
+        var row = draft();
+        when(mapper.lock(9L)).thenReturn(row);
+        when(mapper.selectById(9L)).thenReturn(row);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(4);
+        request.setExpectedRevision(2L);
+
+        // DolphinScheduler 按 Quartz 执行：可以带年份，日和星期必须有一个写成 ?。
+        for (String accepted : List.of("0 0 3 * * ?", "0 0 3 ? * MON-FRI", "0 0 3 * * ? 2030")) {
+            var config = cronConfig();
+            config.setCron(accepted);
+            request.setConfig(config);
+            assertDoesNotThrow(() -> service.saveStep(9L, request), accepted);
+        }
+        for (String refused : List.of("0 0 3 * * *", "@daily", "0 3 * * ?", "0 0 3 * * ? 2030 1")) {
+            var config = cronConfig();
+            config.setCron(refused);
+            request.setConfig(config);
+            assertThrows(ServiceException.class, () -> service.saveStep(9L, request), refused);
+        }
+    }
+
+    @Test
+    void unknownOutcomeKeepsOurOwnExplanationButNeverTextReturnedByAnExternalSystem() {
+        var stored = store(published(cronConfig()));
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(true));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.createSchedule(any(), any(), any()))
+                .thenThrow(new FullSyncDsRuntime.Unconfirmed("DS 未返回调度编号"))
+                .thenThrow(new IllegalStateException("jdbc:mysql://10.0.0.8/app?password=hunter2"));
+
+        var explained = assertThrows(ServiceException.class, () -> service.schedule(9L, command(2L, true)));
+        assertTrue(explained.getMessage().contains("DS 未返回调度编号"), explained.getMessage());
+        assertTrue(stored.get().getLastError().contains("DS 未返回调度编号"), stored.get().getLastError());
+
+        stored.set(published(cronConfig()));
+        var foreign = assertThrows(ServiceException.class, () -> service.schedule(9L, command(2L, true)));
+        assertEquals("UNKNOWN", stored.get().getStatus());
+        assertFalse(foreign.getMessage().contains("hunter2"));
+        assertFalse(stored.get().getLastError().contains("hunter2"));
+        assertTrue(stored.get().getLastError().contains("IllegalStateException"), stored.get().getLastError());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void failedControlOperationLeavesATraceInTheServerLogWithoutExternalText(CapturedOutput output) {
+        store(published(cronConfig()));
+        when(planCompiler.compile(eq(9L), any())).thenReturn(batchPlan(true));
+        when(runtime.online(any())).thenReturn(true);
+        when(runtime.findSchedule(any())).thenReturn(new FullSyncDsRuntime.Schedule(null, false));
+        when(runtime.createSchedule(any(), any(), any())).thenThrow(new IllegalStateException(
+                "POST failed password=hunter2", new java.net.SocketTimeoutException("Read timed out")));
+
+        assertThrows(ServiceException.class, () -> service.schedule(9L, command(2L, true)));
+
+        String log = output.getAll();
+        assertTrue(log.contains("wizard=9"), log);
+        assertTrue(log.contains("SCHEDULE_ON"), log);
+        // 能看出是超时还是被拒绝，但不带外部系统返回的原文。
+        assertTrue(log.contains("SocketTimeoutException"), log);
+        assertFalse(log.contains("hunter2"), log);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void validationThatCannotReadMetadataIsLoggedWithTheTaskAndTheKindOfFailure(CapturedOutput output) {
+        var row = draft();
+        var config = config();
+        config.setExecutionMethod("MANUAL");
+        row.setConfigJson(JsonUtils.toJsonString(config));
+        when(mapper.selectById(9L)).thenReturn(row);
+        when(planCompiler.compile(eq(9L), any())).thenThrow(new IllegalStateException(
+                "connect failed password=hunter2", new java.net.ConnectException("Connection refused")));
+
+        var result = service.validate(9L);
+
+        assertFalse(result.getValid());
+        String log = output.getAll();
+        assertTrue(log.contains("wizard=9"), log);
+        assertTrue(log.contains("ConnectException"), log);
+        assertFalse(log.contains("hunter2"), log);
     }
 
     /** 模拟后端进程在请求处理中途被终止：不是业务代码会捕获的异常。 */

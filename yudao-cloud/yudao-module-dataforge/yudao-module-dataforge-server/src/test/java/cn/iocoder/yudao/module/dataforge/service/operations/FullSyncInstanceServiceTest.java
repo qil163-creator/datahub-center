@@ -22,6 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import static cn.iocoder.yudao.module.dataforge.service.fullsync.FullSyncWizardService.EXECUTION_MODE_DOLPHIN_SEATUNNEL;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -194,6 +195,53 @@ class FullSyncInstanceServiceTest {
 
         var failure = assertThrows(ServiceException.class, () -> service.stop(17L, 8));
         assertTrue(failure.getMessage().contains("刷新实例状态"));
+    }
+
+    @Test
+    void failedTablesAreShownFirstAndTablesLeftOutAreCounted() {
+        stubOwnedInstance("FAILURE");
+        stubTasks(30, 28);
+        when(logs.queryLogPage(anyInt(), anyInt(), eq(200))).thenAnswer(call -> {
+            int cursor = call.getArgument(1);
+            return cursor == 0 ? new TaskLogPage("log of table " + call.getArgument(0) + "\n", 1, 1, true, false)
+                    : new TaskLogPage("", 0, cursor, false, false);
+        });
+
+        String message = service.log(17L, 8).message();
+
+        assertTrue(message.contains("表28（失败）"), message);
+        assertTrue(message.contains("log of table 28"), message);
+        assertTrue(message.indexOf("表28") < message.indexOf("表1（成功）"), message);
+        // 排不进展示额度的只会是成功的表，并说明还有多少没有展示。
+        assertFalse(message.contains("表30"), message);
+        assertTrue(message.matches("(?s).*另有 \\d+ 个节点未展示.*"), message);
+    }
+
+    @Test
+    void oneLongLogDoesNotUseUpTheBudgetOfTheOtherTables() {
+        stubOwnedInstance("SUCCESS");
+        stubTasks(12, -1);
+        // 每个节点的日志都很长，永远还有下一页。
+        when(logs.queryLogPage(anyInt(), anyInt(), eq(200))).thenAnswer(call -> new TaskLogPage(
+                "log of table " + call.getArgument(0) + "\n", 200, call.<Integer>getArgument(1) + 200, true, false));
+
+        String message = service.log(17L, 8).message();
+
+        for (int table = 1; table <= 12; table++) {
+            assertTrue(message.contains("log of table " + table + "\n"), "表" + table);
+        }
+    }
+
+    /** 实例下有 count 个表节点，编号从 1 开始；failed 指定哪一个失败，其余成功。 */
+    private void stubTasks(int count, int failed) {
+        var tasks = new StringBuilder();
+        for (int id = 1; id <= count; id++) {
+            tasks.append(id == 1 ? "" : ",").append("""
+                    {"id":%d,"projectCode":123,"workflowInstanceId":8,"name":"表%d","state":"%s"}"""
+                    .formatted(id, id, id == failed ? "FAILURE" : "SUCCESS"));
+        }
+        when(workflows.queryTaskListByWorkflowInstanceId(123L, 8)).thenReturn(JSONUtil.parseObj(
+                "{\"code\":0,\"data\":{\"taskList\":[" + tasks + "]}}"));
     }
 
     private void stubOwnedInstance(String state) {

@@ -23,6 +23,8 @@ import { handleTree } from '@vben/utils';
 import {
   Alert,
   Button,
+  Form,
+  FormItem,
   Input,
   message,
   Modal,
@@ -923,74 +925,97 @@ const tableTypeOptions = [
       :mask-closable="!batchApplying"
       @ok="applyBatch"
     >
-      <div class="asset-register__batch">
-        <p>仅应用您在此处选择的属性，留空的项将保持原资产的配置不变。</p>
-
-        <label v-if="assetType === 1">表类型<Select
+      <Form
+        class="asset-register__batch"
+        :label-col="{ style: { width: '110px' } }"
+        :wrapper-col="{ style: { flex: '1 1 0' } }"
+      >
+        <FormItem v-if="assetType === 1" label="表类型">
+          <Select
             :value="batch.tableType"
             :options="tableTypeOptions"
             :disabled="batchApplying"
             allow-clear
             placeholder="-- 不修改 --"
             @change="(value) => changeBatch('tableType', value)"
-        /></label>
-        <label v-if="assetType === 1">数仓分层<Select
+          />
+        </FormItem>
+        <FormItem v-if="assetType === 1" label="数仓分层">
+          <Select
             v-model:value="batch.layer"
             :options="layerOptions(batchContext)"
             :disabled="batchApplying || batchLoading"
             allow-clear
             placeholder="-- 不修改 --"
-        /></label>
-        <label>业务板块<Select
+          />
+        </FormItem>
+        <FormItem label="业务板块">
+          <Select
             :value="batch.dataDomainId"
             :options="domainOptions"
             :disabled="batchApplying"
             allow-clear
             placeholder="-- 不修改 --"
             @change="(value) => changeBatch('dataDomainId', value)"
-        /></label>
-        <label>主题域<Select
+          />
+        </FormItem>
+        <FormItem label="主题域">
+          <Select
             :value="batch.subjectDomainId"
             :options="subjectOptions(batchContext, batch.dataDomainId)"
             :disabled="batchApplying || batchLoading"
             allow-clear
             placeholder="-- 不修改 --"
             @change="(value) => changeBatch('subjectDomainId', value)"
-        /></label>
-        <label
+          />
+        </FormItem>
+        <FormItem
           v-if="
             assetType === 1 && ['DIM', 'DWD'].includes(batch.tableType || '')
           "
-          >业务实体<Select
+          label="业务实体"
+        >
+          <Select
             v-model:value="batch.entityId"
             :options="idOptions(batchContext.entities)"
             :disabled="batchApplying || batchLoading || !batch.dataDomainId"
             allow-clear
             placeholder="-- 不修改 --"
-        /></label>
-        <label v-if="assetType === 1 && batch.tableType === 'DWS'">统计粒度<Select
+          />
+        </FormItem>
+        <FormItem
+          v-if="assetType === 1 && batch.tableType === 'DWS'"
+          label="统计粒度"
+        >
+          <Select
             v-model:value="batch.granularityEntityIds"
             :options="idOptions(batchContext.granularities)"
             mode="multiple"
             :disabled="batchApplying || batchLoading || !batch.subjectDomainId"
             allow-clear
             placeholder="-- 不修改 --"
-        /></label>
-        <label v-if="assetType === 1">数据时效<Select
+          />
+        </FormItem>
+        <FormItem v-if="assetType === 1" label="数据时效">
+          <Select
             v-model:value="batch.updateCycle"
             :options="timeEffectOptions"
             :disabled="batchApplying"
             allow-clear
             placeholder="-- 不修改 --"
-        /></label>
-        <label v-if="assetType === 1">表命名规范<Select
+          />
+        </FormItem>
+        <FormItem v-if="assetType === 1" label="表命名规范">
+          <Select
             v-model:value="batch.nameCase"
             :options="namingCaseOptions"
             :disabled="batchApplying"
             allow-clear
             placeholder="-- 不修改 --"
-        /></label>
-        <label>资产分类<TreeSelect
+          />
+        </FormItem>
+        <FormItem label="资产分类">
+          <TreeSelect
             v-model:value="batch.categoryId"
             :tree-data="categoryTree"
             :field-names="{
@@ -1002,21 +1027,25 @@ const tableTypeOptions = [
             tree-default-expand-all
             allow-clear
             placeholder="-- 不修改 --"
-        /></label>
-        <label v-if="assetType === 1">表名更新方式<RadioGroup
+          />
+        </FormItem>
+        <FormItem v-if="assetType === 1" label="表名更新方式">
+          <RadioGroup
             v-model:value="batch.tableNameUpdateMode"
             :disabled="batchApplying"
             :options="[
               { value: 0, label: '保留自定义表名' },
               { value: 1, label: '按规则重新生成' },
             ]"
-        /></label>
-        <small v-if="assetType === 1">{{
-          batch.tableNameUpdateMode === 0
-            ? '已自定义名称保持不变，仅更新未自定义的表名称。'
-            : '将根据规则重新生成所有表的表名称，并覆盖已手动修改的名称。'
-        }}</small>
-      </div>
+          />
+        </FormItem>
+        <Alert
+          v-if="assetType === 1 && batch.tableNameUpdateMode === 1"
+          type="warning"
+          show-icon
+          message="将按规则重新生成所有表名称，并覆盖已手动修改的名称。"
+        />
+      </Form>
     </Modal>
   </Page>
 </template>
@@ -1138,43 +1167,20 @@ const tableTypeOptions = [
 }
 
 .asset-register__batch {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  padding: 20px;
+  padding: 20px 20px 0;
 }
 
 .asset-register__error {
   color: hsl(var(--destructive)) !important;
 }
 
-.asset-register__batch > p {
-  margin: 0;
-  font-size: var(--datahub-popup-help-font-size);
-  color: hsl(var(--muted-foreground));
-}
-
-.asset-register__batch > small {
-  padding-left: 110px;
-  font-size: var(--datahub-popup-help-font-size);
-  color: hsl(var(--muted-foreground));
-}
-
 .asset-register__table :deep(.asset-register__source) {
   text-align: left;
 }
 
-.asset-register__batch label {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  text-align: right;
-}
-
 .asset-register__batch :deep(.ant-select),
 .asset-register__batch :deep(.ant-tree-select) {
-  flex: 1;
-  min-width: 0;
+  width: 100%;
 }
 
 @media (width <= 900px) {

@@ -60,11 +60,6 @@ const loadError = ref('');
 let revision = 0;
 
 const steps = ['选择数据连接类型', '填写连接信息', '测试连接并保存'];
-const hints = [
-  '第一步：请选择要接入的数据连接类型。您可以通过左侧分类浏览或在搜索框中输入关键词快速查找。',
-  '第二步：填写数据连接的访问信息，确认主机、账号及数据库等配置。',
-  '第三步：核对连接信息并测试连接，确认后保存。',
-];
 const nextDisabled = computed(
   () =>
     moving.value ||
@@ -200,7 +195,6 @@ onBeforeUnmount(reset);
   <Modal title="新增连接信息" class="w-[1240px] max-w-[calc(100vw-32px)]">
     <div class="connection-wizard" data-testid="connection-wizard">
       <ConnectionSteps :step="step" :steps="steps" label="新增数据连接步骤" />
-      <p class="connection-wizard__hint">{{ hints[step] }}</p>
       <section
         v-show="step === 0"
         class="connection-wizard__body"
@@ -311,13 +305,6 @@ onBeforeUnmount(reset);
   --connection-inactive: hsl(var(--muted));
 }
 
-.connection-wizard__hint {
-  flex-shrink: 0;
-  margin: 0;
-  font-size: var(--datahub-popup-help-font-size, 12px);
-  line-height: 22px;
-}
-
 .connection-wizard__body {
   display: flex;
   flex: 1;
@@ -363,10 +350,6 @@ onBeforeUnmount(reset);
     gap: 12px;
     max-height: calc(100dvh - 180px);
     padding: 12px 12px 0;
-  }
-
-  .connection-wizard__hint {
-    line-height: 20px;
   }
 
   .connection-wizard__footer {

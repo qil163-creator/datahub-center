@@ -13,10 +13,11 @@ import { useAccessStore } from '@vben/stores';
 import { formatDateTime } from '@vben/utils';
 
 import {
-  Alert,
   Button,
   DateRangePicker,
   Drawer,
+  Form,
+  FormItem,
   Input,
   message,
   Modal,
@@ -234,32 +235,33 @@ defineExpose({ open, close });
     :title="`补数据 · ${task?.name ?? ''}`"
     @close="close"
   >
-    <Alert
-      class="mb-3"
-      type="info"
-      show-icon
-      message="按业务日期逐日重跑任务当前保存版本"
+    <Form
+      class="backfill-form"
+      :label-col="{ style: { width: '90px' } }"
+      :wrapper-col="{ style: { flex: '1 1 0' } }"
     >
-      <template #description>
-        <span class="datahub-popup-help">
-          同一任务同一时间只跑一个日期；每个日期仍校验上游同业务日期依赖和质量检查，未满足时会等待。任务保存了新版本、被下线或执行身份失去权限时，批次终止。
-        </span>
-      </template>
-    </Alert>
-    <div class="backfill-form">
-      <label>
-        <span>业务日期</span>
-        <DateRangePicker
-          v-model:value="form.range"
-          :disabled-date="disabledDate"
-          :allow-clear="true"
-        />
-        <span v-if="form.range" class="hint">
-          共 {{ days }} 天<template v-if="days > BACKFILL_MAX_DAYS">，超过单批次上限 {{ BACKFILL_MAX_DAYS }} 天</template>
-        </span>
-      </label>
-      <label>
-        <span>执行顺序</span>
+      <FormItem
+        label="业务日期"
+        required
+        :validate-status="days > BACKFILL_MAX_DAYS ? 'error' : undefined"
+        :help="
+          days > BACKFILL_MAX_DAYS
+            ? `共 ${days} 天，超过单批次上限 ${BACKFILL_MAX_DAYS} 天`
+            : undefined
+        "
+      >
+        <div class="flex items-center gap-2">
+          <DateRangePicker
+            v-model:value="form.range"
+            :disabled-date="disabledDate"
+            :allow-clear="true"
+          />
+          <span v-if="form.range && days <= BACKFILL_MAX_DAYS">
+            共 {{ days }} 天
+          </span>
+        </div>
+      </FormItem>
+      <FormItem label="执行顺序">
         <RadioGroup
           v-model:value="form.dateOrder"
           :options="[
@@ -267,9 +269,8 @@ defineExpose({ open, close });
             { label: '从晚到早', value: 'DESC' },
           ]"
         />
-      </label>
-      <label>
-        <span>失败策略</span>
+      </FormItem>
+      <FormItem label="失败策略">
         <RadioGroup
           v-model:value="form.failurePolicy"
           :options="[
@@ -277,15 +278,14 @@ defineExpose({ open, close });
             { label: '继续后续日期', value: 'CONTINUE' },
           ]"
         />
-      </label>
-      <label>
-        <span>备注</span>
+      </FormItem>
+      <FormItem label="备注">
         <Input
           v-model:value="form.remark"
           :maxlength="255"
           placeholder="例如：上游口径修正后重算 10 月"
         />
-      </label>
+      </FormItem>
       <div class="actions">
         <Tooltip
           :title="
@@ -306,7 +306,7 @@ defineExpose({ open, close });
           </Button>
         </Tooltip>
       </div>
-    </div>
+    </Form>
 
     <Table
       :scroll="{ x: 'max-content' }"
@@ -419,16 +419,8 @@ defineExpose({ open, close });
   margin-bottom: 16px;
 }
 
-.backfill-form label {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
-.backfill-form label > span:first-child {
-  width: 64px;
-  color: var(--ant-color-text-secondary, rgb(0 0 0 / 65%));
+.backfill-form :deep(.ant-form-item) {
+  margin-bottom: 0;
 }
 
 .backfill-form .actions {

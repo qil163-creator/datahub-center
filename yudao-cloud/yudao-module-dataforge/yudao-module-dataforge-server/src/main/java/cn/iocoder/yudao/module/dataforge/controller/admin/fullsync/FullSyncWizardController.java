@@ -196,6 +196,9 @@ public class FullSyncWizardController {
     }
 
     @PostMapping("/{id}/reconcile")
+    @LogRecord(type = "数据开发-整库同步", subType = "核对结果", bizNo = "{{#id}}",
+            success = "核对了整库同步【{getFullSyncWizardName{#id}}】结果未知的操作", extra = "BUSINESS_OPERATION",
+            successCondition = "{{#_ret.code == 0}}")
     @Operation(summary = "核对整库同步工作流、调度、人工实例或实时启停的未知回执")
     @PreAuthorize("@ss.hasPermission('dataforge:full-sync:release')")
     public CommonResult<FullSyncWizardRespVO> reconcile(@PathVariable("id") Long id,

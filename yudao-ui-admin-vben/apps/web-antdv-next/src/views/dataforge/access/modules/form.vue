@@ -1907,13 +1907,10 @@ onMounted(() => {
             class="api-config-list"
           >
             <div class="flex items-center justify-between">
-              <span class="text-muted-foreground text-sm"
-                >每个接口独立配置请求和返回字段，配置随当前采集任务保存。</span
-              >
-              <Button :disabled="initializing || saving" @click="addApiMapping"
-                ><template #icon><IconifyIcon icon="lucide:plus" /></template
-                >添加接口</Button
-              >
+              <span class="text-muted-foreground text-sm">每个接口独立配置请求和返回字段，配置随当前采集任务保存。</span>
+              <Button :disabled="initializing || saving" @click="addApiMapping">
+<template #icon><IconifyIcon icon="lucide:plus" /></template>添加接口
+</Button>
             </div>
             <section
               v-for="mapping in model.apiMappings"
@@ -1931,10 +1928,11 @@ onMounted(() => {
                   danger
                   :disabled="initializing || saving"
                   @click="removeApiMapping(mapping.mappingKey)"
-                  ><template #icon
-                    ><IconifyIcon icon="lucide:trash-2" /></template
-                  >移除</Button
-                >
+                  >
+<template #icon>
+<IconifyIcon icon="lucide:trash-2" />
+</template>移除
+</Button>
               </div>
               <ApiConfigEditor
                 v-model="mapping.apiConfig"
@@ -2034,9 +2032,9 @@ onMounted(() => {
                       type="link"
                       @click="handleEditColumnMap(record as any)"
                     >
-                      <template #icon
-                        ><IconifyIcon icon="lucide:columns-3"
-                      /></template>
+                      <template #icon>
+<IconifyIcon icon="lucide:columns-3" />
+</template>
                       字段映射
                     </Button>
                   </template>
@@ -2101,9 +2099,9 @@ onMounted(() => {
                     size="small"
                     @click="loadSourceTables"
                   >
-                    <template #icon
-                      ><IconifyIcon icon="lucide:refresh-cw"
-                    /></template>
+                    <template #icon>
+<IconifyIcon icon="lucide:refresh-cw" />
+</template>
                     刷新来源表
                   </Button>
                 </div>
@@ -2155,9 +2153,9 @@ onMounted(() => {
                     :loading="sqlParsing"
                     @click="handleParseSql"
                   >
-                    <template #icon
-                      ><IconifyIcon icon="lucide:code"
-                    /></template>
+                    <template #icon>
+<IconifyIcon icon="lucide:code" />
+</template>
                     解析 SQL
                   </Button>
                 </div>
@@ -2196,9 +2194,7 @@ onMounted(() => {
               调度周期
             </div>
             <div class="form-item">
-              <label class="form-item__label form-item__label--required"
-                >调度类型</label
-              >
+              <label class="form-item__label form-item__label--required">调度类型</label>
               <RadioGroup
                 v-model:value="model.taskType"
                 :options="taskTypeOptions"
@@ -2208,9 +2204,7 @@ onMounted(() => {
               </div>
             </div>
             <div v-if="model.taskType === 3" class="form-item form-item--span2">
-              <label class="form-item__label form-item__label--required"
-                >cron 表达式</label
-              >
+              <label class="form-item__label form-item__label--required">cron 表达式</label>
               <CronTab
                 v-model="model.cron"
                 placeholder="例如：0 0 2 * * ?（每天凌晨 2 点）"
@@ -2233,21 +2227,29 @@ onMounted(() => {
               size="small"
               class="form-item--span2"
             >
-              <DescriptionsItem label="任务名称">{{
+              <DescriptionsItem label="任务名称">
+{{
                 model.taskName || '-'
-              }}</DescriptionsItem>
-              <DescriptionsItem label="调度类型">{{
+              }}
+</DescriptionsItem>
+              <DescriptionsItem label="调度类型">
+{{
                 optionLabel(TASK_TYPE_OPTIONS, model.taskType)
-              }}</DescriptionsItem>
-              <DescriptionsItem label="目的端数据源">{{
+              }}
+</DescriptionsItem>
+              <DescriptionsItem label="目的端数据源">
+{{
                 databaseOptions.find(
                   (option) =>
                     String(option.value) === String(model.targetDatabaseId),
                 )?.label || '-'
-              }}</DescriptionsItem>
-              <DescriptionsItem label="写入方式">{{
+              }}
+</DescriptionsItem>
+              <DescriptionsItem label="写入方式">
+{{
                 model.targetDataSync ? '按主键增量更新' : '全量覆盖'
-              }}</DescriptionsItem>
+              }}
+</DescriptionsItem>
               <DescriptionsItem label="接口与目标表" :span="2">
                 <div
                   v-for="mapping in model.apiMappings"
@@ -2496,9 +2498,7 @@ onMounted(() => {
                     v-model:checked="model.cursorBootstrapAllowed"
                     data-testid="cursor-bootstrap"
                   />
-                  <span
-                    >仅有旧字符串水位时，允许从头读取源表并重新建立检查点</span
-                  >
+                  <span>仅有旧字符串水位时，允许从头读取源表并重新建立检查点</span>
                 </div>
               </div>
             </template>
@@ -2693,8 +2693,7 @@ onMounted(() => {
           <!-- 映射转换 -->
           <div v-show="currentKey === 'mapper'">
             <div v-if="model.sourceType === 1" class="mb-5">
-
-              <TableMapping
+<TableMapping
                 ref="tableMapping"
                 :rows="mappingRows"
                 :model-value="model.configMap ?? {}"
@@ -2761,9 +2760,9 @@ onMounted(() => {
                       size="small"
                       @click="addMapper(model.tableNameMapper)"
                     >
-                      <template #icon
-                        ><IconifyIcon icon="lucide:plus"
-                      /></template>
+                      <template #icon>
+<IconifyIcon icon="lucide:plus" />
+</template>
                       添加规则
                     </Button>
                     <Button
@@ -2772,9 +2771,9 @@ onMounted(() => {
                       ghost
                       @click="handlePreviewTables"
                     >
-                      <template #icon
-                        ><IconifyIcon icon="lucide:eye"
-                      /></template>
+                      <template #icon>
+<IconifyIcon icon="lucide:eye" />
+</template>
                       预览表名映射
                     </Button>
                   </div>
@@ -2805,9 +2804,9 @@ onMounted(() => {
                     type="text"
                     @click="removeMapper(model.tableNameMapper, index)"
                   >
-                    <template #icon
-                      ><IconifyIcon icon="lucide:trash-2"
-                    /></template>
+                    <template #icon>
+<IconifyIcon icon="lucide:trash-2" />
+</template>
                     删除
                   </Button>
                 </div>
@@ -2832,9 +2831,9 @@ onMounted(() => {
                       size="small"
                       @click="addMapper(model.columnNameMapper)"
                     >
-                      <template #icon
-                        ><IconifyIcon icon="lucide:plus"
-                      /></template>
+                      <template #icon>
+<IconifyIcon icon="lucide:plus" />
+</template>
                       添加规则
                     </Button>
                     <Button
@@ -2843,9 +2842,9 @@ onMounted(() => {
                       ghost
                       @click="handlePreviewColumns"
                     >
-                      <template #icon
-                        ><IconifyIcon icon="lucide:eye"
-                      /></template>
+                      <template #icon>
+<IconifyIcon icon="lucide:eye" />
+</template>
                       预览字段映射
                     </Button>
                   </div>
@@ -2880,9 +2879,9 @@ onMounted(() => {
                     type="text"
                     @click="removeMapper(model.columnNameMapper, index)"
                   >
-                    <template #icon
-                      ><IconifyIcon icon="lucide:trash-2"
-                    /></template>
+                    <template #icon>
+<IconifyIcon icon="lucide:trash-2" />
+</template>
                     删除
                   </Button>
                 </div>

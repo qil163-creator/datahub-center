@@ -83,14 +83,11 @@ defineExpose({ open });
     destroy-on-hidden
   >
     <Alert
-      class="datahub-popup-help-alert mb-3"
-      :message="
-        requiresLiveSource
-          ? '此规则必须读取授权数据源的真实字段、主键或结构。请在质量任务中配置该规则后使用抽查。'
-          : '按策略生成质量检查 SQL：错误统计（totalCount / errorCount）与错误明细，可直接在目标库执行验证。'
-      "
+      v-if="requiresLiveSource"
+      class="mb-3"
+      message="此规则必须读取授权数据源的真实字段、主键或结构。请在质量任务中配置该规则后使用抽查。"
       show-icon
-      :type="requiresLiveSource ? 'warning' : 'info'"
+      type="warning"
     />
     <Form
       v-if="!requiresLiveSource"

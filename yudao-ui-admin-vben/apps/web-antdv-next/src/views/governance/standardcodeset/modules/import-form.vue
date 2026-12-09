@@ -70,18 +70,12 @@ const [ModalComponent, modalApi] = useVbenModal({
 <template>
   <ModalComponent class="w-[800px]" title="导入码表/码值（Excel）">
     <div class="flex flex-col gap-3 px-2 pb-2">
-      <Alert show-icon type="info">
-        <template #message>
-          <span class="datahub-popup-help">
-            每行填写一个码值，同一字典类型的行归属同一码表；码表不存在时按「码表名称」自动创建。
-            字典类型、码值键值、码值标签为必填。
-          </span>
-          <Button size="small" type="link" @click="handleDownloadTemplate">
-            <template #icon><IconifyIcon icon="lucide:download" /></template>
-            下载模板
-          </Button>
-        </template>
-      </Alert>
+      <div>
+        <Button @click="handleDownloadTemplate">
+          <template #icon><IconifyIcon icon="lucide:download" /></template>
+          下载模板
+        </Button>
+      </div>
       <UploadDragger
         :before-upload="handleBeforeUpload"
         :max-count="1"
@@ -119,7 +113,6 @@ const [ModalComponent, modalApi] = useVbenModal({
           <div
             v-for="(reason, key) in result.failureReasons"
             :key="key"
-            class="text-xs"
           >
             {{ key }}：{{ reason }}
           </div>

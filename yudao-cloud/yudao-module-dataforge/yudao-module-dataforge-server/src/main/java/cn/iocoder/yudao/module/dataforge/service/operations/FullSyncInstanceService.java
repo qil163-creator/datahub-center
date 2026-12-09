@@ -19,6 +19,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Objects;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -31,7 +32,10 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SY
 public class FullSyncInstanceService {
 
     private static final ZoneId SCHEDULE_ZONE = ZoneId.of("Asia/Shanghai");
-    private static final int LOG_PAGES = 10;
+    /** 一次查看最多向调度器读取的日志页数，所有表节点共用。 */
+    private static final int LOG_PAGES = 20;
+    /** 失败的节点至少可读的页数：失败原因通常打印在调度器自己的启动信息之后。 */
+    private static final int FAILED_NODE_PAGES = 3;
     private static final int LOG_LINES = 200;
     private static final int LOG_CHARS = 160_000;
 
@@ -95,27 +99,40 @@ public class FullSyncInstanceService {
             if (tasks == null) {
                 throw exception(FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED);
             }
-            var message = new StringBuilder();
-            boolean clipped = false;
-            int pages = 0;
-            for (int index = 0; index < tasks.size() && !clipped; index++) {
+            var nodes = new ArrayList<JSONObject>(tasks.size());
+            for (int index = 0; index < tasks.size(); index++) {
                 JSONObject task = tasks.getJSONObject(index);
                 Integer taskId = task.getInt("id");
                 if (taskId == null || taskId <= 0 || !Objects.equals(task.getLong("projectCode"), projectCode)
                         || !Objects.equals(task.getInt("workflowInstanceId"), instanceId)) {
                     throw exception(FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED);
                 }
+                nodes.add(task);
+            }
+            // 每张表一个节点，表多时读不完全部日志：失败的排最前，其次是还没结束的，被省略的只会是成功的表。
+            nodes.sort(Comparator.comparingInt(task -> logOrder(task.getStr("state"))));
+            var message = new StringBuilder();
+            boolean clipped = false;
+            int pages = 0;
+            int shown = 0;
+            for (int index = 0; index < nodes.size() && !clipped && pages < LOG_PAGES; index++) {
+                JSONObject task = nodes.get(index);
+                String state = task.getStr("state");
+                // 剩余额度在还没读的节点之间均分，一个很长的日志不会占掉其他表的额度。
+                int share = Math.max(1, (LOG_PAGES - pages) / (nodes.size() - index));
+                int allowance = logOrder(state) == 0 ? Math.max(FAILED_NODE_PAGES, share) : share;
                 int cursor = 0;
                 boolean header = false;
                 boolean more = true;
-                while (more && pages < LOG_PAGES) {
-                    var page = scheduler.log().queryLogPage(taskId, cursor, LOG_LINES);
+                for (int read = 0; more && read < allowance && pages < LOG_PAGES; read++) {
+                    var page = scheduler.log().queryLogPage(task.getInt("id"), cursor, LOG_LINES);
                     pages++;
                     String body = OpsInstanceService.safeLog(page.message());
                     if (!body.isBlank()) {
                         if (!header) {
+                            String label = nodeState(state);
                             message.append("\n--- ").append(OpsInstanceService.safeLog(task.getStr("name", "任务节点")))
-                                    .append(" ---\n");
+                                    .append(label == null ? "" : "（" + label + "）").append(" ---\n");
                             header = true;
                         }
                         message.append(body);
@@ -127,12 +144,17 @@ public class FullSyncInstanceService {
                     more = page.mayHaveMore() && page.nextSkipLineNum() > cursor;
                     cursor = page.nextSkipLineNum();
                 }
-                clipped |= pages >= LOG_PAGES && (more || index + 1 < tasks.size());
+                shown++;
+                // 只有一个节点时额度全归它，读到额度用完仍有后续才算截断。
+                clipped |= nodes.size() == 1 && more && pages >= LOG_PAGES;
             }
             if (message.length() > LOG_CHARS) {
                 message.setLength(LOG_CHARS);
             }
-            if (clipped) {
+            int omitted = nodes.size() - shown;
+            if (omitted > 0) {
+                message.append("\n[日志已达到展示上限，另有 ").append(omitted).append(" 个节点未展示；失败的节点排在最前]");
+            } else if (clipped) {
                 message.append("\n[日志已达到展示上限]");
             }
             return message.isEmpty() ? new Log("调度器尚未生成节点日志", false) : new Log(message.toString(), true);
@@ -212,6 +234,27 @@ public class FullSyncInstanceService {
                 || !Objects.equals(row.getLong("workflowDefinitionCode"), wizard.getDsWorkflowCode())) {
             throw exception(FULL_SYNC_WIZARD_DS_INSTANCE_QUERY_FAILED);
         }
+    }
+
+    /** 日志的展示顺序：0 失败，1 还没结束或状态未知，2 成功。 */
+    private static int logOrder(String state) {
+        return switch (String.valueOf(state)) {
+            case "FAILURE", "NEED_FAULT_TOLERANCE", "KILL" -> 0;
+            case "SUCCESS", "FORCED_SUCCESS" -> 2;
+            default -> 1;
+        };
+    }
+
+    /** 节点状态的展示文字；调度器没有返回状态时不展示。 */
+    private static String nodeState(String state) {
+        return switch (String.valueOf(state)) {
+            case "SUCCESS", "FORCED_SUCCESS" -> "成功";
+            case "FAILURE", "NEED_FAULT_TOLERANCE" -> "失败";
+            case "KILL" -> "已终止";
+            case "RUNNING_EXECUTION" -> "运行中";
+            case "SUBMITTED_SUCCESS", "DISPATCH", "DELAY_EXECUTION" -> "等待中";
+            default -> null;
+        };
     }
 
     private static boolean canStop(String state) {

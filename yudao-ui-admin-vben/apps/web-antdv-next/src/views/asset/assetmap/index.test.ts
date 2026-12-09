@@ -15,7 +15,7 @@ const mock = vi.hoisted(() => ({
     loginExpired: false,
     accessCodes: ['asset:data-asset:create'],
   },
-  user: { userInfo: { userId: '1' } as null | { userId: string } },
+  user: { userInfo: { userId: '1' } },
   route: { query: { assetType: '1' }, meta: {} },
   options: vi.fn(),
   context: vi.fn(),
@@ -89,6 +89,8 @@ vi.mock('antdv-next', () => {
     Alert: box,
     Button: box,
     ConfigProvider: box,
+    Form: box,
+    FormItem: box,
     Input: box,
     message: {
       success: mock.success,

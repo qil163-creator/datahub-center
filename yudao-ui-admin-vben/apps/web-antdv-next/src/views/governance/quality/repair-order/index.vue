@@ -7,7 +7,13 @@ import { ref } from 'vue';
 import { Page } from '@vben/common-ui';
 import { formatDateTime } from '@vben/utils';
 
-import { message, Modal, Tag } from 'antdv-next';
+import {
+  Descriptions,
+  DescriptionsItem,
+  message,
+  Modal,
+  Tag,
+} from 'antdv-next';
 
 import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/business-vxe-table';
 import {
@@ -335,31 +341,31 @@ const [Grid, gridApi] = useVbenVxeGrid({
       :width="960"
       title="执行结果"
     >
-      <div class="mb-2">
-        <span class="font-semibold">修复SQL：</span>
-        <pre
-          class="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[hsl(var(--accent))] p-2 text-xs"
-          >{{ resultOrder?.repairSql ?? '-' }}</pre>
-      </div>
-      <div class="mb-2">
-        <span class="font-semibold">批准的目标及内容快照：</span>
-        <pre
-          class="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded bg-[hsl(var(--accent))] p-2 text-xs"
-          >{{ resultOrder?.approvedSnapshot ?? '未生成批准快照' }}</pre>
-        <p class="datahub-popup-help text-muted-foreground">
-          数据源、物理位置或配置修订变更后须重新送审。结果待核验时禁止重放；执行成功后仍须完成质量复检。
-        </p>
-      </div>
-      <div class="mb-2">
-        <span class="font-semibold">执行时间：</span>
-        {{ formatDateTime(resultOrder?.execTime) || '-' }}
-      </div>
-      <div>
-        <span class="font-semibold">执行结果：</span>
-        <pre class="max-h-40 overflow-auto whitespace-pre-wrap text-xs">{{
-          resultOrder?.execResult ?? '尚未执行'
-        }}</pre>
-      </div>
+      <Descriptions
+        bordered
+        size="small"
+        :column="1"
+        :styles="{ label: { width: '130px' } }"
+      >
+        <DescriptionsItem label="修复 SQL">
+          <pre
+            class="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all"
+            >{{ resultOrder?.repairSql ?? '-' }}</pre>
+        </DescriptionsItem>
+        <DescriptionsItem label="批准快照">
+          <pre
+            class="m-0 max-h-56 overflow-auto whitespace-pre-wrap break-all"
+            >{{ resultOrder?.approvedSnapshot ?? '未生成批准快照' }}</pre>
+        </DescriptionsItem>
+        <DescriptionsItem label="执行时间">
+          {{ formatDateTime(resultOrder?.execTime) || '-' }}
+        </DescriptionsItem>
+        <DescriptionsItem label="执行结果">
+          <pre
+            class="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all"
+            >{{ resultOrder?.execResult ?? '尚未执行' }}</pre>
+        </DescriptionsItem>
+      </Descriptions>
     </Modal>
   </Page>
 </template>
