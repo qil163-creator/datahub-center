@@ -10,7 +10,6 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.dataforge.controller.admin.fullsync.vo.*;
 import cn.iocoder.yudao.module.dataforge.dal.dataobject.fullsync.FullSyncWizardDO;
 import cn.iocoder.yudao.module.dataforge.dal.mysql.fullsync.FullSyncWizardMapper;
-import cn.iocoder.yudao.module.dataforge.service.database.DatabaseService;
 import cn.iocoder.yudao.module.dataforge.service.access.config.AccessNameMapping;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -70,9 +69,6 @@ public class FullSyncWizardService {
     private FullSyncWizardMapper mapper;
 
     @Resource
-    private DatabaseService databaseService;
-
-    @Resource
     private FullSyncDsRuntime runtime;
 
     @Resource
@@ -99,17 +95,33 @@ public class FullSyncWizardService {
                 result.getTotal());
     }
 
-    /** 删除仅限未提交执行的草稿，使用与步骤保存相同的行锁避免并发提交。 */
-    @Transactional(rollbackFor = Exception.class)
+    /**
+     * 删除仅限未提交执行的草稿，使用与步骤保存相同的行锁避免并发提交。
+     *
+     * <p>发布过又取消发布的草稿，在调度器上还留着已下线的工作流和调度。本地删除提交之后顺带清理：
+     * 清理不成功不影响删除，只在日志里留下工作流编号供运维手工处理，调度器的调用也不占着行锁。</p>
+     */
     public void delete(Long id, Long expectedRevision) {
-        FullSyncWizardDO wizard = requireForUpdate(id);
-        if (expectedRevision == null || !Objects.equals(expectedRevision, wizard.getRevision())) {
-            throw exception(FULL_SYNC_WIZARD_REVISION_CONFLICT);
+        FullSyncWizardDO removed = transactionTemplate.execute(status -> {
+            FullSyncWizardDO wizard = requireForUpdate(id);
+            if (expectedRevision == null || !Objects.equals(expectedRevision, wizard.getRevision())) {
+                throw exception(FULL_SYNC_WIZARD_REVISION_CONFLICT);
+            }
+            if (!STATUS_DRAFT.equals(wizard.getStatus()) && !STATUS_FAILED.equals(wizard.getStatus())) {
+                throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
+            }
+            mapper.deleteById(id);
+            return wizard;
+        });
+        if (removed == null || removed.getDsProjectCode() == null || removed.getDsWorkflowCode() == null) {
+            return;
         }
-        if (!STATUS_DRAFT.equals(wizard.getStatus()) && !STATUS_FAILED.equals(wizard.getStatus())) {
-            throw exception(FULL_SYNC_WIZARD_STATE_INVALID);
+        try {
+            runtime.remove(removed);
+        } catch (RuntimeException failure) {
+            log.warn("[fullsync] 任务已删除，调度器上的工作流未能清理 wizard={} project={} workflow={} reason={}",
+                    id, removed.getDsProjectCode(), removed.getDsWorkflowCode(), reason(failure));
         }
-        mapper.deleteById(id);
     }
 
     /** 创建第 1 步草稿，不触发数据源访问或调度器提交。 */
@@ -149,7 +161,6 @@ public class FullSyncWizardService {
         update.setStatus(STATUS_DRAFT);
         update.setExecutionMode(config.getExecutionMode());
         update.setConfigJson(JsonUtils.toJsonString(config));
-        update.setLastError(null);
         mapper.updateById(update);
         return toResp(require(id), List.of());
     }
@@ -165,22 +176,25 @@ public class FullSyncWizardService {
         FullSyncWizardConfigVO config = parseConfig(wizard);
         List<String> messages = new ArrayList<>();
         List<String> notices = new ArrayList<>();
-        int sourceCount = 0;
         try {
             validateStep(config, 4);
             var plan = planCompiler.compile(id, config);
             if ("IGNORE".equals(config.getDirtyDataStrategy())) {
                 notices.add("仅跳过 Doris Stream Load 拒绝的行，符合条件的行仍写入目标表。来源读取或连接失败时按表级错误策略处理。");
             }
-            var sourceTables = databaseService.getTableList(config.getSourceDatabaseId());
-            sourceCount = sourceTables == null ? 0 : sourceTables.size();
             if (plan.realtime()) {
                 var precheck = cdcPrecheck.check(config);
                 messages.addAll(precheck.problems());
                 notices.addAll(precheck.notices());
             }
         } catch (ServiceException ex) {
-            messages.add(ex.getMessage());
+            // 多张表未通过核对时，编译器把每张表的结论附在汇总异常上。
+            if (ex.getSuppressed().length == 0) {
+                messages.add(ex.getMessage());
+            }
+            for (Throwable table : ex.getSuppressed()) {
+                messages.add(table.getMessage());
+            }
         } catch (IllegalArgumentException ex) {
             log.warn("[fullsync] 校验未通过 wizard={} causes={}", id, kinds(ex));
             messages.add("同步参数或受管数据源绑定无法通过校验");
@@ -193,7 +207,6 @@ public class FullSyncWizardService {
         result.setCurrentStep(wizard.getCurrentStep());
         result.setMessages(messages);
         result.setNotices(notices);
-        result.setSourceTableCount(sourceCount);
         result.setSelectedTableCount(config.getSourceSelectedTables() == null ? 0 : config.getSourceSelectedTables().size());
         result.setExecutionMode(config.getExecutionMode());
         return result;
@@ -751,6 +764,10 @@ public class FullSyncWizardService {
             config.setCdcStartupMode(null);
             config.setCdcSyncDelete(null);
         }
+        if (realtime(config) || !Boolean.TRUE.equals(config.getErrorContinue())) {
+            // 实时任务只有一个作业，按表顺序执行的任务同一时刻只同步一张表，都谈不上并发上限。
+            config.setMaxParallelTables(null);
+        }
         return config;
     }
 
@@ -773,6 +790,11 @@ public class FullSyncWizardService {
                     || new HashSet<>(config.getSourceSelectedTables()).size()
                     != config.getSourceSelectedTables().size()) {
                 throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 2 步来源表不能包含空表名或重复表名");
+            }
+            // 发布时才发现超限，前面逐表配好的映射就白做了。
+            if (config.getSourceSelectedTables().size() > FullSyncPlanCompiler.MAX_TABLES) {
+                throw exception(FULL_SYNC_WIZARD_STEP_INVALID, "第 2 步最多选择 " + FullSyncPlanCompiler.MAX_TABLES
+                        + " 张来源表，当前已选 " + config.getSourceSelectedTables().size() + " 张，请拆成多个任务");
             }
         }
         if (step >= 3) {

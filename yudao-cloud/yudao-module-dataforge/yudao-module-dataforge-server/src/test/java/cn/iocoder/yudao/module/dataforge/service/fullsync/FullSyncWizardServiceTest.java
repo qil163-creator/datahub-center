@@ -69,7 +69,6 @@ class FullSyncWizardServiceTest {
     void setUp() {
         service = new FullSyncWizardService();
         ReflectionTestUtils.setField(service, "mapper", mapper);
-        ReflectionTestUtils.setField(service, "databaseService", databaseService);
         ReflectionTestUtils.setField(service, "planCompiler", planCompiler);
         ReflectionTestUtils.setField(service, "runtime", runtime);
         ReflectionTestUtils.setField(service, "cdcPrecheck", cdcPrecheck);
@@ -164,6 +163,90 @@ class FullSyncWizardServiceTest {
     }
 
     @Test
+    void parallelLimitIsKeptOnlyWhereTablesActuallyRunInParallel() {
+        var row = draft();
+        when(mapper.lock(9L)).thenReturn(row);
+        when(mapper.selectById(9L)).thenReturn(row);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(4);
+        request.setExpectedRevision(2L);
+        var continuing = config();
+        continuing.setErrorContinue(true);
+        var stopping = config();
+        var stream = realtimeConfig();
+        for (var mode : java.util.List.of(continuing, stopping, stream)) {
+            mode.setMaxParallelTables(5);
+            request.setConfig(mode);
+            service.saveStep(9L, request);
+        }
+
+        var writes = org.mockito.ArgumentCaptor.forClass(FullSyncWizardDO.class);
+        verify(mapper, times(3)).updateById(writes.capture());
+        var saved = writes.getAllValues().stream()
+                .map(write -> JsonUtils.parseObject(write.getConfigJson(), FullSyncWizardConfigVO.class)).toList();
+        assertEquals(5, saved.get(0).getMaxParallelTables());
+        // 按表顺序执行的任务和只有一个作业的实时任务，同一时刻本来就只跑一份。
+        assertNull(saved.get(1).getMaxParallelTables());
+        assertNull(saved.get(2).getMaxParallelTables());
+    }
+
+    @Test
+    void validationDoesNotListEverySourceTableJustToCountThem() {
+        var wizard = new FullSyncWizardDO();
+        wizard.setConfigJson(JsonUtils.toJsonString(config()));
+        wizard.setCurrentStep(4);
+        wizard.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_SEATUNNEL);
+        when(mapper.selectById(17L)).thenReturn(wizard);
+        when(planCompiler.compile(eq(17L), any())).thenReturn(batchPlan(false));
+
+        var result = service.validate(17L);
+
+        assertTrue(result.getValid(), String.valueOf(result.getMessages()));
+        assertEquals(1, result.getSelectedTableCount());
+        // 表结构由计划编译逐表核对；来源库有几千张表时，再整库列一遍只为了一个没人看的数字。
+        verifyNoInteractions(databaseService);
+    }
+
+    @Test
+    void validationListsEveryFailingTableAsItsOwnMessage() {
+        var wizard = new FullSyncWizardDO();
+        wizard.setConfigJson(JsonUtils.toJsonString(config()));
+        wizard.setCurrentStep(4);
+        wizard.setExecutionMode(FullSyncWizardService.EXECUTION_MODE_DOLPHIN_SEATUNNEL);
+        when(mapper.selectById(17L)).thenReturn(wizard);
+        var summary = new ServiceException(1_500_013_028, "整库同步向导步骤校验失败：共 2 张表未通过核对");
+        summary.addSuppressed(new ServiceException(1_500_013_028, "来源表 items：目标表缺少字段 sku"));
+        summary.addSuppressed(new ServiceException(1_500_013_028, "来源表 users：字段 id 放不下"));
+        doThrow(summary).when(planCompiler).compile(eq(17L), any());
+
+        var result = service.validate(17L);
+
+        assertFalse(result.getValid());
+        assertEquals(List.of("来源表 items：目标表缺少字段 sku", "来源表 users：字段 id 放不下"), result.getMessages());
+    }
+
+    @Test
+    void tableSelectionBeyondTheTaskLimitIsRefusedAsSoonAsTheStepIsSaved() {
+        var row = draft();
+        when(mapper.lock(9L)).thenReturn(row);
+        var request = new FullSyncWizardSaveReqVO();
+        request.setStep(2);
+        request.setExpectedRevision(2L);
+        var config = config();
+        config.setSourceSelectedTables(java.util.stream.IntStream.rangeClosed(1, 101).mapToObj(n -> "t" + n).toList());
+        request.setConfig(config);
+
+        var failure = assertThrows(ServiceException.class, () -> service.saveStep(9L, request));
+
+        assertTrue(failure.getMessage().contains("最多选择 100 张来源表"), failure.getMessage());
+        verify(mapper, never()).updateById(any(FullSyncWizardDO.class));
+
+        when(mapper.selectById(9L)).thenReturn(row);
+        config.setSourceSelectedTables(java.util.stream.IntStream.rangeClosed(1, 100).mapToObj(n -> "t" + n).toList());
+        assertDoesNotThrow(() -> service.saveStep(9L, request));
+    }
+
+    @Test
     void pageKeepsConfigurationAndAuditWithoutCallingExecution() {
         FullSyncWizardPageReqVO request = new FullSyncWizardPageReqVO();
         request.setTaskName("' OR 1=1 --");
@@ -196,6 +279,7 @@ class FullSyncWizardServiceTest {
     void deleteRejectsStaleRevision() {
         FullSyncWizardDO row = draft();
         when(mapper.lock(9L)).thenReturn(row);
+        runTransactions();
 
         assertThrows(RuntimeException.class, () -> service.delete(9L, 1L));
 
@@ -206,6 +290,7 @@ class FullSyncWizardServiceTest {
     void deleteRejectsExternalSubmissionStates() {
         FullSyncWizardDO row = draft();
         when(mapper.lock(9L)).thenReturn(row);
+        runTransactions();
         for (String state : java.util.List.of("SUBMITTING", "SUBMITTED", "UNKNOWN")) {
             row.setStatus(state);
             assertThrows(RuntimeException.class, () -> service.delete(9L, 2L));
@@ -216,8 +301,47 @@ class FullSyncWizardServiceTest {
     }
 
     @Test
+    void deletingADraftThatWasPublishedBeforeRemovesItsWorkflowFromTheSchedulerAfterTheLocalDelete() {
+        var row = draft();
+        row.setDsProjectCode(100L);
+        row.setDsWorkflowCode(200L);
+        when(mapper.lock(9L)).thenReturn(row);
+        runTransactions();
+
+        service.delete(9L, 2L);
+
+        var order = inOrder(mapper, runtime);
+        order.verify(mapper).deleteById(9L);
+        order.verify(runtime).remove(row);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void schedulerCleanupFailureIsLoggedAndDoesNotKeepTheTaskFromBeingDeleted(CapturedOutput output) {
+        var row = draft();
+        row.setDsProjectCode(100L);
+        row.setDsWorkflowCode(200L);
+        when(mapper.lock(9L)).thenReturn(row);
+        runTransactions();
+        doThrow(new FullSyncDsRuntime.Unconfirmed("DS 操作未获得成功回执")).when(runtime).remove(any());
+
+        assertDoesNotThrow(() -> service.delete(9L, 2L));
+
+        verify(mapper).deleteById(9L);
+        assertTrue(output.getOut().contains("wizard=9") && output.getOut().contains("project=100")
+                && output.getOut().contains("workflow=200"), output.getOut());
+    }
+
+    /** 让事务模板直接执行回调。 */
+    private void runTransactions() {
+        when(transactionTemplate.execute(any())).thenAnswer(invocation ->
+                invocation.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
+    }
+
+    @Test
     void deleteDraftUsesLogicalDeleteWithoutCallingExecution() {
         when(mapper.lock(9L)).thenReturn(draft());
+        runTransactions();
 
         service.delete(9L, 2L);
 

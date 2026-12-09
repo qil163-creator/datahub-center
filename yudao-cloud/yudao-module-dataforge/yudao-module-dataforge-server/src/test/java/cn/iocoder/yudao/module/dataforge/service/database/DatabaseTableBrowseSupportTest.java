@@ -1,7 +1,11 @@
 package cn.iocoder.yudao.module.dataforge.service.database;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
+import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnMetadataEvidence;
+import cn.iocoder.yudao.framework.dbswitch.core.model.MetadataProvenance;
+import cn.iocoder.yudao.framework.dbswitch.core.model.MetadataValue;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableData;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableMeta;
 import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabasePreviewRespVO;
@@ -11,6 +15,7 @@ import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabaseTa
 import cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants;
 import org.junit.jupiter.api.Test;
 
+import java.sql.Types;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,6 +92,44 @@ class DatabaseTableBrowseSupportTest {
         assertTrue(mapped.getAutoIncrement());
         assertEquals(19, mapped.getLength());
         assertEquals("1", mapped.getDefaultValue());
+    }
+
+    @Test
+    void toMetaVOReportsTdengineTimestampDigitsFromTheDatabasePrecision() {
+        // TDengine 的驱动对 TIMESTAMP 一律报告 0 位小数秒，实际位数（毫秒 3、微秒 6、纳秒 9）在 DB Switch 的原生目录依据里。
+        assertEquals(3, scaleOf(column(ProductTypeEnum.TDENGINE, Types.TIMESTAMP, 0, MetadataValue.value(3))));
+        assertEquals(9, scaleOf(column(ProductTypeEnum.TDENGINE, Types.TIMESTAMP, 0, MetadataValue.value(9))));
+        // 读不到库的时间精度时位数未知，不能当成 0 位。
+        assertNull(scaleOf(column(ProductTypeEnum.TDENGINE, Types.TIMESTAMP, 0, MetadataValue.absent())));
+        assertNull(scaleOf(column(ProductTypeEnum.TDENGINE, Types.TIMESTAMP, 0, null)));
+        // TDengine 的其他列和其他产品的列沿用驱动报告的小数位数。
+        assertEquals(4, scaleOf(column(ProductTypeEnum.TDENGINE, Types.DECIMAL, 4, MetadataValue.value(4))));
+        assertEquals(0, scaleOf(column(ProductTypeEnum.TDENGINE, Types.BIGINT, 0, MetadataValue.absent())));
+        assertEquals(6, scaleOf(column(ProductTypeEnum.MYSQL, Types.TIMESTAMP, 6, MetadataValue.value(3))));
+        assertEquals(0, scaleOf(column(ProductTypeEnum.POSTGRESQL, Types.TIMESTAMP, 0, null)));
+    }
+
+    private static Integer scaleOf(ColumnDescription column) {
+        SchemaTableMeta meta = new SchemaTableMeta();
+        meta.setTableName("t");
+        meta.setColumns(List.of(column));
+        return DatabaseTableBrowseSupport.toMetaVO(meta, "fallback").getColumns().get(0).getScale();
+    }
+
+    private static ColumnDescription column(ProductTypeEnum product, int jdbcType, int jdbcScale,
+                                            MetadataValue<Integer> nativeScale) {
+        ColumnDescription column = new ColumnDescription();
+        column.setDbType(product);
+        column.setFieldName("c");
+        column.setFieldType(jdbcType);
+        column.setScaleSize(jdbcScale);
+        if (nativeScale != null) {
+            column.setMetadataEvidence(new ColumnMetadataEvidence(MetadataProvenance.unknown(), MetadataValue.absent(),
+                    MetadataValue.absent(), MetadataValue.absent(), MetadataValue.absent(), nativeScale,
+                    MetadataValue.absent(), MetadataValue.absent(), MetadataValue.absent(), MetadataValue.absent(),
+                    MetadataValue.absent()));
+        }
+        return column;
     }
 
     @Test

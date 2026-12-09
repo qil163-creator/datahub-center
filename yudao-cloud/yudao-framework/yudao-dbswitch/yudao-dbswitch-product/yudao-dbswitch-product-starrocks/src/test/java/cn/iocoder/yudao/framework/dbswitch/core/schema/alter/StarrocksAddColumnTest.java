@@ -154,6 +154,11 @@ class StarrocksAddColumnTest {
         ColumnDescription unsigned = typed("qty", Types.INTEGER);
         unsigned.setFieldTypeName("int unsigned");
         assertRefused(unsigned, "MySQL clause");
+        // 驱动把 LARGEINT 读成字符串，按字符串加列会悄悄换掉类型。
+        ColumnDescription largeint = typed("big", Types.CHAR);
+        largeint.setDisplaySize(40);
+        largeint.setFieldTypeName("LARGEINT");
+        assertRefused(largeint, "LARGEINT");
         ColumnDescription after = text("note", 8);
         after.setFieldTypeName("varchar(8) AFTER id");
         assertRefused(after, "MySQL clause");

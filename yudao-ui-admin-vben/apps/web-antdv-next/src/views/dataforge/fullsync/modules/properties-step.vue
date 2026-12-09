@@ -134,9 +134,18 @@ function policyValue(key: 'dirty' | 'error') {
   if (key === 'dirty') return props.config.dirtyDataStrategy ?? 'STOP';
   return props.config.errorContinue ? 'CONTINUE' : 'STOP';
 }
+/** 第一次选择错误继续时给出的并发表数：各表并行执行，不设上限会同时启动全部表。 */
+const DEFAULT_PARALLEL_TABLES = 5;
 function changePolicy(key: 'dirty' | 'error', value: unknown) {
   if (key === 'error') {
-    if (value === 'STOP' || value === 'CONTINUE') patch('errorContinue', value === 'CONTINUE');
+    if (value === 'STOP') patch('errorContinue', false);
+    if (value === 'CONTINUE') {
+      emit('update:config', {
+        ...props.config,
+        errorContinue: true,
+        maxParallelTables: props.config.maxParallelTables ?? DEFAULT_PARALLEL_TABLES,
+      });
+    }
   } else if (value === 'STOP' || value === 'IGNORE' || value === 'CONTINUE') {
     patch('dirtyDataStrategy', value);
   }
@@ -306,6 +315,21 @@ const retryFields = [
           placeholder="请选择执行策略"
           @update:value="setStrategy"
         />
+      </div>
+      <div v-if="!realtime && config.errorContinue" class="fws-field">
+        <label for="fws-parallel">每台 Worker 并发表数</label>
+        <div class="fws-unit-input">
+          <InputNumber
+            id="fws-parallel"
+            :value="config.maxParallelTables"
+            :min="1"
+            :max="100"
+            :precision="0"
+            placeholder="不限制"
+            @update:value="patch('maxParallelTables', typeof $event === 'number' ? $event : undefined)"
+          />
+          <span>张</span>
+        </div>
       </div>
       <div class="fws-field">
         <label for="fws-batch-size">每批写入行数</label>

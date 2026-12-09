@@ -412,9 +412,17 @@ function performRuntimeAction(
 function remove(items: Wizard[]) {
   if (!items.length || pending.value || !can('delete') || !items.every(editable)) return;
   const capturedScope = scope.value;
+  // 启动过的实时任务在 PostgreSQL 来源上留有复制槽和发布，平台不会去来源库删除它们。
+  const slots = items
+    .filter((row) => isRealtimeFullSync(row) && (row.streamRunNo ?? 0) > 0 && row.streamSlotName)
+    .map((row) => row.streamSlotName);
   Modal.confirm({
     title: '删除整库同步任务',
-    content: `确认删除选中的 ${items.length} 个整库同步配置？`,
+    content:
+      `确认删除选中的 ${items.length} 个整库同步配置？` +
+      (slots.length > 0
+        ? `来源库是 PostgreSQL 时，复制槽和发布（${slots.join('、')}）不会随任务删除，请通知数据库管理员清理，否则来源库的日志会持续堆积。`
+        : ''),
     okText: '删除',
     okButtonProps: { danger: true },
     cancelText: '取消',

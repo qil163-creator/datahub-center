@@ -348,6 +348,46 @@ public class DatabaseDmImpl extends AbstractDatabase implements IDatabaseInterfa
     }
 
     /**
+     * 获取指定模式表的元信息，并更正字段是否可空。
+     */
+    @Override
+    public List<ColumnDescription> queryTableColumnMeta(Connection connection, String schemaName, String tableName) {
+        return withTableNullability(connection, schemaName, tableName,
+                super.queryTableColumnMeta(connection, schemaName, tableName));
+    }
+
+    /**
+     * 读取表结构中的列定义，并更正字段是否可空。
+     */
+    @Override
+    public List<ColumnDescription> queryTableColumnMetaOnly(Connection connection, String schemaName,
+            String tableName) {
+        return withTableNullability(connection, schemaName, tableName,
+                super.queryTableColumnMetaOnly(connection, schemaName, tableName));
+    }
+
+    /**
+     * {@link #querySelectSqlColumnMeta} 给探测语句包的那层子查询会让驱动把每一列都报成可空，显式 NOT NULL 的主键列
+     * 也不例外（实测 DM8、DmJdbcDriver18 8.1.3.140）。表字段是否可空改从不包子查询的零行查询读取，其余事实不变。
+     */
+    private List<ColumnDescription> withTableNullability(Connection connection, String schemaName, String tableName,
+            List<ColumnDescription> columns) {
+        var nullable = new java.util.HashMap<String, Boolean>();
+        for (ColumnDescription column : getSelectSqlColumnMeta(connection,
+                getTableFieldsQuerySQL(schemaName, tableName), 30)) {
+            nullable.put(column.getFieldName(), column.isNullable());
+        }
+        for (ColumnDescription column : columns) {
+            Boolean value = nullable.get(column.getFieldName());
+            if (value == null) {
+                throw new IllegalStateException("DM column identity differs between metadata probes");
+            }
+            column.setNullable(value);
+        }
+        return columns;
+    }
+
+    /**
      * 把用户 SQL 包装为低成本的合法性探测语句（如 explain、外层包 WHERE 1=2 等），由子类按方言实现。
      */
     @Override

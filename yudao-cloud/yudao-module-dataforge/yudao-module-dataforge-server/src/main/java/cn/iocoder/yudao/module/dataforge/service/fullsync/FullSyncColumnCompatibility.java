@@ -153,7 +153,8 @@ final class FullSyncColumnCompatibility {
 
     private static String type(DatabaseTableColumnRespVO column) {
         String type = Objects.toString(column.getFieldTypeName(), "").strip().toUpperCase(Locale.ROOT);
-        if (type.contains("UNSIGNED") || type.contains("ZEROFILL")) {
+        // 带 UNSIGNED 的类型名原样保留：只有登记了无符号类型的产品（TDengine）能核对，MySQL 系没有登记，仍被拒绝。
+        if (type.contains("ZEROFILL")) {
             return "";
         }
         // ClickHouse 把可空和低基数写成包装类型，取被包装的类型。

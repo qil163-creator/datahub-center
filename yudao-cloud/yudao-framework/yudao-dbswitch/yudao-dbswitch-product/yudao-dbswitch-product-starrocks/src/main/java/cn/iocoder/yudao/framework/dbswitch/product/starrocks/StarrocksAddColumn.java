@@ -40,6 +40,9 @@ public final class StarrocksAddColumn {
 
     private static final Pattern AUTO_INCREMENT = Pattern.compile("(?i)AUTO_INCREMENT");
 
+    /** 驱动把 LARGEINT 读成字符串，字段定义会落到 VARCHAR/STRING 分支，这里不替它换类型。 */
+    private static final Pattern LARGEINT = Pattern.compile("(?i)(^|[^A-Za-z0-9_])LARGEINT([^A-Za-z0-9_]|$)");
+
     private static final Pattern MYSQL_CLAUSE = Pattern.compile(
             "(?i)(CHARACTER\\s+SET|CHARSET|COLLATE|UNSIGNED|\\bBINARY\\b|\\bCOMMENT\\b|\\bALGORITHM\\b|\\bENGINE\\b|\\bAFTER\\b|\\bFIRST\\b)");
 
@@ -135,6 +138,9 @@ public final class StarrocksAddColumn {
         }
         if (MYSQL_CLAUSE.matcher(declared).find()) {
             throw unsupported("StarRocks nullable add column does not support a MySQL clause");
+        }
+        if (LARGEINT.matcher(declared).find()) {
+            throw unsupported("StarRocks nullable add column does not support LARGEINT");
         }
         if (!mapped(meta.getType())) {
             throw unsupported("StarRocks nullable add column requires a mapped field type");

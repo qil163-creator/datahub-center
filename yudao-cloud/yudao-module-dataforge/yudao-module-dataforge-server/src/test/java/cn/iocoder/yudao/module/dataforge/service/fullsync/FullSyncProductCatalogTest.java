@@ -34,6 +34,8 @@ class FullSyncProductCatalogTest {
                 connector("STARROCKS", "ANALYTICAL", "JDBC"),
                 connector("HIVE", "ANALYTICAL", "JDBC"),
                 connector("TDENGINE", "TIME_SERIES", "JDBC"),
+                connector("INFLUXDB3", "TIME_SERIES", "JDBC"),
+                connector("SYBASE", "RELATIONAL", "JDBC"),
                 connector("GBASE8C", "RELATIONAL", "JDBC"),
                 connector("ODPS", "ANALYTICAL", "ODPS"),
                 connector("MONGODB", "NOSQL_CACHE", "JDBC")));
@@ -45,14 +47,19 @@ class FullSyncProductCatalogTest {
             ReflectionTestUtils.setField(catalog, "dbSwitch", runtime);
             var products = catalog.products();
             // 公开受管启动器登记的按表存储产品；文档存储（MongoDB）和启动器未登记的产品即使启用也不能选。
-            // ClickHouse 的驱动读不了，只作为目标；TDengine 读不了也不能写，不公开。
-            assertEquals(List.of("DORIS", "HIVE", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS"),
-                    products.sourceProducts().stream().sorted().toList());
-            // Hive 只能读取，StarRocks 可向明细表追加。
+            assertEquals(List.of("CLICKHOUSE", "DORIS", "HIVE", "INFLUXDB3", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL",
+                    "STARROCKS", "SYBASE", "TDENGINE"), products.sourceProducts().stream().sorted().toList());
+            // Hive、TDengine、InfluxDB 3、Sybase 只能读取，StarRocks 可向明细表追加。
             assertEquals(List.of("CLICKHOUSE", "DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL", "STARROCKS"),
                     products.targetProducts().stream().sorted().toList());
-            assertFalse(products.supports(ProductTypeEnum.CLICKHOUSE, ProductTypeEnum.MYSQL, false));
-            assertFalse(products.supports(ProductTypeEnum.TDENGINE, ProductTypeEnum.MYSQL, false));
+            assertTrue(products.supports(ProductTypeEnum.CLICKHOUSE, ProductTypeEnum.MYSQL, true));
+            assertTrue(products.supports(ProductTypeEnum.CLICKHOUSE, ProductTypeEnum.CLICKHOUSE, false));
+            assertTrue(products.supports(ProductTypeEnum.TDENGINE, ProductTypeEnum.MYSQL, true));
+            assertTrue(products.supports(ProductTypeEnum.INFLUXDB3, ProductTypeEnum.ORACLE, false));
+            assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.TDENGINE, false));
+            assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.INFLUXDB3, false));
+            assertTrue(products.supports(ProductTypeEnum.SYBASE, ProductTypeEnum.POSTGRESQL, false));
+            assertFalse(products.supports(ProductTypeEnum.MYSQL, ProductTypeEnum.SYBASE, false));
             // ClickHouse 只能追加，不用于周期任务。
             assertEquals(List.of("DORIS", "MARIADB", "MYSQL", "ORACLE", "POSTGRESQL"),
                     products.periodicTargetProducts().stream().sorted().toList());

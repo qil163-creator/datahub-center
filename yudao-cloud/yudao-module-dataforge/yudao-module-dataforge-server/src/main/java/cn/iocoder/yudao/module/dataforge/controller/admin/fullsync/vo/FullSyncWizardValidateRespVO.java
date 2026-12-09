@@ -24,9 +24,6 @@ public class FullSyncWizardValidateRespVO {
     @Schema(description = "不阻止发布的提示，例如平台账号无法确认复制权限")
     private List<String> notices;
 
-    @Schema(description = "来源表数量")
-    private Integer sourceTableCount;
-
     @Schema(description = "选中表数量")
     private Integer selectedTableCount;
 

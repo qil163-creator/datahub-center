@@ -25,6 +25,7 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GB
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GREENPLUM;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIGHGO;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIVE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.INFLUXDB3;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.KINGBASE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
@@ -38,6 +39,7 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQ
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLSERVER2000;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.STARROCKS;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SYBASE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TDENGINE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TIDB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.UXDB;
 
@@ -51,16 +53,16 @@ public class FullSyncProductCatalog {
     private static final Set<String> TABLE_CATEGORIES = Set.of("RELATIONAL", "ANALYTICAL", "TIME_SERIES");
     /**
      * 受管启动器已登记驱动、JDBC 地址形态和标识符引用符的产品，经 SeaTunnel JDBC 连接器读写。
-     * DB Switch 登记的 27 种产品中，MongoDB、Elasticsearch 是文档存储；TDengine、InfluxDB 3 的 JDBC 驱动
-     * 经 SeaTunnel 的 Jdbc 来源读取失败（实测），又没有适合逐行 INSERT 的写入方式，暂不提供。
+     * DB Switch 登记的 27 种产品中，只有文档存储 MongoDB、Elasticsearch 不在其中。
      */
     private static final Set<ProductTypeEnum> SEATUNNEL_PRODUCTS = EnumSet.of(MYSQL, MARIADB, TIDB, OCEANBASE,
-            GBASE8A, DORIS, STARROCKS, CLICKHOUSE, HIVE, POSTGRESQL, GREENPLUM, KINGBASE, HIGHGO, UXDB,
-            OPENGAUSS, OSCAR, DB2, DM, ORACLE, SQLSERVER, SQLSERVER2000, SYBASE, SQLITE3);
-    /** 只能读取的产品：Hive 没有适合逐行 INSERT 的写入方式。 */
-    private static final Set<ProductTypeEnum> SEATUNNEL_READ_ONLY = EnumSet.of(HIVE);
-    /** 只能写入的产品：ClickHouse 的 JDBC 驱动在执行前给不出结果集结构，SeaTunnel 的 Jdbc 来源无法启动（实测）。 */
-    private static final Set<ProductTypeEnum> SEATUNNEL_WRITE_ONLY = EnumSet.of(CLICKHOUSE);
+            GBASE8A, DORIS, STARROCKS, CLICKHOUSE, HIVE, TDENGINE, INFLUXDB3, POSTGRESQL, GREENPLUM, KINGBASE,
+            HIGHGO, UXDB, OPENGAUSS, OSCAR, DB2, DM, ORACLE, SQLSERVER, SQLSERVER2000, SYBASE, SQLITE3);
+    /**
+     * 只能读取的产品：Hive、TDengine、InfluxDB 3 没有适合逐行 INSERT 的写入方式；Sybase 的 jConnect 驱动不接受
+     * SeaTunnel 写空值的方式（实测 16.0 SP02），含空值的行写不进去。
+     */
+    private static final Set<ProductTypeEnum> SEATUNNEL_READ_ONLY = EnumSet.of(HIVE, TDENGINE, INFLUXDB3, SYBASE);
     static final Set<ProductTypeEnum> CREATE_TARGETS = Set.of(DORIS, STARROCKS, CLICKHOUSE);
     /**
      * 周期任务可按主键写入的目标。MySQL 系和 PostgreSQL 系由启动器写 ON DUPLICATE KEY、ON CONFLICT 语句；
@@ -133,7 +135,7 @@ public class FullSyncProductCatalog {
                 .flatMap(Optional::stream)
                 .distinct().sorted().toList();
         var sources = enabled.stream()
-                .filter(product -> SEATUNNEL_PRODUCTS.contains(product) && !SEATUNNEL_WRITE_ONLY.contains(product))
+                .filter(SEATUNNEL_PRODUCTS::contains)
                 .map(Enum::name).toList();
         var targets = enabled.stream()
                 .filter(product -> SEATUNNEL_PRODUCTS.contains(product) && !SEATUNNEL_READ_ONLY.contains(product))

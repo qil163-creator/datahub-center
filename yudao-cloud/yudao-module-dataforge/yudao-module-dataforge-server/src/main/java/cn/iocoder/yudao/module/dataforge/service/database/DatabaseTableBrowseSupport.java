@@ -3,7 +3,9 @@ package cn.iocoder.yudao.module.dataforge.service.database;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.exceptions.ExceptionUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription;
+import cn.iocoder.yudao.framework.dbswitch.core.model.MetadataValue;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableData;
 import cn.iocoder.yudao.framework.dbswitch.core.model.SchemaTableMeta;
 import cn.iocoder.yudao.module.dataforge.controller.admin.database.vo.DatabasePreviewRespVO;
@@ -18,6 +20,7 @@ import java.net.UnknownHostException;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -253,11 +256,23 @@ final class DatabaseTableBrowseSupport {
             vo.setAutoIncrement(column.isAutoIncrement());
             vo.setLength(column.getLength() != null ? column.getLength() : column.getDisplaySize());
             vo.setPrecision(column.getPrecision() != null ? column.getPrecision() : column.getPrecisionSize());
-            vo.setScale(column.getScaleSize());
+            vo.setScale(scale(column));
             vo.setDefaultValue(column.getDefaultValue());
             result.add(vo);
         }
         return result;
+    }
+
+    /**
+     * 列的小数位数。TDengine 的 TIMESTAMP 小数秒位数由库的时间精度决定（毫秒 3、微秒 6、纳秒 9），驱动一律
+     * 报告 0；DB Switch 的原生目录读到了实际位数，读不到时留空，不能当成 0 位。其余列沿用驱动报告的值。
+     */
+    private static Integer scale(ColumnDescription column) {
+        if (column.getDbType() != ProductTypeEnum.TDENGINE || column.getFieldType() != Types.TIMESTAMP) {
+            return column.getScaleSize();
+        }
+        MetadataValue<Integer> digits = column.getMetadataEvidence().numericScale();
+        return digits.state() == MetadataValue.State.VALUE ? digits.value() : null;
     }
 
 }

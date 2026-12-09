@@ -122,6 +122,11 @@ class FullSyncDsRuntime {
         return online(workflowByCode(row).getStr("releaseState"));
     }
 
+    /** 删除调度器上的工作流定义，它已下线的调度随之删除；工作流在线或仍有实例运行时调度器会拒绝。 */
+    void remove(FullSyncWizardDO row) {
+        checked(client.workflowDefinition().deleteWorkflowDefinitionByCode(row.getDsProjectCode(), row.getDsWorkflowCode()));
+    }
+
     boolean matchesWorkflowPlan(FullSyncWizardDO row, FullSyncWizardConfigVO config) {
         String name = workflowByCode(row).getStr("name");
         if (name == null || name.isBlank()) {
@@ -336,31 +341,36 @@ class FullSyncDsRuntime {
             if (listed.ids().size() != INSTANCE_PAGE_SIZE || total != null && seen.size() > total) {
                 throw new Unconfirmed("DS 实例分页数量不可核验");
             }
-            if (page == 1 && unfinishedOnly && total != null && restIsFinished(row, total, listed.unsettled())) {
-                return owned;
+            if (page == 1 && unfinishedOnly) {
+                var proven = firstPageIfRestIsFinished(row);
+                if (proven != null) {
+                    return proven;
+                }
             }
         }
     }
 
     /**
-     * 第一页之外的实例是否全部已结束：各结束状态的实例数加上第一页上其余的实例，正好等于总数。
+     * 历史超过一页时，证明第一页之外的实例全部已结束：成立则返回第一页上本工作流的实例，否则返回 null，由调用方逐页核对。
      *
-     * <p>计数对不上、DS 不支持按状态筛选或期间总数有变化时返回 false，由调用方逐页核对，结论不会因此出错。</p>
+     * <p>证明方法：各结束状态的实例数，加上第一页上不属于这些状态的实例，正好等于总数。第一页必须在计数之后重新读取：
+     * 沿用计数之前读到的第一页时，期间结束的实例会同时被算作“已结束”和“未结束”，正好掩盖一个更早的暂停实例。
+     * 重新读取后，计数期间的状态变化只会让等式不成立。DS 不支持按状态筛选、计数对不上或查询出错时同样返回 null。</p>
      */
-    private boolean restIsFinished(FullSyncWizardDO row, long total, int unsettledOnFirstPage) {
+    private List<Listed> firstPageIfRestIsFinished(FullSyncWizardDO row) {
         try {
             long finished = 0;
             for (String state : COUNTED_FINAL_STATES) {
                 Long count = instancePage(row, state, 1, 1).total();
                 if (count == null) {
-                    return false;
+                    return null;
                 }
                 finished += count;
             }
-            return finished + unsettledOnFirstPage == total
-                    && Objects.equals(instancePage(row, null, 1, 1).total(), total);
+            var first = instancePage(row, null, 1, INSTANCE_PAGE_SIZE);
+            return first.total() != null && finished + first.unsettled() == first.total() ? first.owned() : null;
         } catch (RuntimeException unsupported) {
-            return false;
+            return null;
         }
     }
 

@@ -151,14 +151,51 @@ public class DatabaseStarrocksImpl extends DatabaseMysqlCompatibleOlapImpl imple
     }
 
     /**
-     * 补充当前列的原生值类型及驱动事实。
+     * 读取主键列。只有 PRIMARY KEY 模型的键是主键；明细、更新、聚合模型的排序键不是主键，视图没有主键。
+     * 表模型取自 information_schema.tables_config，键列取自 information_schema.columns，两者不一致时不返回猜测值。
+     */
+    @Override
+    public List<String> queryTablePrimaryKeys(Connection connection, String schema, String table) {
+        try {
+            String model = cn.iocoder.yudao.framework.dbswitch.product.starrocks.StarrocksJdbcSupport.tableModel(
+                    connection, schema, table, 30);
+            List<String> keys = new java.util.ArrayList<>();
+            // StarRocks 要求键列是表的前几列且顺序与建表顺序一致，按列序号即主键顺序。
+            try (var query = connection.prepareStatement(
+                    "SELECT COLUMN_NAME FROM information_schema.columns WHERE TABLE_SCHEMA=? AND TABLE_NAME=?"
+                            + " AND COLUMN_KEY='PRI' ORDER BY ORDINAL_POSITION")) {
+                query.setQueryTimeout(30);
+                query.setString(1, schema);
+                query.setString(2, table);
+                try (var rows = query.executeQuery()) {
+                    while (rows.next()) {
+                        String name = rows.getString(1);
+                        if (name == null || keys.contains(name)) {
+                            throw new SQLException("StarRocks key column identity is ambiguous");
+                        }
+                        keys.add(name);
+                    }
+                }
+            }
+            if ("PRIMARY_KEYS".equals(model) == keys.isEmpty()) {
+                throw new SQLException("StarRocks table model and key columns disagree");
+            }
+            return keys;
+        } catch (SQLException failure) {
+            throw new IllegalStateException("StarRocks native keys could not be confirmed", failure);
+        }
+    }
+
+    /**
+     * 以 information_schema.columns 更正驱动报告不出的事实：是否可空、DATETIME 的小数秒位数、
+     * BOOLEAN 和 LARGEINT 的类型名，以及 VARBINARY、DECIMAL 的值类型。
      */
     private List<cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription> enrichNativeValueTypes(
             Connection connection,
             String schema, String table,
             List<cn.iocoder.yudao.framework.dbswitch.core.model.ColumnDescription> columns) {
         try (var p = connection.prepareStatement(
-                "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_TYPE,NUMERIC_PRECISION,NUMERIC_SCALE FROM information_schema.columns WHERE TABLE_SCHEMA=? AND TABLE_NAME=?")) {
+                "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_TYPE,NUMERIC_PRECISION,NUMERIC_SCALE,IS_NULLABLE,DATETIME_PRECISION FROM information_schema.columns WHERE TABLE_SCHEMA=? AND TABLE_NAME=?")) {
             p.setQueryTimeout(30);
             p.setString(1, schema);
             p.setString(2, table);
@@ -171,7 +208,26 @@ public class DatabaseStarrocksImpl extends DatabaseMysqlCompatibleOlapImpl imple
                     if (column == null || !seen.add(name)) {
                         throw new SQLException("StarRocks column identity differs from native catalog");
                     }
-                    if ("varbinary".equalsIgnoreCase(type)) {
+                    // MySQL 协议的结果集元数据不带非空标记，驱动把所有字段都报成可空。
+                    String nullable = r.getString(6);
+                    if (!"YES".equalsIgnoreCase(nullable) && !"NO".equalsIgnoreCase(nullable)) {
+                        throw new SQLException("StarRocks nullability evidence unavailable");
+                    }
+                    column.setNullable("YES".equalsIgnoreCase(nullable));
+                    if ("datetime".equalsIgnoreCase(type)) {
+                        int fraction = r.getInt(7);
+                        if (r.wasNull() || fraction < 0 || fraction > 6) {
+                            throw new SQLException("StarRocks datetime precision evidence unavailable");
+                        }
+                        column.setScaleSize(fraction);
+                    } else if ("tinyint".equalsIgnoreCase(type)
+                            && "tinyint(1)".equalsIgnoreCase(String.valueOf(r.getString(3)).replace(" ", ""))) {
+                        // 目录把 BOOLEAN 写成 tinyint(1)，真正的 TINYINT 是 tinyint(4)。只更正类型名，取值方式不变。
+                        column.setFieldTypeName("BOOLEAN");
+                    } else if ("bigint unsigned".equalsIgnoreCase(type)) {
+                        // StarRocks 没有无符号类型，目录用 bigint unsigned 表示 LARGEINT。只更正类型名，取值方式不变。
+                        column.setFieldTypeName("LARGEINT");
+                    } else if ("varbinary".equalsIgnoreCase(type)) {
                         column.setFieldType(java.sql.Types.VARBINARY);
                         column.setFieldTypeName("VARBINARY");
                     } else if ("decimal".equalsIgnoreCase(type)) {

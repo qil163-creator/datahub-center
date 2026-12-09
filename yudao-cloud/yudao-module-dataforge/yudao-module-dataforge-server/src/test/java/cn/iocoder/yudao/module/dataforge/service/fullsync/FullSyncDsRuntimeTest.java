@@ -212,6 +212,17 @@ class FullSyncDsRuntimeTest {
     }
 
     @Test
+    void removingATaskDeletesItsWorkflowDefinitionAndReportsARefusal() {
+        when(http.delete(DEFINITION, Map.of())).thenReturn(ok(null), new JSONObject().set("code", 50021));
+
+        runtime.remove(row);
+
+        verify(http).delete(DEFINITION, Map.of());
+        // 工作流在线或仍有实例运行时 DS 会拒绝，调用方据此决定怎么处理。
+        assertThatIllegalStateException().isThrownBy(() -> runtime.remove(row));
+    }
+
+    @Test
     void longHistoryIsProvenFinishedByStateCountsInsteadOfReadingEveryPage() {
         var recent = new JSONArray();
         recent.add(instance(5000, "RUNNING_EXECUTION"));
@@ -224,7 +235,6 @@ class FullSyncDsRuntimeTest {
         when(http.get(INSTANCES, count("SUCCESS"))).thenReturn(ok(Map.of("total", 4000, "totalList", List.of())));
         when(http.get(INSTANCES, count("FAILURE"))).thenReturn(ok(Map.of("total", 900, "totalList", List.of())));
         when(http.get(INSTANCES, count("STOP"))).thenReturn(ok(Map.of("total", 98, "totalList", List.of())));
-        when(http.get(INSTANCES, count(null))).thenReturn(ok(Map.of("total", 5000, "totalList", List.of())));
 
         assertThat(runtime.activeInstances(row))
                 .containsExactly(new FullSyncDsRuntime.ActiveInstance(5000, "RUNNING_EXECUTION"));
@@ -246,6 +256,28 @@ class FullSyncDsRuntimeTest {
         when(http.get(INSTANCES, count("STOP"))).thenReturn(ok(Map.of("total", 0, "totalList", List.of())));
 
         assertThat(runtime.activeInstances(row)).containsExactly(new FullSyncDsRuntime.ActiveInstance(2, "PAUSE"));
+    }
+
+    @Test
+    void anInstanceFinishingWhileTheCountsAreTakenDoesNotHideAPausedOneFurtherBack() {
+        // 第一页读到 102 还在运行；随后它结束了，于是按状态计数时它已被算进成功数。
+        var first = new JSONArray();
+        first.add(instance(102, "RUNNING_EXECUTION"));
+        var later = new JSONArray();
+        later.add(instance(102, "SUCCESS"));
+        for (int id = 101; id >= 3; id--) {
+            first.add(instance(id, "SUCCESS"));
+            later.add(instance(id, "SUCCESS"));
+        }
+        when(http.get(INSTANCES, page(1))).thenReturn(ok(Map.of("total", 102, "totalList", first)),
+                ok(Map.of("total", 102, "totalList", later)));
+        when(http.get(INSTANCES, page(2))).thenReturn(ok(Map.of("total", 102, "totalList",
+                List.of(instance(2, "PAUSE"), instance(1, "SUCCESS")))));
+        when(http.get(INSTANCES, count("SUCCESS"))).thenReturn(ok(Map.of("total", 101, "totalList", List.of())));
+        when(http.get(INSTANCES, count("FAILURE"))).thenReturn(ok(Map.of("total", 0, "totalList", List.of())));
+        when(http.get(INSTANCES, count("STOP"))).thenReturn(ok(Map.of("total", 0, "totalList", List.of())));
+
+        assertThat(runtime.activeInstances(row)).contains(new FullSyncDsRuntime.ActiveInstance(2, "PAUSE"));
     }
 
     @Test
@@ -275,14 +307,9 @@ class FullSyncDsRuntimeTest {
         assertThatIllegalStateException().isThrownBy(() -> runtime.activeInstances(row));
     }
 
-    /** 只取总数的按状态查询；state 为 null 时是不带状态的总数。 */
+    /** 只取总数的按状态查询。 */
     private static Map<String, Object> count(String state) {
-        var params = new java.util.HashMap<String, Object>(
-                Map.of("workflowDefinitionCode", WORKFLOW_CODE, "pageNo", 1, "pageSize", 1));
-        if (state != null) {
-            params.put("stateType", state);
-        }
-        return params;
+        return Map.of("workflowDefinitionCode", WORKFLOW_CODE, "stateType", state, "pageNo", 1, "pageSize", 1);
     }
 
     private static JSONObject ok(Object data) {

@@ -156,6 +156,15 @@ public class DatabaseTidbImpl extends DatabaseMysqlImpl implements IDatabaseInte
     }
 
     /**
+     * 驱动对 DATETIME(n)、TIMESTAMP(n) 一律报告 0 位小数秒；TiDB 的 information_schema.COLUMNS.DATETIME_PRECISION
+     * 与建表定义一致（8.5 实测），按它更正小数秒位数。
+     */
+    @Override
+    protected boolean supportsNativeTemporalMetadata() {
+        return getDatabaseType() == ProductTypeEnum.TIDB;
+    }
+
+    /**
      * Connector/J 的 JDBC 列模式处理可能丢弃含标识符引号的物理 TiDB 名称。
      * 原生相等条件保持名称为字面量，包括 '%' 与 '_'，并保留目录序号顺序。
      * 调用方保留连接与事务；此观测不提交事务，也不修改会话。

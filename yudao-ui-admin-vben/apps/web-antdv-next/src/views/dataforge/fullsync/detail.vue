@@ -170,6 +170,9 @@ const basicInfo = computed(() => {
     ['执行引擎', FULL_SYNC_ENGINE_LABEL],
     ['执行方式', fullSyncExecutionMethodLabels[method]],
     ['错误处理策略', c.errorContinue ? '错误继续执行' : '停止任务'],
+    ...(method !== 'REALTIME' && c.errorContinue
+      ? [['每台 Worker 并发表数', c.maxParallelTables ? `${c.maxParallelTables} 张` : '不限制']]
+      : []),
     ['脏数据处理策略', { CONTINUE: '继续执行', IGNORE: '忽略', STOP: '停止任务' }[c.dirtyDataStrategy ?? 'STOP']],
     ['目标表不存在时自动建表', c.autoCreateTargetTables ? '是' : '否'],
     ...(method === 'CRON' ? [

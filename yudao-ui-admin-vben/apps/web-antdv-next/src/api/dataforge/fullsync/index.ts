@@ -107,6 +107,8 @@ export interface FullSyncConfig {
   /** 仅实时同步：来源删除数据时是否同步删除目标数据。 */
   cdcSyncDelete?: boolean;
   errorContinue?: boolean;
+  /** 仅错误继续的批任务：每台 Worker 上同时同步的表数上限，不填表示不限制。 */
+  maxParallelTables?: number;
   dirtyDataStrategy?: 'CONTINUE' | 'IGNORE' | 'STOP';
   engine?: typeof FULL_SYNC_ENGINE;
   executionStrategy?: string;

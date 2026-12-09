@@ -235,9 +235,27 @@ public final class GreenplumNativeTables {
         };
     }
 
-    /** 同一产品渲染器也用于元数据 DDL 预览；实际执行仍使用上方原生计划。 */
+    /**
+     * 元数据 DDL 预览，按服务端报告的大版本选目录。
+     *
+     * <p>Greenplum 7 用与原生计划相同的渲染器（实际执行仍使用上方原生计划）；Greenplum 6 的目录不同，
+     * 由 {@link GreenplumLegacyTables} 读取，只产出预览。其他版本明确拒绝。</p>
+     */
     public static String ddl(Connection connection, String schema, String name, int timeout) {
+        GreenplumServerVersion version = null;
         try {
+            version = GreenplumServerVersion.read(connection, timeout);
+            if (version.major() == 6) {
+                String legacy = GreenplumLegacyTables.ddl(connection, schema, name, timeout);
+                if (legacy == null) {
+                    throw invalid();
+                }
+                return legacy;
+            }
+            if (version.major() != 7) {
+                throw new IllegalStateException(
+                        "Greenplum 表结构读取只支持 6 和 7 两个大版本，服务端报告的是：" + version.label());
+            }
             var captured = read(connection, schema, name, timeout);
             if (captured == null) {
                 throw invalid();
@@ -247,8 +265,29 @@ public final class GreenplumNativeTables {
             statements.addAll(GreenplumIndexes.createSql(captured.definition().indexes(), schema, name));
             return String.join(";\n", statements);
         } catch (SQLException error) {
-            throw new IllegalStateException("Greenplum native DDL capture failed");
+            throw readFailure(version == null ? "Greenplum 服务端版本" :
+                    version.label() + " 的表 " + schema + "." + name + " 的结构", error);
         }
+    }
+
+    /**
+     * 把目录查询失败转成能定位的原因：读的是什么、SQLSTATE、服务端消息的第一行。
+     *
+     * <p>不挂原始异常，消息里出现的地址和口令字样一律抹掉，避免连接串或口令随错误信息流到界面和日志。</p>
+     */
+    static IllegalStateException readFailure(String subject, SQLException error) {
+        String state = error.getSQLState();
+        String message = error.getMessage();
+        String detail = message == null ? "" : message.strip().lines().findFirst().orElse("").strip()
+                .replaceAll("(?i)(?:jdbc:)?[a-z][a-z0-9+.-]*://[^\\s'\"]+", "<地址已隐藏>")
+                .replaceAll("(?i)jdbc:[^\\s'\"]+", "<地址已隐藏>")
+                .replaceAll("(?i)(password|passwd|pwd)\\s*[=:]\\s*[^\\s&;,'\")]+", "$1=<已隐藏>");
+        if (detail.length() > 200) {
+            detail = detail.substring(0, 200);
+        }
+        return new IllegalStateException("读取 " + subject + "失败"
+                + (state == null || !state.matches("[0-9A-Z]{5}") ? "" : "（SQLSTATE " + state + "）")
+                + (detail.isEmpty() ? "" : "：" + detail));
     }
 
     /**

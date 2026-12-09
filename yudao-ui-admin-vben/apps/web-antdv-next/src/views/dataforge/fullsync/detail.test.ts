@@ -66,6 +66,8 @@ beforeEach(async () => {
       config: {
         ...createDefaultConfig(), taskName: `同步任务 ${id}`, sourceSelectedTables,
         autoCreateTargetTables: true, targetDatabaseId: '2', appendColumns,
+        ...(id === '30' ? { errorContinue: true, maxParallelTables: 4 } : {}),
+        ...(id === '31' ? { errorContinue: true } : {}),
         tableProperties: {
           [`source_${id}_11`]: {
             sourceComment: '水质采样记录', targetTable: 'ods_sample', targetComment: '采样明细',
@@ -137,6 +139,19 @@ it('切换基本信息后保留映射页码，切换到另一个任务后从第�
   await expectPage(2, 11, 20);
   await router.push('/full-sync/detail/21');
   await expectPage(1, 1, 10, '21');
+});
+
+it('基本信息只对错误继续的任务显示每台 Worker 的并发表数，未设置时显示不限制', async () => {
+  const basic = async (id: string) => {
+    await router.push(`/full-sync/detail/${id}`);
+    await vi.waitFor(() => expect(host.textContent).toContain(`同步任务 ${id}`));
+    click('基本信息');
+    await vi.waitFor(() => expect(host.textContent).toContain('错误处理策略'));
+    return host.textContent ?? '';
+  };
+  expect(await basic('20')).not.toContain('并发表数');
+  expect(await basic('30')).toMatch(/每台 Worker 并发表数\s*4 张/);
+  expect(await basic('31')).toMatch(/每台 Worker 并发表数\s*不限制/);
 });
 
 it('追加字段独立分页，零小数位和零默认值按原值显示，换任务后显示空态', async () => {

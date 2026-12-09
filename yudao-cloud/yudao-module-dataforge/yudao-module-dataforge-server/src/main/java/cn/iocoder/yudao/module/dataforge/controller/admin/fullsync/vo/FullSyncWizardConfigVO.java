@@ -62,6 +62,9 @@ public class FullSyncWizardConfigVO extends DataAccessSaveReqVO {
     @NotNull
     private Boolean errorContinue = false;
 
+    @Schema(description = "errorContinue 为 true 的批任务在每台 Worker 上同时同步的表数上限；为空表示不限制")
+    private Integer maxParallelTables;
+
     @Schema(description = "脏数据策略：STOP 停止，IGNORE 容忍 Doris 批加载拒绝的记录，CONTINUE 要求逐行留存后继续；发布时校验运行能力")
     @Pattern(regexp = "IGNORE|STOP|CONTINUE")
     @NotNull

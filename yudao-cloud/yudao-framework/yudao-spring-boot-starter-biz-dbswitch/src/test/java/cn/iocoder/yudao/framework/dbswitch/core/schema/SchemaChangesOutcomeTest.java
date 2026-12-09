@@ -200,6 +200,13 @@ class SchemaChangesOutcomeTest {
             when(rows.getString(4)).thenReturn("Doris");
             return rows;
         });
+        // 库里有了表之后，可见目录给出的库编号与 SHOW PROC '/dbs' 相同，作用域不变。
+        when(fixture.databaseIdQuery.executeQuery()).thenAnswer(ignored -> {
+            var rows = mock(ResultSet.class);
+            when(rows.next()).thenReturn(created.get(), false);
+            when(rows.getString(1)).thenReturn("456");
+            return rows;
+        });
         when(fixture.database.queryRelationFingerprint(any(), anyString())).thenReturn("generation-1");
         var metadata = new cn.iocoder.yudao.framework.dbswitch.core.model.TableSchemaMetadata(List.of(), List.of("id"),
                 cn.iocoder.yudao.framework.dbswitch.core.model.MetadataProvenance.unknown(),
@@ -212,11 +219,23 @@ class SchemaChangesOutcomeTest {
         var connection = mock(Connection.class);
         var database = mock(AbstractDatabase.class);
         var statement = mock(Statement.class);
-        var absentQuery = mock(java.sql.PreparedStatement.class);
+        var databaseIdQuery = mock(java.sql.PreparedStatement.class);
+        var exactQuery = mock(java.sql.PreparedStatement.class);
         when(connection.getAutoCommit()).thenReturn(true);
         when(connection.createStatement()).thenReturn(statement);
-        when(connection.prepareStatement(anyString())).thenReturn(absentQuery);
-        when(absentQuery.executeQuery()).thenAnswer(ignored -> mock(ResultSet.class));
+        // 库编号查询与表存在性查询的结果形状不同，必须分别模拟；空库在可见目录中没有行，回落到 SHOW PROC '/dbs'。
+        when(connection.prepareStatement(anyString())).thenAnswer(call -> {
+            String sql = call.getArgument(0);
+            if (sql.contains("information_schema.metadata_name_ids")) {
+                return databaseIdQuery;
+            }
+            if (sql.contains("information_schema.tables")) {
+                return exactQuery;
+            }
+            throw new AssertionError("Unexpected prepared metadata query: " + sql);
+        });
+        when(databaseIdQuery.executeQuery()).thenAnswer(ignored -> mock(ResultSet.class));
+        when(exactQuery.executeQuery()).thenAnswer(ignored -> mock(ResultSet.class));
         when(database.getDatabaseType()).thenReturn(ProductTypeEnum.DORIS);
         when(statement.executeQuery(anyString())).thenAnswer(call -> {
             String sql = call.getArgument(0);
@@ -250,10 +269,11 @@ class SchemaChangesOutcomeTest {
         var plan = new SqlScriptPlan(ProductTypeEnum.DORIS, SqlScriptPlan.digest(ddl),
                 List.of(new SqlScriptPlan.Step(1, ddl, SqlStatementClassifier.Kind.DDL)));
         when(database.planModelingSchemaScript(eq("warehouse"), eq("new_table"), anyList())).thenReturn(plan);
-        return new Fixture(connection, database, statement, absentQuery, plan);
+        return new Fixture(connection, database, statement, databaseIdQuery, exactQuery, plan);
     }
 
     private record Fixture(Connection connection, AbstractDatabase database, Statement statement,
-                           java.sql.PreparedStatement exactQuery, SqlScriptPlan plan) {
+                           java.sql.PreparedStatement databaseIdQuery, java.sql.PreparedStatement exactQuery,
+                           SqlScriptPlan plan) {
     }
 }

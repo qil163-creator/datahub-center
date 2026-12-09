@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.dataforge.service.fullsync;
 
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum;
 import cn.iocoder.yudao.framework.dbswitch.product.doris.DorisNativeSchema;
@@ -24,9 +25,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -51,7 +54,9 @@ import static cn.iocoder.yudao.module.dataforge.enums.ErrorCodeConstants.FULL_SY
 class FullSyncPlanCompiler {
 
     private static final Set<String> PHYSICAL_TABLE = Set.of("TABLE", "BASE TABLE", "MANAGED_TABLE", "EXTERNAL_TABLE");
-    private static final int MAX_TABLES = 100;
+    static final int MAX_TABLES = 100;
+    /** 多张表未通过核对时，汇总说明里直接写出的表数；其余的在逐表明细里。 */
+    private static final int SUMMARIZED_PROBLEMS = 5;
     private static final int MAX_WORKER_PAYLOAD_LENGTH = 96 * 1024;
     private static final Pattern WORKER_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,62}");
     static final String METHOD_REALTIME = "REALTIME";
@@ -237,87 +242,106 @@ class FullSyncPlanCompiler {
         var createTargets = new ArrayList<String>();
         Set<String> targetNames = config.isAutoCreateTargetTables()
                 ? databases.getTableList(targetId).stream().map(t -> t.getTableName()).collect(Collectors.toSet()) : Set.of();
+        var problemTables = new ArrayList<String>();
+        var problems = new ArrayList<ServiceException>();
+        // 只有各表并行的任务才有并发可言；没有设置上限时计划里不带这一项，已发布任务的摘要保持不变。
+        Concurrency concurrency = Boolean.TRUE.equals(config.getErrorContinue()) && config.getMaxParallelTables() != null
+                ? new Concurrency(wizardId.toString(), config.getMaxParallelTables()) : null;
         for (String sourceName : selected) {
-            var mapping = config.getConfigMap() == null ? null : config.getConfigMap().get(sourceName);
-            String targetName = mapping == null ? null : mapping.getTargetTableName();
-            if (targetName == null || targetName.isBlank() || !targets.add(config.isAutoCreateTargetTables()
-                    ? targetName.toLowerCase(Locale.ROOT) : targetName)
-                    || nonEmpty(mapping.getRegexColumnMapper()) || nonEmpty(mapping.getRegexTableMapper())
-                    || mapping.getDorisOptions() != null
-                    || nonEmpty(mapping.getSourcePrimaryKeys())
-                    || mapping.getIncreaseColumnName() != null || mapping.getTimestampColumn() != null) {
-                throw invalid(config.isAutoCreateTargetTables()
-                        ? "请为每张来源表指定不同的目标表名，整库同步只接受同名字段映射"
-                        : "请为每张来源表指定不同的现有目标表，整库同步只接受同名字段映射");
-            }
-            var sourceMeta = exactTable(source, sourceName);
-            Map<?, ?> settings = config.getTableProperties().get(sourceName) instanceof Map<?, ?> row ? row : Map.of();
-            boolean missing = config.isAutoCreateTargetTables() && !targetNames.contains(targetName);
-            if (missing && targetNames.stream().anyMatch(targetName::equalsIgnoreCase)) {
-                throw invalid("目标表名称大小写与现有表不一致：" + targetName);
-            }
-            boolean create = config.isAutoCreateTargetTables() && ((config.getNativePlanFingerprint() == null && missing)
-                    || (config.getNativeCreateTargets() != null && config.getNativeCreateTargets().contains(targetName)));
-            if (config.isAutoCreateTargetTables() && !create && FullSyncCreateTable.hasRules(settings)) {
-                throw invalid("分区、分桶和副本设置只适用于将要创建的目标表：" + targetName);
-            }
-            FullSyncCreateTable createTable = create ? FullSyncCreateTable.plan(sourceMeta, sourceProduct, targetProduct, settings, config.getAppendColumns()) : null;
-            var targetMeta = missing && create ? null : exactTable(target, targetName);
-            if (targetMeta != null) {
-                verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct, realtime, createTable);
-            }
-            var input = EtlTableReference.resolve(source, sourceName, null);
-            var output = EtlTableReference.resolve(target, targetName, null);
-            boolean sameConnection = source.getJdbcUrl() != null && source.getJdbcUrl().equals(target.getJdbcUrl());
-            if (sameConnection && Objects.equals(input.schema(), output.schema()) && input.table().equals(output.table())) {
-                throw invalid("源表和目标表不能是同一个物理表");
-            }
-            List<String> upsertKeys = List.of();
-            if (targetMeta != null && targetProduct == ProductTypeEnum.STARROCKS) {
-                requireStarrocksAppend(target, targetName);
-            } else if (targetMeta != null && create && targetProduct == ProductTypeEnum.DORIS) {
-                var comments = targetMeta.getColumns().stream().collect(Collectors.toMap(
-                        DatabaseTableColumnRespVO::getFieldName, column -> Objects.toString(column.getRemarks(), "")));
-                try {
-                    if (!"DUPLICATE".equals(DorisNativeSchema.catalogKeyModel(targetMeta.getCreateSql(), comments))) {
-                        throw new IllegalArgumentException();
-                    }
-                } catch (IllegalArgumentException invalidModel) {
-                    throw invalid("自动创建的 Doris 目标必须是 DUPLICATE KEY 表：" + targetName);
+            try {
+                var mapping = config.getConfigMap() == null ? null : config.getConfigMap().get(sourceName);
+                String targetName = mapping == null ? null : mapping.getTargetTableName();
+                if (targetName == null || targetName.isBlank() || !targets.add(config.isAutoCreateTargetTables()
+                        ? targetName.toLowerCase(Locale.ROOT) : targetName)
+                        || nonEmpty(mapping.getRegexColumnMapper()) || nonEmpty(mapping.getRegexTableMapper())
+                        || mapping.getDorisOptions() != null
+                        || nonEmpty(mapping.getSourcePrimaryKeys())
+                        || mapping.getIncreaseColumnName() != null || mapping.getTimestampColumn() != null) {
+                    throw invalid(config.isAutoCreateTargetTables()
+                            ? "请为每张来源表指定不同的目标表名，整库同步只接受同名字段映射"
+                            : "请为每张来源表指定不同的现有目标表，整库同步只接受同名字段映射");
                 }
-            } else if (targetMeta != null && targetProduct == ProductTypeEnum.DORIS) {
-                upsertKeys = dorisWriteKeys(sourceMeta, targetMeta, repeatable);
-            } else if (repeatable) {
-                verifyMatchingKeys(sourceMeta, targetMeta, realtime ? "实时同步" : "周期全量");
-                upsertKeys = targetMeta.getPrimaryKeys();
+                var sourceMeta = exactTable(source, sourceName);
+                Map<?, ?> settings = config.getTableProperties().get(sourceName) instanceof Map<?, ?> row ? row : Map.of();
+                boolean missing = config.isAutoCreateTargetTables() && !targetNames.contains(targetName);
+                if (missing && targetNames.stream().anyMatch(targetName::equalsIgnoreCase)) {
+                    throw invalid("目标表名称大小写与现有表不一致：" + targetName);
+                }
+                boolean create = config.isAutoCreateTargetTables() && ((config.getNativePlanFingerprint() == null && missing)
+                        || (config.getNativeCreateTargets() != null && config.getNativeCreateTargets().contains(targetName)));
+                if (config.isAutoCreateTargetTables() && !create && FullSyncCreateTable.hasRules(settings)) {
+                    throw invalid("分区、分桶和副本设置只适用于将要创建的目标表：" + targetName);
+                }
+                FullSyncCreateTable createTable = create ? FullSyncCreateTable.plan(sourceMeta, sourceProduct, targetProduct, settings, config.getAppendColumns()) : null;
+                var targetMeta = missing && create ? null : exactTable(target, targetName);
+                List<String> pairedColumns = targetMeta == null ? null
+                        : verifyFields(sourceMeta, targetMeta, sourceProduct, targetProduct, realtime, createTable);
+                var input = EtlTableReference.resolve(source, sourceName, null);
+                var output = EtlTableReference.resolve(target, targetName, null);
+                boolean sameConnection = source.getJdbcUrl() != null && source.getJdbcUrl().equals(target.getJdbcUrl());
+                if (sameConnection && Objects.equals(input.schema(), output.schema()) && input.table().equals(output.table())) {
+                    throw invalid("源表和目标表不能是同一个物理表");
+                }
+                List<String> upsertKeys = List.of();
+                if (targetMeta != null && targetProduct == ProductTypeEnum.STARROCKS) {
+                    requireStarrocksAppend(target, targetName);
+                } else if (targetMeta != null && create && targetProduct == ProductTypeEnum.DORIS) {
+                    var comments = targetMeta.getColumns().stream().collect(Collectors.toMap(
+                            DatabaseTableColumnRespVO::getFieldName, column -> Objects.toString(column.getRemarks(), "")));
+                    try {
+                        if (!"DUPLICATE".equals(DorisNativeSchema.catalogKeyModel(targetMeta.getCreateSql(), comments))) {
+                            throw new IllegalArgumentException();
+                        }
+                    } catch (IllegalArgumentException invalidModel) {
+                        throw invalid("自动创建的 Doris 目标必须是 DUPLICATE KEY 表：" + targetName);
+                    }
+                } else if (targetMeta != null && targetProduct == ProductTypeEnum.DORIS) {
+                    upsertKeys = dorisWriteKeys(sourceMeta, targetMeta, repeatable);
+                } else if (repeatable) {
+                    verifyMatchingKeys(sourceMeta, targetMeta, realtime ? "实时同步" : "周期全量");
+                    upsertKeys = targetMeta.getPrimaryKeys();
+                }
+                var sourceColumns = sourceMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
+                var columns = create ? sourceColumns : pairedColumns;
+                requireWorkerIdentifiers(input, output, columns, sourceColumns);
+                if (create) {
+                    createTargets.add(targetName);
+                    tableEvidence.add(List.of(TableShape.of(sourceMeta), createTable));
+                    legacyTableEvidence.add(List.of(sourceMeta, createTable));
+                } else {
+                    tableEvidence.add(List.of(TableShape.of(sourceMeta), TableShape.of(targetMeta)));
+                    legacyTableEvidence.add(List.of(sourceMeta, targetMeta));
+                }
+                if (realtime) {
+                    // 一个连接只对应一个物理库或模式，全部表共用同一对来源、目标模式。
+                    sourceSchema = input.schema();
+                    targetSchema = output.schema();
+                    routes.add(new TableRoute(input.table(), output.table()));
+                    continue;
+                }
+                var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
+                        input.schema(), input.table(), output.schema(), output.table(), columns, sourceColumns, batchSize,
+                        upsertKeys, createTable, ignoreRejectedRows ? "IGNORE" : null, concurrency);
+                String id = "table_" + (nodes.size() + 1);
+                // DS 的 CONTINUE 只调度独立分支，失败步骤的后继仍会被跳过。
+                List<String> upstream = nodes.isEmpty() || Boolean.TRUE.equals(config.getErrorContinue())
+                        ? List.of() : List.of(nodes.getLast().id());
+                nodes.add(new WorkflowDefinitionParameters.Node(id, sourceName + " → " + targetName,
+                        "SEATUNNEL", seaTunnelParameters(JsonUtils.toJsonString(job)), upstream));
+            } catch (ServiceException problem) {
+                // 只收集本类对这张表的核对结论；读不到元数据等其他失败对后面的表同样成立，立即中止。
+                if (!FULL_SYNC_WIZARD_STEP_INVALID.getCode().equals(problem.getCode())) {
+                    throw problem;
+                }
+                problems.add(problem);
+                problemTables.add(sourceName);
             }
-            var sourceColumns = sourceMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
-            var columns = create ? sourceColumns : targetMeta.getColumns().stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
-            requireWorkerIdentifiers(input, output, columns, sourceColumns);
-            if (create) {
-                createTargets.add(targetName);
-                tableEvidence.add(List.of(TableShape.of(sourceMeta), createTable));
-                legacyTableEvidence.add(List.of(sourceMeta, createTable));
-            } else {
-                tableEvidence.add(List.of(TableShape.of(sourceMeta), TableShape.of(targetMeta)));
-                legacyTableEvidence.add(List.of(sourceMeta, targetMeta));
-            }
-            if (realtime) {
-                // 一个连接只对应一个物理库或模式，全部表共用同一对来源、目标模式。
-                sourceSchema = input.schema();
-                targetSchema = output.schema();
-                routes.add(new TableRoute(input.table(), output.table()));
-                continue;
-            }
-            var job = new TableSyncJob(sourceId.toString(), targetId.toString(), sourceProduct.name(), targetProduct.name(),
-                    input.schema(), input.table(), output.schema(), output.table(), columns, sourceColumns, batchSize,
-                    upsertKeys, createTable, ignoreRejectedRows ? "IGNORE" : null);
-            String id = "table_" + (nodes.size() + 1);
-            // DS 的 CONTINUE 只调度独立分支，失败步骤的后继仍会被跳过。
-            List<String> upstream = nodes.isEmpty() || Boolean.TRUE.equals(config.getErrorContinue())
-                    ? List.of() : List.of(nodes.getLast().id());
-            nodes.add(new WorkflowDefinitionParameters.Node(id, sourceName + " → " + targetName,
-                    "SEATUNNEL", seaTunnelParameters(JsonUtils.toJsonString(job)), upstream));
+        }
+        if (problems.size() == 1) {
+            throw problems.getFirst();
+        }
+        if (!problems.isEmpty()) {
+            throw tableProblems(problemTables, problems);
         }
         if (realtime) {
             var job = new CdcSyncJob("CDC", wizardId.toString(), sourceId.toString(), targetId.toString(),
@@ -391,7 +415,15 @@ class FullSyncPlanCompiler {
                                 String targetTable, List<String> columns, List<String> sourceColumns, int batchSize,
                                 List<String> upsertKeys,
                                 @JsonInclude(JsonInclude.Include.NON_NULL) FullSyncCreateTable createTable,
-                                @JsonInclude(JsonInclude.Include.NON_NULL) String dirtyDataStrategy) {
+                                @JsonInclude(JsonInclude.Include.NON_NULL) String dirtyDataStrategy,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) Concurrency concurrency) {
+    }
+
+    /**
+     * “错误继续”的任务各表并行执行。DS 的任务组在停止实例时不会取消排队中的节点，实例会一直停在停止中，
+     * 所以并发上限交给 Worker 启动器：同一个任务（taskId）在一台 Worker 上最多同时同步 limit 张表。
+     */
+    private record Concurrency(String taskId, int limit) {
     }
 
     /**
@@ -435,6 +467,10 @@ class FullSyncPlanCompiler {
         if (Boolean.TRUE.equals(config.getErrorContinue()) && METHOD_REALTIME.equals(config.getExecutionMethod())) {
             throw invalid("实时同步的多张表共用同一 CDC 作业，无法在某张表出错后单独继续其余表；请选择「错误停止执行」");
         }
+        if (config.getMaxParallelTables() != null
+                && (config.getMaxParallelTables() < 1 || config.getMaxParallelTables() > MAX_TABLES)) {
+            throw invalid("同时同步的表数须为 1 至 " + MAX_TABLES);
+        }
         if (!Set.of("SERIAL_WAIT", "SERIAL_DISCARD", "SERIAL_PRIORITY").contains(config.getExecutionStrategy())) {
             throw invalid("整库同步只支持串行执行策略，避免多个全量任务并发写入");
         }
@@ -453,13 +489,16 @@ class FullSyncPlanCompiler {
     }
 
     /**
-     * 两张表的字段须按位置一一对应。不同产品对未加引号的标识符大小写处理不同（Oracle、DB2 转大写，
-     * PostgreSQL 转小写），批任务允许对应字段只有大小写不同，由启动器分别按两边的原名读写；
-     * 实时同步由连接器按来源字段名写入目标，要求完全同名。
+     * 核对两张表的字段，返回与来源字段一一对应的目标字段名（按来源表的字段顺序）。
+     *
+     * <p>预先建好的目标表按字段名对应，字段顺序可以不同：启动器的读取和写入语句都逐个写出字段名。
+     * 不同产品对未加引号的标识符大小写处理不同（Oracle、DB2 转大写，PostgreSQL 转小写），批任务允许对应字段
+     * 只有大小写不同，由启动器分别按两边的原名读写；实时同步由连接器按来源字段名写入目标，要求完全同名。
+     * 平台自己建出的目标表结构是确定的，仍按位置核对，追加的固定字段排在来源字段之后。</p>
      */
-    private static void verifyFields(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
-                                     ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct, boolean exactNames,
-                                     FullSyncCreateTable createTable) {
+    private static List<String> verifyFields(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
+                                             ProductTypeEnum sourceProduct, ProductTypeEnum targetProduct,
+                                             boolean exactNames, FullSyncCreateTable createTable) {
         int sourceSize = source.getColumns().size();
         int extensionSize = createTable == null ? 0 : createTable.appendColumns().size();
         if (sourceSize + extensionSize != target.getColumns().size()) {
@@ -471,30 +510,70 @@ class FullSyncPlanCompiler {
                 throw invalid("目标表追加字段顺序与发布时的配置不一致：" + target.getTableName());
             }
         }
-        for (int index = 0; index < source.getColumns().size(); index++) {
+        List<String> paired = createTable == null ? pairedNames(source, target)
+                : target.getColumns().subList(0, sourceSize).stream().map(DatabaseTableColumnRespVO::getFieldName).toList();
+        var outputs = new HashMap<String, DatabaseTableColumnRespVO>();
+        target.getColumns().forEach(column -> outputs.put(column.getFieldName(), column));
+        for (int index = 0; index < sourceSize; index++) {
             var input = source.getColumns().get(index);
-            var output = target.getColumns().get(index);
             String name = input.getFieldName();
-            if (exactNames && name != null && !name.equals(output.getFieldName())
-                    && name.equalsIgnoreCase(output.getFieldName())) {
+            String outputName = paired.get(index);
+            if (name == null || outputName == null || !name.equalsIgnoreCase(outputName)) {
+                throw invalid("目标表 " + target.getTableName() + " 没有与来源同名的字段：" + name);
+            }
+            if (exactNames && !name.equals(outputName)) {
                 throw invalid("实时同步要求来源与目标的字段名大小写一致：" + target.getTableName() + "." + name);
             }
-            if (name == null || !name.equalsIgnoreCase(output.getFieldName()) || unsafeIdentifier(name)
-                    || unsafeIdentifier(output.getFieldName())
-                    || !FullSyncColumnCompatibility.compatible(input, output, sourceProduct, targetProduct)) {
-                throw invalid("目标表 " + target.getTableName() + " 的字段顺序、类型、容量或可空性不匹配：" + name);
+            if (unsafeIdentifier(name) || unsafeIdentifier(outputName)
+                    || !FullSyncColumnCompatibility.compatible(input, outputs.get(outputName), sourceProduct, targetProduct)) {
+                throw invalid("目标表 " + target.getTableName() + " 的字段类型、容量或可空性不匹配：" + name);
             }
         }
+        return paired;
     }
 
-    /** 把来源表的字段名换成同一位置上目标表的字段名，用于比较两边的主键。 */
+    /**
+     * 按来源表的字段顺序，给出目标表里与每个来源字段同名的字段；找不到或无法确定时该位置为 null。
+     *
+     * <p>先配完全同名的，再在剩下的目标字段里找只有大小写不同的；后者必须唯一，
+     * 目标表同时有 code 和 Code 时不替用户猜来源的 CODE 对应哪一个。</p>
+     */
+    private static List<String> pairedNames(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target) {
+        var free = new LinkedHashSet<String>();
+        target.getColumns().forEach(column -> free.add(column.getFieldName()));
+        var pairs = new HashMap<String, String>();
+        for (var column : source.getColumns()) {
+            String name = column.getFieldName();
+            if (name != null && free.remove(name)) {
+                pairs.put(name, name);
+            }
+        }
+        for (var column : source.getColumns()) {
+            String name = column.getFieldName();
+            if (name == null || pairs.containsKey(name)) {
+                continue;
+            }
+            var candidates = free.stream().filter(other -> other != null && other.equalsIgnoreCase(name)).toList();
+            if (candidates.size() == 1) {
+                pairs.put(name, candidates.getFirst());
+                free.remove(candidates.getFirst());
+            }
+        }
+        var result = new ArrayList<String>(source.getColumns().size());
+        source.getColumns().forEach(column -> result.add(pairs.get(column.getFieldName())));
+        return result;
+    }
+
+    /** 把来源表的字段名换成目标表里对应字段的名字，用于比较两边的主键。 */
     private static Set<String> targetNames(DatabaseTableMetaRespVO source, DatabaseTableMetaRespVO target,
                                            List<String> sourceNames) {
-        var names = new LinkedHashMap<String, String>();
+        var names = new HashMap<String, String>();
+        var paired = pairedNames(source, target);
         for (int index = 0; index < source.getColumns().size(); index++) {
-            names.put(source.getColumns().get(index).getFieldName(), target.getColumns().get(index).getFieldName());
+            names.put(source.getColumns().get(index).getFieldName(), paired.get(index));
         }
-        return sourceNames.stream().map(name -> names.getOrDefault(name, name)).collect(Collectors.toSet());
+        return sourceNames.stream().map(name -> Objects.requireNonNullElse(names.get(name), name))
+                .collect(Collectors.toSet());
     }
 
     private static void requireWorkerIdentifiers(EtlTableReference input, EtlTableReference output, List<String> columns,
@@ -581,5 +660,24 @@ class FullSyncPlanCompiler {
 
     private static RuntimeException invalid(String message) {
         return exception(FULL_SYNC_WIZARD_STEP_INVALID, message);
+    }
+
+    /**
+     * 多张表未通过核对时的汇总：一次列出全部有问题的表，用户不必改一张、再校验、再发现下一张。
+     *
+     * <p>汇总的说明只写出前几张；每张表各自的结论作为 suppressed 异常附在汇总上，预检接口逐条展示。</p>
+     */
+    private static ServiceException tableProblems(List<String> tables, List<ServiceException> problems) {
+        String prefix = exception(FULL_SYNC_WIZARD_STEP_INVALID, "").getMessage();
+        var details = new ArrayList<String>(problems.size());
+        for (int index = 0; index < problems.size(); index++) {
+            String text = problems.get(index).getMessage();
+            details.add("来源表 " + tables.get(index) + "：" + (text.startsWith(prefix) ? text.substring(prefix.length()) : text));
+        }
+        int shown = Math.min(SUMMARIZED_PROBLEMS, details.size());
+        var summary = exception(FULL_SYNC_WIZARD_STEP_INVALID, "共 " + details.size() + " 张表未通过核对：" + String.join("；", details.subList(0, shown))
+                + (details.size() > shown ? "；其余 " + (details.size() - shown) + " 张请查看预检结果" : ""));
+        details.forEach(detail -> summary.addSuppressed(new ServiceException(summary.getCode(), detail)));
+        return summary;
     }
 }

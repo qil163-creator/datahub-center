@@ -670,6 +670,33 @@ describe('整库同步列表行操作', () => {
     expect(harness.remove).toHaveBeenCalledWith(row.id, row.revision);
   });
 
+  it('删除启动过的实时任务时，确认框写明需要另行清理的复制槽和发布', async () => {
+    const stream = {
+      ...row,
+      dsWorkflowCode: '601',
+      streamRunNo: 2,
+      streamSlotName: 'dh_full_sync_42',
+      config: { ...row.config, executionMethod: 'REALTIME' },
+    };
+    harness.page.mockResolvedValue({ list: [stream], total: 1 });
+    await refresh();
+
+    menuItem('删除任务').click();
+
+    expect(harness.confirm.content).toContain('dh_full_sync_42');
+    expect(harness.confirm.content).toContain('数据库管理员');
+  });
+
+  it('没有启动过的任务删除时不提复制槽', async () => {
+    const never = { ...row, streamRunNo: 0, streamSlotName: 'dh_full_sync_42', config: { ...row.config, executionMethod: 'REALTIME' } };
+    harness.page.mockResolvedValue({ list: [never], total: 1 });
+    await refresh();
+
+    menuItem('删除任务').click();
+
+    expect(harness.confirm.content).toBe('确认删除选中的 1 个整库同步配置？');
+  });
+
   it('更多操作按状态显示对应图标，已提交或待核对任务的删除项位于末尾且禁用', async () => {
     const tasks = [
       { ...published, dsWorkflowCode: '501' },

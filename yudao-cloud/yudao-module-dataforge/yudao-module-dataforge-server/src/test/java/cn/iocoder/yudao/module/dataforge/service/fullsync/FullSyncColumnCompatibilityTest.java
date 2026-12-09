@@ -10,6 +10,7 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DM
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.DORIS;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.GBASE8A;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.HIVE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.INFLUXDB3;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.KINGBASE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MARIADB;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.MYSQL;
@@ -21,6 +22,8 @@ import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.PO
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLITE3;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SQLSERVER;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.STARROCKS;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.SYBASE;
+import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TDENGINE;
 import static cn.iocoder.yudao.framework.dbswitch.common.type.ProductTypeEnum.TIDB;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -187,6 +190,25 @@ class FullSyncColumnCompatibilityTest {
     }
 
     @Test
+    void starrocksBooleanFollowsTheBooleanRuleAndLargeintStaysRejected() {
+        // DB Switch 现在按原名报告 StarRocks 的 BOOLEAN、LARGEINT（此前是 TINYINT、BIGINT UNSIGNED）。
+        // BOOLEAN 与自动建表选出的 BOOLEAN 字段按同一条布尔规则核对。
+        assertTrue(compatible(column("bool"), column("BOOLEAN"), POSTGRESQL, STARROCKS));
+        assertTrue(compatible(column("BOOLEAN"), column("bool"), STARROCKS, POSTGRESQL));
+        assertTrue(compatible(column("BOOLEAN"), column("BOOLEAN"), STARROCKS, STARROCKS));
+        assertFalse(compatible(column("BOOLEAN"), column("TINYINT"), STARROCKS, STARROCKS));
+        assertFalse(compatible(column("tinyint"), column("BOOLEAN"), MYSQL, STARROCKS));
+        // LARGEINT 和修正前一样不接受：驱动按有符号 64 位整数解码它，同步没有实测。
+        assertFalse(compatible(column("LARGEINT"), column("LARGEINT"), STARROCKS, STARROCKS));
+        assertFalse(compatible(column("LARGEINT"), column("numeric"), STARROCKS, POSTGRESQL));
+        assertFalse(compatible(column("int8"), column("LARGEINT"), POSTGRESQL, STARROCKS));
+        assertFalse(compatible(column("BIGINT UNSIGNED"), column("BIGINT UNSIGNED"), STARROCKS, STARROCKS));
+        // Doris 的规则不变。
+        assertTrue(compatible(column("BOOLEAN"), column("bool"), DORIS, POSTGRESQL));
+        assertTrue(compatible(column("LARGEINT"), column("LARGEINT"), DORIS, DORIS));
+    }
+
+    @Test
     void dorisCanBeReadAndStillHonoursNullabilityRules() {
         assertTrue(compatible(column("BIGINT"), column("int8"), DORIS, POSTGRESQL));
         assertTrue(compatible(column("BIGINT"), column("BIGINT"), DORIS, DORIS));
@@ -210,7 +232,7 @@ class FullSyncColumnCompatibilityTest {
         // 未给精度的 NUMBER 无法确认取值域。
         assertFalse(compatible(column("NUMBER"), typedDecimal("numeric", 38, 10), ORACLE, POSTGRESQL));
         assertTrue(compatible(column("INT IDENTITY"), column("int8"), SQLSERVER, POSTGRESQL));
-        // ClickHouse 只作为目标；可空和低基数的包装类型取被包装的类型。
+        // ClickHouse 的可空和低基数的包装类型取被包装的类型。
         assertTrue(compatible(column("int"), column("Nullable(Int64)"), MYSQL, CLICKHOUSE));
         assertTrue(compatible(typedDecimal("decimal", 10, 2), typedDecimal("Nullable(Decimal(10, 2))", 10, 2),
                 TIDB, CLICKHOUSE));
@@ -267,30 +289,175 @@ class FullSyncColumnCompatibilityTest {
         assertFalse(compatible(column("date"), scaled("TIMESTAMP(6)", 6), POSTGRESQL, ORACLE));
         assertFalse(compatible(column("date"), column("datetime"), POSTGRESQL, SQLSERVER));
         assertFalse(compatible(column("date"), scaled("datetime", 0), POSTGRESQL, TIDB));
-        // Oracle 兼容模式下 DATE 可能带时间，只允许同产品同定义。
-        assertFalse(compatible(column("date"), column("date"), OPENGAUSS, POSTGRESQL));
-        assertTrue(compatible(column("date"), column("date"), OPENGAUSS, OPENGAUSS));
-        assertFalse(compatible(column("DATE"), column("date"), DM, POSTGRESQL));
+        // 实测 openGauss 的 Oracle 兼容库把 DATE 列报为 TIMESTAMP(0)，元数据里的 DATE 只含日期。
+        assertTrue(compatible(column("date"), column("date"), OPENGAUSS, POSTGRESQL));
+        assertTrue(compatible(column("date"), column("date"), POSTGRESQL, OPENGAUSS));
+        assertFalse(compatible(scaled("timestamp", 0), column("date"), OPENGAUSS, POSTGRESQL));
+        // 人大金仓的 Oracle 兼容模式尚未核对，DATE 只允许同产品同定义。
+        assertFalse(compatible(column("date"), column("date"), KINGBASE, POSTGRESQL));
+        assertTrue(compatible(column("date"), column("date"), KINGBASE, KINGBASE));
+        // 实测达梦元数据里的 DATE 只含日期（Oracle 兼容模式下建的 DATE 列报为 TIMESTAMP），BIT 与布尔值互转一致。
+        assertTrue(compatible(column("DATE"), column("date"), DM, POSTGRESQL));
+        assertTrue(compatible(column("date"), column("DATE"), POSTGRESQL, DM));
+        assertFalse(compatible(scaled("timestamp", 0), column("DATE"), POSTGRESQL, DM));
+        assertTrue(compatible(column("bool"), column("BIT"), POSTGRESQL, DM));
+        assertTrue(compatible(column("BIT"), column("bool"), DM, POSTGRESQL));
+        // 实测 Db2 12.1 的 BOOLEAN 与布尔值互转一致。
+        assertTrue(compatible(column("bool"), column("BOOLEAN"), POSTGRESQL, DB2));
+        assertTrue(compatible(column("BOOLEAN"), column("bool"), DB2, POSTGRESQL));
         // 实测 TiDB、OceanBase 的驱动默认严格模式；GBase 8a 未核对，不接收日期范围更大的来源。
         assertTrue(compatible(scaled("timestamp", 6), scaled("datetime", 6), POSTGRESQL, TIDB));
         assertTrue(compatible(scaled("timestamp", 6), scaled("datetime", 6), POSTGRESQL, OCEANBASE));
         assertFalse(compatible(scaled("timestamp", 6), scaled("datetime", 6), POSTGRESQL, GBASE8A));
         assertTrue(compatible(scaled("datetime2", 6), scaled("datetime", 6), SQLSERVER, GBASE8A));
-        // 实测 TiDB 的元数据小数秒位数恒为 0，以显示长度（19 为整秒，26 为 6 位）为准。
+        // MySQL 系的小数秒位数取元数据位数和显示长度（19 为整秒，26 为 6 位）推出的位数中较大的一个：
+        // 元数据位数报成 0 时（DB Switch 修正前的 TiDB）仍以显示长度为准。
         assertFalse(compatible(displayed("datetime", 26), scaled("timestamp", 0), TIDB, POSTGRESQL));
         assertTrue(compatible(displayed("datetime", 26), scaled("timestamp", 6), TIDB, POSTGRESQL));
         assertTrue(compatible(displayed("datetime", 19), scaled("timestamp", 0), TIDB, POSTGRESQL));
         assertTrue(compatible(scaled("timestamp", 6), displayed("datetime", 26), POSTGRESQL, TIDB));
         assertFalse(compatible(scaled("timestamp", 6), displayed("datetime", 23), POSTGRESQL, TIDB));
-        // StarRocks 的 DATETIME 固定微秒精度，元数据位数恒为 0，按 6 位核对。
+        // DB Switch 现在读到的 TiDB 位数与显示长度一致（实测 8.5：DATETIME(3) 为 3 位、长度 23），结论不变。
+        var millis = displayed("datetime", 23);
+        millis.setScale(3);
+        assertTrue(compatible(millis, scaled("timestamp", 3), TIDB, POSTGRESQL));
+        assertFalse(compatible(millis, scaled("timestamp", 0), TIDB, POSTGRESQL));
+        assertTrue(compatible(scaled("timestamp", 3), millis, POSTGRESQL, TIDB));
+        assertFalse(compatible(scaled("timestamp", 6), millis, POSTGRESQL, TIDB));
+        // StarRocks 的 DATETIME 固定微秒精度，不看元数据位数，一律按 6 位核对
+        // （DB Switch 修正前报 0，现在报 6，实测 3.5）。
         assertFalse(compatible(scaled("DATETIME", 0), scaled("timestamp", 0), STARROCKS, POSTGRESQL));
         assertTrue(compatible(scaled("DATETIME", 0), scaled("timestamp", 6), STARROCKS, POSTGRESQL));
         assertTrue(compatible(scaled("timestamp", 6), scaled("DATETIME", 0), POSTGRESQL, STARROCKS));
-        // ClickHouse 的日期时间类型只允许同产品同定义。
+        assertFalse(compatible(scaled("DATETIME", 6), scaled("timestamp", 3), STARROCKS, POSTGRESQL));
+        assertTrue(compatible(scaled("DATETIME", 6), scaled("timestamp", 6), STARROCKS, POSTGRESQL));
+        assertTrue(compatible(scaled("timestamp", 6), scaled("DATETIME", 6), POSTGRESQL, STARROCKS));
+        // ClickHouse 的日期类型作为目标只接收同产品同定义的列，见 clickhouseSourcesKeepValuesAndItsTimeColumnsAreNeverTargets。
         assertFalse(compatible(column("date"), column("Date"), POSTGRESQL, CLICKHOUSE));
-        assertTrue(compatible(column("Nullable(DateTime64(3))"), column("Nullable(DateTime64(3))"), CLICKHOUSE, CLICKHOUSE));
         assertTrue(compatible(column("TIMESTAMP"), scaled("TIMESTAMP", 9), HIVE, DB2));
         assertFalse(compatible(column("TIMESTAMP"), scaled("timestamp", 6), HIVE, POSTGRESQL));
+    }
+
+    @Test
+    void clickhouseSourcesKeepValuesAndItsTimeColumnsAreNeverTargets() {
+        // 实测 ClickHouse 25.8、clickhouse-jdbc 0.11.3：下列类型读出的值与库内一致。
+        assertTrue(compatible(column("Nullable(Int64)"), column("int8"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("Int32"), column("bigint"), CLICKHOUSE, MYSQL));
+        assertFalse(compatible(column("Int64"), column("int4"), CLICKHOUSE, POSTGRESQL));
+        // 无符号整数要放进多一位的有符号整数；UInt64 只能放进整数部分至少 20 位的定点小数。
+        assertTrue(compatible(column("UInt8"), column("int2"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("UInt16"), column("int4"), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(column("UInt16"), column("int2"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("Nullable(UInt32)"), column("int8"), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(column("UInt32"), column("int4"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("UInt32"), decimal(10, 0), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(column("UInt64"), column("int8"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("UInt64"), decimal(20, 0), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(column("UInt64"), decimal(19, 0), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(typedDecimal("Nullable(Decimal(12, 4))", 12, 4), decimal(12, 4), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(typedDecimal("Decimal(38, 10)", 38, 10), decimal(38, 4), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("Float32"), column("float4"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("Float64"), column("float8"), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(column("Float64"), column("float4"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("LowCardinality(Nullable(String))"), column("text"), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(column("String"), sized("varchar", 255), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("Bool"), column("bool"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("bool"), column("Nullable(Bool)"), POSTGRESQL, CLICKHOUSE));
+        // 日期和时间读出的是字面值，写入能保存全部小数秒位数的目标。
+        assertTrue(compatible(column("Date"), column("date"), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(column("Date32"), column("DATE"), CLICKHOUSE, MYSQL));
+        assertTrue(compatible(scaled("DateTime", 0), scaled("timestamp", 0), CLICKHOUSE, POSTGRESQL));
+        assertTrue(compatible(scaled("DateTime('Asia/Shanghai')", 0), scaled("DATETIME", 0), CLICKHOUSE, MYSQL));
+        assertTrue(compatible(scaled("Nullable(DateTime64(6))", 6), scaled("timestamp", 6), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(scaled("DateTime64(9)", 9), scaled("timestamp", 6), CLICKHOUSE, POSTGRESQL));
+        assertFalse(compatible(column("DateTime64(3)"), scaled("timestamp", 6), CLICKHOUSE, POSTGRESQL));
+        // 实测服务器时区不是 UTC 时，写入的 DateTime、DateTime64 整体偏移：不能作为目标，同产品同定义也不行。
+        assertFalse(compatible(scaled("Nullable(DateTime64(3))", 3), scaled("Nullable(DateTime64(3))", 3),
+                CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(scaled("DateTime", 0), scaled("DateTime", 0), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(scaled("timestamp", 3), scaled("DateTime64(3)", 3), POSTGRESQL, CLICKHOUSE));
+        // Date、Date32 取值范围窄，无符号整数存不下负数：作为目标只接收同产品同定义的列。
+        assertTrue(compatible(column("Date"), column("Date"), CLICKHOUSE, CLICKHOUSE));
+        assertTrue(compatible(column("Date32"), column("Nullable(Date32)"), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(column("Date32"), column("Date"), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(column("Date"), column("Date32"), CLICKHOUSE, CLICKHOUSE));
+        assertTrue(compatible(column("UInt64"), column("UInt64"), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(column("UInt8"), column("UInt16"), CLICKHOUSE, CLICKHOUSE));
+        assertTrue(compatible(column("UInt8"), column("Int16"), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(column("Int8"), column("UInt8"), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(column("smallint"), column("UInt32"), MYSQL, CLICKHOUSE));
+        // FixedString 读出时去掉末尾补的零字节，只允许同产品同定义。
+        assertTrue(compatible(sized("FixedString(6)", 6), sized("FixedString(6)", 6), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(sized("FixedString(6)", 6), sized("FixedString(8)", 8), CLICKHOUSE, CLICKHOUSE));
+        assertFalse(compatible(sized("FixedString(6)", 6), column("text"), CLICKHOUSE, POSTGRESQL));
+    }
+
+    @Test
+    void tdengineSourcesFollowTheDatabaseTimePrecisionAndUnsignedRanges() {
+        // 实测 TDengine 3.3.8.8：TIMESTAMP 的小数秒位数是库的时间精度（毫秒 3、微秒 6、纳秒 9），由元数据给出。
+        assertTrue(compatible(scaled("TIMESTAMP", 3), scaled("timestamp", 6), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(scaled("TIMESTAMP", 3), scaled("DATETIME", 3), TDENGINE, MYSQL));
+        assertFalse(compatible(scaled("TIMESTAMP", 3), scaled("DATETIME", 0), TDENGINE, MYSQL));
+        assertTrue(compatible(scaled("TIMESTAMP", 3), scaled("DATETIME", 3), TDENGINE, DORIS));
+        assertTrue(compatible(scaled("TIMESTAMP", 3), scaled("DATETIME", 6), TDENGINE, STARROCKS));
+        assertTrue(compatible(scaled("TIMESTAMP", 6), scaled("timestamp", 6), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(scaled("TIMESTAMP", 9), scaled("timestamp", 6), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(scaled("TIMESTAMP", 9), scaled("TIMESTAMP", 9), TDENGINE, ORACLE));
+        // 读不到库的时间精度时位数未知，不能当成 0 位。
+        assertFalse(compatible(column("TIMESTAMP"), scaled("timestamp", 6), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("TINYINT"), column("int2"), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("BIGINT"), column("BIGINT"), TDENGINE, DORIS));
+        assertFalse(compatible(column("BIGINT"), column("int4"), TDENGINE, POSTGRESQL));
+        // 无符号整数要放进多一位的有符号整数；BIGINT UNSIGNED 只能放进整数部分至少 20 位的定点小数。
+        assertTrue(compatible(column("TINYINT UNSIGNED"), column("int2"), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("SMALLINT UNSIGNED"), column("int4"), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(column("SMALLINT UNSIGNED"), column("int2"), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("INT UNSIGNED"), column("int8"), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(column("INT UNSIGNED"), column("int4"), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(column("BIGINT UNSIGNED"), column("int8"), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("BIGINT UNSIGNED"), decimal(20, 0), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(column("BIGINT UNSIGNED"), decimal(19, 0), TDENGINE, POSTGRESQL));
+        // MySQL 系没有登记无符号类型，仍被拒绝。
+        assertFalse(compatible(column("BIGINT UNSIGNED"), decimal(20, 0), MYSQL, POSTGRESQL));
+        assertFalse(compatible(column("INT UNSIGNED"), column("INT UNSIGNED"), MYSQL, MYSQL));
+        assertFalse(compatible(column("INT UNSIGNED"), column("BIGINT"), TIDB, TIDB));
+        assertFalse(compatible(column("INT(10) UNSIGNED ZEROFILL"), column("bigint"), MYSQL, MYSQL));
+        assertTrue(compatible(typedDecimal("DECIMAL", 18, 4), decimal(18, 4), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("FLOAT"), column("float4"), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("DOUBLE"), column("float8"), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(column("DOUBLE"), column("float4"), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(column("BOOL"), column("bool"), TDENGINE, POSTGRESQL));
+        // NCHAR 按字符计长，VARCHAR（元数据里叫 BINARY）按字节；按字节计长的目标按每个字符 4 字节估算。
+        assertTrue(compatible(sized("NCHAR", 20), sized("varchar", 20), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(sized("NCHAR", 20), sized("varchar", 19), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(sized("BINARY", 40), sized("varchar", 40), TDENGINE, POSTGRESQL));
+        assertTrue(compatible(sized("NCHAR", 20), column("text"), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(sized("NCHAR", 20), sized("VARCHAR", 40), TDENGINE, DORIS));
+        assertTrue(compatible(sized("NCHAR", 20), sized("VARCHAR", 80), TDENGINE, DORIS));
+        assertFalse(compatible(column("VARBINARY"), column("bytea"), TDENGINE, POSTGRESQL));
+        assertFalse(compatible(column("GEOMETRY"), column("text"), TDENGINE, POSTGRESQL));
+    }
+
+    @Test
+    void influxdbSourcesNeedNanosecondTargetsForTimeAndNeverReadUnsignedFields() {
+        // 实测 InfluxDB 3 Core 3.12.3：标签和字符串字段不限长度，integer 是 64 位整数，float 是双精度浮点。
+        assertTrue(compatible(column("tag"), column("text"), INFLUXDB3, POSTGRESQL));
+        assertTrue(compatible(column("string"), column("LONGTEXT"), INFLUXDB3, MYSQL));
+        assertFalse(compatible(column("string"), sized("varchar", 255), INFLUXDB3, POSTGRESQL));
+        assertTrue(compatible(column("integer"), column("int8"), INFLUXDB3, POSTGRESQL));
+        assertFalse(compatible(column("integer"), column("int4"), INFLUXDB3, POSTGRESQL));
+        assertTrue(compatible(column("float"), column("float8"), INFLUXDB3, POSTGRESQL));
+        assertFalse(compatible(column("float"), column("float4"), INFLUXDB3, POSTGRESQL));
+        assertTrue(compatible(column("boolean"), column("bool"), INFLUXDB3, POSTGRESQL));
+        // time 是纳秒精度：写入 6 位小数秒的目标会被四舍五入，只接收能保存 9 位的目标。
+        assertFalse(compatible(column("time"), scaled("timestamp", 6), INFLUXDB3, POSTGRESQL));
+        assertFalse(compatible(column("time"), scaled("DATETIME", 6), INFLUXDB3, MYSQL));
+        assertTrue(compatible(column("time"), scaled("TIMESTAMP", 9), INFLUXDB3, ORACLE));
+        assertTrue(compatible(column("time"), scaled("TIMESTAMP", 9), INFLUXDB3, DB2));
+        assertFalse(compatible(column("time"), scaled("DateTime64(9)", 9), INFLUXDB3, CLICKHOUSE));
+        // uinteger 被驱动按有符号 64 位读出，超过 2^63-1 的值变成负数。
+        assertFalse(compatible(column("uinteger"), decimal(20, 0), INFLUXDB3, POSTGRESQL));
+        assertFalse(compatible(column("uinteger"), column("int8"), INFLUXDB3, POSTGRESQL));
     }
 
     @Test
@@ -325,6 +492,23 @@ class FullSyncColumnCompatibilityTest {
     private static boolean compatible(DatabaseTableColumnRespVO input, DatabaseTableColumnRespVO output,
                                       ProductTypeEnum source, ProductTypeEnum target) {
         return FullSyncColumnCompatibility.compatible(input, output, source, target);
+    }
+
+    @Test
+    void sybaseIsReadWithItsOwnTypesAndWithoutTimeColumns() {
+        // 实测 Sybase ASE 16.0 SP02、jConnect 16.0 SP02：UNIVARCHAR 是 UTF-16，VARCHAR 用服务器字符集按字节计长。
+        assertTrue(compatible(sized("univarchar", 50), sized("varchar", 50), SYBASE, POSTGRESQL));
+        assertFalse(compatible(sized("univarchar", 51), sized("varchar", 50), SYBASE, POSTGRESQL));
+        assertTrue(compatible(sized("varchar", 50), sized("varchar", 50), SYBASE, POSTGRESQL));
+        assertTrue(compatible(column("unitext"), column("text"), SYBASE, POSTGRESQL));
+        assertTrue(compatible(column("double precision"), column("float8"), SYBASE, POSTGRESQL));
+        assertTrue(compatible(column("date"), column("date"), SYBASE, POSTGRESQL));
+        assertTrue(compatible(column("bit"), column("bool"), SYBASE, POSTGRESQL));
+        // 这一版驱动读不出时间类型，无符号 TINYINT 的大值读取溢出，都不登记。
+        assertFalse(compatible(scaled("datetime", 3), scaled("timestamp", 6), SYBASE, POSTGRESQL));
+        assertFalse(compatible(scaled("bigdatetime", 6), scaled("timestamp", 6), SYBASE, POSTGRESQL));
+        assertFalse(compatible(column("smalldatetime"), scaled("timestamp", 6), SYBASE, POSTGRESQL));
+        assertFalse(compatible(column("tinyint"), column("int2"), SYBASE, POSTGRESQL));
     }
 
     private static DatabaseTableColumnRespVO column(String type) {

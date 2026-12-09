@@ -4,6 +4,7 @@ import http.server
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import signal
 import socketserver
@@ -298,6 +299,8 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         "DORIS": ("jdbc:mysql://doris-fe:9030/ods", "ods"),
         "STARROCKS": ("jdbc:mysql://sr-fe:9030/ods", "ods"),
         "CLICKHOUSE": ("jdbc:clickhouse://ch.internal:8123/ods", "ods"),
+        "TDENGINE": ("jdbc:TAOS-WS://td.internal:6041/ods", "ods"),
+        "INFLUXDB3": ("jdbc:arrow-flight-sql://influx.internal:8181/?useEncryption=0&database=ods", "iox"),
         "HIVE": ("jdbc:hive2://hive.internal:10000/ods", "ods"),
         "POSTGRESQL": ("jdbc:postgresql://pg.internal:5432/warehouse", "public"),
         "GREENPLUM": ("jdbc:postgresql://gp.internal:5432/warehouse", "public"),
@@ -324,15 +327,10 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
 
     def test_every_readable_product_reads_with_its_own_driver_and_quoting(self):
         self.assertEqual(set(self.ADDRESSES), set(runner.PRODUCTS))
-        # 实测 clickhouse-jdbc 在执行前给不出结果集结构，Jdbc 来源无法启动；ClickHouse 只作为目标。
-        self.assertEqual({"CLICKHOUSE"}, {name for name, spec in runner.PRODUCTS.items() if not spec["read"]})
+        self.assertEqual(set(), {name for name, spec in runner.PRODUCTS.items() if not spec["read"]})
         for product, (address, schema) in self.ADDRESSES.items():
             with self.subTest(product=product):
                 self.use_product("source", product)
-                if not runner.PRODUCTS[product]["read"]:
-                    with self.assertRaises(runner.InvalidPlan):
-                        runner.validate_plan(self.plan)
-                    continue
                 runner.validate_plan(self.plan)
                 source = runner.make_job(self.plan, self.bindings)["source"][0]
                 opening, closing = runner.PRODUCTS[product]["quotes"]
@@ -346,12 +344,69 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
         self.assertEqual({"serverTimezone": runner.ENGINE_TIME_ZONE}, oceanbase["properties"])
         self.assertEqual("UTC", runner.ENGINE_TIME_ZONE)
 
+    def test_tdengine_and_influxdb_read_through_their_verified_drivers(self):
+        # TDengine 的官方驱动在执行前给不出结果集结构，来源用同目录源码编译出的适配驱动。
+        self.use_product("source", "TDENGINE")
+        runner.validate_plan(self.plan)
+        source = runner.make_job(self.plan, self.bindings)["source"][0]
+        self.assertEqual(("cn.iocoder.yudao.datahub.seatunnel.TdengineSourceDriver",
+                          "SELECT `id`, `label` FROM `ods`.`source_table`"), (source["driver"], source["query"]))
+        adapter = Path(__file__).with_name("TdengineSourceDriver.java").read_text(encoding="utf-8")
+        self.assertIn("package cn.iocoder.yudao.datahub.seatunnel;", adapter)
+        self.assertIn("public final class TdengineSourceDriver implements Driver", adapter)
+
+        # InfluxDB 3 的库名在地址参数里，表都在 iox 模式下；令牌作为密码，不能写进地址。
+        self.use_product("source", "INFLUXDB3")
+        runner.validate_plan(self.plan)
+        source = runner.make_job(self.plan, self.bindings)["source"][0]
+        self.assertEqual(("org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver",
+                          'SELECT "id", "label" FROM "iox"."source_table"'), (source["driver"], source["query"]))
+        self.assertEqual("--add-opens=java.base/java.nio=ALL-UNNAMED", runner.PRODUCTS["INFLUXDB3"]["jvm"])
+        self.assertEqual([""], sorted({spec["jvm"] for name, spec in runner.PRODUCTS.items() if name != "INFLUXDB3"}))
+
+    def test_clickhouse_reads_with_the_default_driver_and_writes_with_the_legacy_one(self):
+        # 实测 clickhouse-jdbc 0.11.3：新版实现写入时改写浮点极值和带时区的时间，旧版实现按字段列表原样写入。
+        self.use_product("source", "CLICKHOUSE")
+        self.assertEqual("jdbc:clickhouse://ch.internal:8123/ods",
+                         runner.make_job(self.plan, self.bindings)["source"][0]["url"])
+        self.use_product("source", "POSTGRESQL")
+        self.use_product("target", "CLICKHOUSE")
+        self.assertEqual("jdbc:clickhouse://ch.internal:8123/ods?clickhouse.jdbc.v1=true",
+                         runner.make_job(self.plan, self.bindings)["sink"][0]["url"])
+        self.use_product("target", "CLICKHOUSE", "jdbc:clickhouse://ch.internal:8123/ods?socket_timeout=60000")
+        self.assertEqual("jdbc:clickhouse://ch.internal:8123/ods?socket_timeout=60000&clickhouse.jdbc.v1=true",
+                         runner.make_job(self.plan, self.bindings)["sink"][0]["url"])
+        self.assertEqual(["CLICKHOUSE"], [name for name, spec in runner.PRODUCTS.items() if spec["target_parameter"]])
+
+    def test_time_zone_and_driver_version_parameters_are_rejected_for_clickhouse_and_tdengine(self):
+        # 实测地址里指定东八区后，ClickHouse 读出的时间整体多 8 小时；驱动用哪一版实现也不由地址决定。
+        rejected = {
+            "CLICKHOUSE": ["use_time_zone=Asia/Shanghai", "use_server_time_zone=false", "USE_TIME_ZONE=UTC",
+                           "clickhouse_setting_session_timezone=Asia/Shanghai", "clickhouse.jdbc.v1=true",
+                           "clickhouse.jdbc.v2=false", "custom_http_params=session_timezone%3DAsia/Shanghai"],
+            "TDENGINE": ["timezone=Asia/Shanghai", "batchfetch=true&timeZone=UTC"],
+        }
+        for product, parameters in rejected.items():
+            for parameter in parameters:
+                for side in ("source", "target") if product == "CLICKHOUSE" else ("source",):
+                    with self.subTest(product=product, parameter=parameter, side=side):
+                        self.use_product("source", "POSTGRESQL")
+                        self.use_product(side, product, self.ADDRESSES[product][0] + "?" + parameter)
+                        with self.assertRaises(runner.InvalidPlan):
+                            runner.make_job(self.plan, self.bindings)
+        self.use_product("target", "POSTGRESQL")
+        self.use_product("source", "TDENGINE", "jdbc:TAOS-WS://td.internal:6041/ods?batchfetch=true")
+        runner.make_job(self.plan, self.bindings)
+
     def bound(self, product):
         self.use_product("source", product)
         return {self.plan["sourceDatabaseId"]: self.bindings[self.plan["sourceDatabaseId"]]}
 
     def test_append_targets_use_plain_insert_and_read_only_products_are_rejected(self):
-        read_only = {"HIVE"}
+        # Hive、TDengine、InfluxDB 3 没有适合逐行写入的方式，Sybase 的驱动写不了空值，都只作为来源。
+        read_only = {"HIVE", "TDENGINE", "INFLUXDB3", "SYBASE"}
+        # Doris 作为目标走 Stream Load，不用 INSERT 语句。
+        self.assertEqual(read_only | {"DORIS"}, {name for name, spec in runner.PRODUCTS.items() if not spec["write"]})
         for product in runner.PRODUCTS:
             with self.subTest(product=product):
                 self.use_product("target", product)
@@ -368,8 +423,7 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
                 self.assertEqual(f"INSERT INTO {opening}{schema}{closing}.{opening}TargetTable{closing} "
                                  f"({opening}id{closing}, {opening}label{closing}) VALUES (?, ?)", sink["query"])
                 self.assertNotIn("generate_sink_sql", sink)
-        # TDengine、InfluxDB 3 的驱动经 Jdbc 来源读不了，也不能写，没有登记。
-        for unknown in ("MONGODB", "ELASTICSEARCH", "TDENGINE", "INFLUXDB3", "mysql"):
+        for unknown in ("MONGODB", "ELASTICSEARCH", "INFLUXDB", "mysql"):
             for side in ("source", "target"):
                 with self.assertRaises(runner.InvalidPlan):
                     runner.validate_plan({**self.plan, "targetProduct": "POSTGRESQL", side + "Product": unknown})
@@ -427,6 +481,9 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
             "SQLSERVER": ["jdbc:sqlserver://mssql.internal;database=sales;"],
             "DM": ["jdbc:dm://dm.internal:5236", "jdbc:dm://dm.internal"],
             "SQLITE3": ["jdbc:sqlite:/data/a-b/sales_1.db"],
+            "TDENGINE": ["jdbc:taos-ws://td.internal/ods", "jdbc:TAOS-WS://td.internal:6041/ods?batchfetch=true"],
+            "INFLUXDB3": ["jdbc:arrow-flight-sql://influx.internal:8181?database=ods&useEncryption=false",
+                          "jdbc:arrow-flight-sql://influx.internal/?useEncryption=1&database=ods"],
         }
         rejected = {
             "ORACLE": ["jdbc:oracle:thin:scott/tiger@ora.internal:1521:ORCL", "jdbc:oracle:oci:@ORCL",
@@ -438,6 +495,17 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
             "SQLITE3": ["jdbc:sqlite:sales.db", "jdbc:sqlite:/data/../etc/passwd", "jdbc:sqlite::memory:"],
             "CLICKHOUSE": ["jdbc:clickhouse://ch.internal:8123/other", "jdbc:ch://ch.internal:8123/ods",
                            "jdbc:clickhouse://reader@ch.internal:8123/ods"],
+            "TDENGINE": ["jdbc:TAOS-WS://td.internal:6041/other", "jdbc:TAOS://td.internal:6030/ods",
+                         "jdbc:TAOS-RS://td.internal:6041/ods", "jdbc:TAOS-WS://td.internal:6041/",
+                         "jdbc:TAOS-WS://td.internal:6041/ods?user=root", "jdbc:TAOS-WS://td.internal:6041/ods?token=x"],
+            "INFLUXDB3": ["jdbc:arrow-flight-sql://influx.internal:8181/?useEncryption=0",
+                          "jdbc:arrow-flight-sql://influx.internal:8181/?database=",
+                          "jdbc:arrow-flight-sql://influx.internal:8181/?database=a&database=b",
+                          "jdbc:arrow-flight-sql://influx.internal:8181/ods?database=ods",
+                          "jdbc:arrow-flight-sql://influx.internal:8181/?database=ods&token=x",
+                          "jdbc:arrow-flight-sql://influx.internal:8181/?database=ods&password=x",
+                          "jdbc:arrow-flight-sql://reader@influx.internal:8181/?database=ods",
+                          "jdbc:flight-sql://influx.internal:8181/?database=ods"],
             "DM": ["jdbc:dm://dm.internal:5236?user=SYSDBA", "jdbc:dameng://dm.internal:5236"],
             "POSTGRESQL": ["jdbc:postgresql://pg.internal:5432/", "jdbc:postgresql://pg.internal:port/warehouse"],
         }
@@ -521,6 +589,233 @@ class SeaTunnelFullSyncRunnerTest(unittest.TestCase):
                       ["--master", "cluster"], accepted + ["-i", "other=value"]):
             with self.assertRaises(runner.InvalidPlan):
                 runner.config_path(args + extra)
+
+
+    def test_engine_gets_the_extra_jvm_option_only_for_sources_that_need_it(self):
+        # 假引擎把收到的启动参数写到文件里：InfluxDB 3 的驱动要求开放 java.nio，其他来源不带这项。
+        with tempfile.TemporaryDirectory() as directory:
+            seen = Path(directory) / "arguments"
+            script = f'printf "%s\\n" "$@" > {seen}\nexit 0\n'
+            self.assertEqual(0, self.run_batch(script)[0])
+            plain = seen.read_text(encoding="utf-8")
+            self.assertIn("-DJvmOption=", plain)
+            self.assertNotIn("--add-opens", plain)
+            self.assertTrue(plain.rstrip().endswith("-XX:-HeapDumpOnOutOfMemoryError"))
+            self.use_product("source", "INFLUXDB3")
+            self.assertEqual(0, self.run_batch(script)[0])
+            self.assertTrue(seen.read_text(encoding="utf-8").rstrip().endswith(
+                "-XX:-HeapDumpOnOutOfMemoryError --add-opens=java.base/java.nio=ALL-UNNAMED"))
+
+    def run_batch(self, engine_script):
+        """用一个假的引擎脚本跑一次批任务，返回（退出状态，写进 DS 任务日志的全部文字）。"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            engine = root / "bin/seatunnel.sh"
+            engine.write_text("#!/bin/sh\n" + engine_script, encoding="utf-8")
+            engine.chmod(0o700)
+            plan, bindings = root / "plan.json", root / "bind.json"
+            plan.write_text(json.dumps(self.plan), encoding="utf-8")
+            bindings.write_text(json.dumps(self.bindings), encoding="utf-8")
+            handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+            self.addCleanup(lambda: [signal.signal(number, handler) for number, handler in handlers.items()])
+            output = io.StringIO()
+            with mock.patch.object(runner, "BINDINGS_FILE", bindings), \
+                    mock.patch.object(runner, "SEATUNNEL_HOME", root), \
+                    mock.patch.object(runner, "SECRET_DIR", directory), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                status = runner.main(["--config", str(plan)])
+            return status, output.getvalue()
+
+    def test_failed_batch_reports_the_masked_root_cause_and_nothing_else_the_engine_printed(self):
+        status, text = self.run_batch("""cat <<'ENGINE'
+INFO  org.apache.seatunnel.core.starter.utils.ConfigBuilder - Parsed config file: {"password" : "test\\\\"password", "url" : "jdbc:mariadb://source-maria:3306/sync_source", "user" : "fixture"}
+ERROR org.apache.seatunnel.core.starter.SeaTunnel - Exception StackTrace:org.apache.seatunnel.core.starter.exception.CommandExecuteException: SeaTunnel job executed failed
+\tat org.apache.seatunnel.core.starter.seatunnel.command.ClientExecuteCommand.execute(ClientExecuteCommand.java:213)
+Caused by: org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException: java.lang.RuntimeException: read failed
+\tat org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle.collect(SourceFlowLifeCycle.java:150)
+Caused by: java.sql.SQLException: Access denied for user 'fixture'@'10.0.0.5' (using password: YES)
+\tat org.mariadb.jdbc.Connection.connect(Connection.java:10)
+Caused by: java.lang.InterruptedException: sleep interrupted
+ENGINE
+exit 1
+""")
+        self.assertEqual(1, status)
+        self.assertIn("进程退出状态=1", text)
+        # 根因是最深的那一层；引擎收尾时被打断产生的异常不算原因。
+        self.assertIn("java.sql.SQLException: Access denied for user '***'@'10.0.0.5'", text)
+        self.assertNotIn("InterruptedException", text)
+        self.assertNotIn("fixture", text)
+        self.assertNotIn(self.bindings["9007199254740993"]["password"], text)
+        self.assertNotIn("Parsed config", text)
+        self.assertNotIn("ClientExecuteCommand", text)
+
+    def test_successful_batch_reports_how_many_rows_were_read_and_written(self):
+        # 统计信息之前先有远超管道容量的日志，其中一行特别长：都必须被读走，引擎才能跑到结束。
+        status, text = self.run_batch("""i=0
+while [ $i -lt 3000 ]; do
+  echo "INFO  org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator - pending checkpoint $i completed"
+  i=$((i+1))
+done
+head -c 300000 /dev/zero | tr '\\0' 'x'
+echo
+cat <<'ENGINE'
+INFO  org.apache.seatunnel.core.starter.seatunnel.command.ClientExecuteCommand -
+***********************************************
+           Job Statistic Information
+***********************************************
+Start Time                : 2026-12-08 10:00:00
+End Time                  : 2026-12-08 10:00:09
+Total Time(s)             :                   9
+Total Read Count          :                 120
+Total Write Count         :                 118
+Total Failed Count        :                   2
+***********************************************
+ENGINE
+exit 0
+""")
+        self.assertEqual(0, status)
+        self.assertIn("批同步成功", text)
+        self.assertIn("读取 120 行，写入 118 行", text)
+        self.assertIn("未写入 2 行", text)
+
+    def test_engine_output_without_a_recognisable_cause_adds_nothing_to_the_task_log(self):
+        status, text = self.run_batch("echo 'WARN something odd password=hunter2'\nexit 3\n")
+        self.assertEqual(1, status)
+        self.assertIn("进程退出状态=3", text)
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn("原因", text)
+
+        # 没有统计信息的成功仍然只报告成功。
+        status, text = self.run_batch("exit 0\n")
+        self.assertEqual(0, status)
+        self.assertIn("批同步成功", text)
+        self.assertNotIn("读取", text)
+
+    def test_account_names_are_masked_only_as_whole_words_so_the_error_stays_readable(self):
+        # 账号常与产品同名：只抹独立出现的账号，类名里的 postgresql 不受影响；密码出现在哪里都抹掉。
+        output = runner.EngineOutput(["postgres"], ["s3cret"])
+        output.feed(b'Caused by: org.postgresql.util.PSQLException: FATAL: no pg_hba.conf entry '
+                    b'for user "postgres" (tried xs3crety)\n')
+        output.end()
+        self.assertEqual('org.postgresql.util.PSQLException: FATAL: no pg_hba.conf entry for user "***" (tried x***y)',
+                         output.reason())
+
+    def test_stopping_a_batch_ends_the_engine_even_while_it_keeps_printing(self):
+        # 引擎一启动就让 DS 发来停止信号，自己忽略不了终止信号但一直在输出。
+        started = time.monotonic()
+        status, text = self.run_batch("kill -TERM $PPID\nwhile :; do echo 'INFO still copying rows'; done\n")
+        self.assertEqual(143, status)
+        self.assertIn("已停止", text)
+        self.assertNotIn("still copying", text)
+        self.assertLess(time.monotonic() - started, 8)
+
+    def limited(self, limit=1, task="7"):
+        """让本用例的批任务带上并发上限，名额目录放在用例自己的临时目录里，返回这份并发设置。"""
+        slots = tempfile.TemporaryDirectory()
+        self.addCleanup(slots.cleanup)
+        for name, value in (("SLOT_DIR", slots.name), ("SLOT_POLL_SECONDS", 0.05)):
+            patch = mock.patch.object(runner, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.plan["concurrency"] = {"taskId": task, "limit": limit}
+        return self.plan["concurrency"]
+
+    def test_plan_may_carry_a_concurrency_limit_and_malformed_ones_are_refused(self):
+        runner.validate_plan({**self.plan, "concurrency": {"taskId": "7", "limit": 1}})
+        runner.validate_plan({**self.plan, "concurrency": {"taskId": "9007199254740993", "limit": 100}})
+        for broken in (None, 3, {}, {"taskId": "7"}, {"limit": 3}, {"taskId": 7, "limit": 3},
+                       {"taskId": "07", "limit": 3}, {"taskId": "../7", "limit": 3}, {"taskId": "7", "limit": 0},
+                       {"taskId": "7", "limit": 101}, {"taskId": "7", "limit": "3"}, {"taskId": "7", "limit": True},
+                       {"taskId": "7", "limit": 3, "extra": 1}):
+            with self.subTest(concurrency=broken), self.assertRaisesRegex(runner.InvalidPlan, "并发设置无效"):
+                runner.validate_plan({**self.plan, "concurrency": broken})
+
+    def test_batch_waits_for_a_free_slot_of_its_task_before_starting_the_engine(self):
+        concurrency = self.limited()
+        held = runner.take_slot(concurrency, lambda: False)
+        release = threading.Timer(0.6, lambda: os.close(held))
+        release.start()
+        self.addCleanup(release.cancel)
+        started = time.monotonic()
+
+        status, text = self.run_batch("exit 0\n")
+
+        self.assertEqual(0, status)
+        # 名额被别的表占着的这段时间里引擎不会启动。
+        self.assertGreaterEqual(time.monotonic() - started, 0.6)
+        self.assertIn("等待并发名额", text)
+        self.assertIn("最多同时同步 1 张表", text)
+        self.assertLess(text.index("等待并发名额"), text.index("开始执行"))
+
+    def test_batch_with_a_free_slot_starts_at_once_and_says_nothing_about_waiting(self):
+        self.limited(limit=2)
+        held = runner.take_slot(self.plan["concurrency"], lambda: False)
+        self.addCleanup(os.close, held)
+
+        status, text = self.run_batch("exit 0\n")
+
+        self.assertEqual(0, status)
+        self.assertNotIn("并发名额", text)
+
+    def test_stopping_a_batch_that_waits_for_a_slot_never_starts_the_engine(self):
+        concurrency = self.limited()
+        held = runner.take_slot(concurrency, lambda: False)
+        self.addCleanup(os.close, held)
+        marker = Path(runner.SLOT_DIR) / "engine-started"
+        # 实现缺失时用例进程不应被自己发出的停止信号杀掉。
+        previous = signal.signal(signal.SIGTERM, lambda *_: None)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        stop = threading.Timer(0.3, lambda: os.kill(os.getpid(), signal.SIGTERM))
+        stop.start()
+        self.addCleanup(stop.cancel)
+        started = time.monotonic()
+
+        status, text = self.run_batch(f"touch {marker}\n")
+
+        self.assertEqual(143, status)
+        self.assertIn("已停止", text)
+        self.assertFalse(marker.exists())
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_finished_and_failed_batches_give_their_slot_back(self):
+        concurrency = self.limited()
+        for script, expected in (("exit 0\n", 0), ("exit 1\n", 1)):
+            with self.subTest(script=script):
+                status, _ = self.run_batch(script)
+                self.assertEqual(expected, status)
+                # 只试一轮：名额没有归还就拿不到。
+                slot = runner.take_slot(concurrency, iter([False, True]).__next__)
+                self.assertIsNotNone(slot)
+                os.close(slot)
+
+    def test_slots_are_counted_separately_for_each_task(self):
+        concurrency = self.limited(task="7")
+        held = runner.take_slot(concurrency, lambda: False)
+        self.addCleanup(os.close, held)
+        self.plan["concurrency"] = {"taskId": "8", "limit": 1}
+
+        status, text = self.run_batch("exit 0\n")
+
+        self.assertEqual(0, status)
+        self.assertNotIn("并发名额", text)
+
+    def test_slot_directory_that_others_could_tamper_with_is_refused(self):
+        self.limited()
+        directory = Path(runner.SLOT_DIR) / f"datahub-full-sync-{os.getuid()}-7"
+        elsewhere = Path(runner.SLOT_DIR) / "elsewhere"
+        elsewhere.mkdir()
+        for prepare in (lambda: directory.symlink_to(elsewhere, target_is_directory=True),
+                        lambda: (directory.mkdir(), directory.chmod(0o777))):
+            with self.subTest():
+                prepare()
+                try:
+                    status, text = self.run_batch("exit 0\n")
+                finally:
+                    directory.unlink() if directory.is_symlink() else directory.rmdir()
+                self.assertEqual(2, status)
+                self.assertIn("并发名额目录", text)
+                self.assertEqual([], list(elsewhere.iterdir()))
 
 
 class LocalServer(http.server.ThreadingHTTPServer):

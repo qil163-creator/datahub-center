@@ -127,6 +127,63 @@ class FullSyncPlanCompilerTest {
     }
 
     @Test
+    void parallelLimitOfAContinuingTaskIsFrozenIntoEveryTablePlan() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        tablePair("items", "ods_items");
+        var config = config();
+        config.setErrorContinue(true);
+        config.setSourceSelectedTables(List.of("orders", "items"));
+        config.setConfigMap(Map.of("orders", target("ods_orders"), "items", target("ods_items")));
+        var unlimited = compiler.compile(9L, config);
+        // 没有设置上限的任务，计划和摘要保持原样，已发布的任务不受影响。
+        assertTrue(unlimited.nodes().stream().noneMatch(node ->
+                JsonUtils.parseMap(node.parameters().get("rawScript").toString()).containsKey("concurrency")));
+
+        config.setMaxParallelTables(3);
+        var limited = compiler.compile(9L, config);
+
+        assertEquals(2, limited.nodes().size());
+        for (var node : limited.nodes()) {
+            assertTrue(node.upstream().isEmpty());
+            assertEquals(Map.of("taskId", "9", "limit", 3),
+                    JsonUtils.parseMap(node.parameters().get("rawScript").toString()).get("concurrency"));
+        }
+        assertFalse(limited.frozenAs(unlimited.fingerprint()));
+        config.setMaxParallelTables(4);
+        assertFalse(compiler.compile(9L, config).frozenAs(limited.fingerprint()));
+    }
+
+    @Test
+    void parallelLimitHasNoEffectOnTasksThatRunTableByTable() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        var config = config();
+        var serial = compiler.compile(9L, config);
+
+        config.setMaxParallelTables(3);
+
+        assertTrue(compiler.compile(9L, config).frozenAs(serial.fingerprint()));
+    }
+
+    @Test
+    void parallelLimitOutsideTheTaskTableRangeIsRefusedBeforeInspectingTables() {
+        when(runtime.environmentCode("SEATUNNEL")).thenReturn(58L);
+        var config = config();
+        config.setErrorContinue(true);
+        for (int invalid : List.of(0, -1, 101)) {
+            config.setMaxParallelTables(invalid);
+            assertTrue(assertThrows(ServiceException.class, () -> compiler.compile(9L, config))
+                    .getMessage().contains("同时同步的表数须为 1 至 100"));
+        }
+        verifyNoInteractions(databases, access, catalogs, connections);
+    }
+
+    @Test
     void blocksUnimplementedDirtyRowRetentionAndCdcBranchingBeforeInspectingTables() {
         when(runtime.environmentCode("SEATUNNEL")).thenReturn(58L);
         var config = config();
@@ -558,6 +615,140 @@ class FullSyncPlanCompilerTest {
         key.setFieldName("ORDER_ID");
         source.setPrimaryKeys(List.of("ORDER_ID"));
         assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+    }
+
+    @Test
+    void existingTargetColumnsArePairedByNameWhateverTheirOrder() {
+        useSeaTunnelWorker();
+        var targets = List.of("POSTGRESQL", "CLICKHOUSE");
+        when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(
+                List.of("ORACLE"), targets, List.of("POSTGRESQL"), Map.of("ORACLE", targets)));
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.ORACLE));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.POSTGRESQL));
+        var source = table("orders");
+        var key = column("ID", "NUMBER", false);
+        key.setPrecision(18);
+        key.setScale(0);
+        var amount = column("AMOUNT", "NUMBER", true);
+        amount.setPrecision(18);
+        amount.setScale(0);
+        source.setColumns(List.of(key, amount));
+        source.setPrimaryKeys(List.of("ID"));
+        // 目标表是另外建的，字段顺序与来源相反。
+        var target = table("ods_orders");
+        target.setColumns(List.of(column("amount", "int8", true), column("id", "int8", false)));
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
+        var config = config();
+        periodic(config);
+
+        var plan = compiler.compile(9L, config);
+
+        var workerPlan = JsonUtils.parseMap(plan.nodes().getFirst().parameters().get("rawScript").toString());
+        assertEquals(List.of("ID", "AMOUNT"), workerPlan.get("sourceColumns"));
+        assertEquals(List.of("id", "amount"), workerPlan.get("columns"));
+        assertEquals(List.of("id"), workerPlan.get("upsertKeys"));
+    }
+
+    @Test
+    void sourceColumnWithoutASameNamedTargetColumnIsNamedInTheRefusal() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        var source = table("orders");
+        source.setColumns(List.of(column("id", "int8", false), column("amount", "int8", true)));
+        var target = table("ods_orders");
+        target.setColumns(List.of(column("id", "int8", false), column("total", "int8", true)));
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
+
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config()));
+
+        assertTrue(failure.getMessage().contains("没有与来源同名的字段：amount"), failure.getMessage());
+    }
+
+    @Test
+    void targetColumnsThatDifferOnlyInCaseAreNotGuessedBetween() {
+        useSeaTunnelWorker();
+        var targets = List.of("POSTGRESQL", "CLICKHOUSE");
+        when(catalogs.products()).thenReturn(new FullSyncProductCatalog.Products(
+                List.of("ORACLE"), targets, List.of("POSTGRESQL"), Map.of("ORACLE", targets)));
+        when(connections.resolve(10L)).thenReturn(connection(10L, ProductTypeEnum.ORACLE));
+        when(connections.resolve(11L)).thenReturn(connection(11L, ProductTypeEnum.POSTGRESQL));
+        var source = table("orders");
+        var key = column("ID", "NUMBER", false);
+        key.setPrecision(18);
+        key.setScale(0);
+        var code = column("CODE", "NUMBER", true);
+        code.setPrecision(18);
+        code.setScale(0);
+        source.setColumns(List.of(key, code, column("NOTE", "NUMBER", true)));
+        source.setPrimaryKeys(List.of("ID"));
+        // PostgreSQL 加引号后可以同时有 code 和 Code，来源的 CODE 对应哪一个无从判断。
+        var target = table("ods_orders");
+        target.setColumns(List.of(column("id", "int8", false), column("code", "int8", true), column("Code", "int8", true)));
+        when(databases.getTableMeta(10L, "orders")).thenReturn(source);
+        when(databases.getTableMeta(11L, "ods_orders")).thenReturn(target);
+
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config()));
+
+        assertTrue(failure.getMessage().contains("没有与来源同名的字段：CODE"), failure.getMessage());
+    }
+
+    @Test
+    void everyTableThatFailsVerificationIsReportedAtOnce() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        tablePair("orders", "ods_orders");
+        // items 的目标表缺少同名字段，users 的目标字段放不下来源的值。
+        var items = table("items");
+        items.setColumns(List.of(column("id", "int8", false), column("sku", "int8", true)));
+        var odsItems = table("ods_items");
+        odsItems.setColumns(List.of(column("id", "int8", false), column("code", "int8", true)));
+        when(databases.getTableMeta(10L, "items")).thenReturn(items);
+        when(databases.getTableMeta(11L, "ods_items")).thenReturn(odsItems);
+        when(databases.getTableMeta(10L, "users")).thenReturn(table("users"));
+        var narrow = table("ods_users");
+        narrow.getColumns().getFirst().setFieldTypeName("int4");
+        when(databases.getTableMeta(11L, "ods_users")).thenReturn(narrow);
+        var config = config();
+        config.setSourceSelectedTables(List.of("orders", "items", "users"));
+        config.setConfigMap(Map.of("orders", target("ods_orders"), "items", target("ods_items"),
+                "users", target("ods_users")));
+
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+
+        assertTrue(failure.getMessage().contains("共 2 张表未通过核对"), failure.getMessage());
+        assertEquals(2, failure.getSuppressed().length);
+        assertTrue(failure.getSuppressed()[0].getMessage().contains("来源表 items："), failure.getSuppressed()[0].getMessage());
+        assertTrue(failure.getSuppressed()[0].getMessage().contains("sku"));
+        assertTrue(failure.getSuppressed()[1].getMessage().contains("来源表 users："), failure.getSuppressed()[1].getMessage());
+    }
+
+    @Test
+    void unreadableMetadataStopsTheCheckInsteadOfBeingRepeatedForEveryTable() {
+        useSeaTunnelWorker();
+        allow("POSTGRESQL");
+        usePostgresConnections();
+        // 连接本身出了问题：逐表重试只会让用户等满每张表的超时。
+        when(databases.getTableMeta(10L, "orders")).thenThrow(new ServiceException(500, "数据源连接失败"));
+        var config = config();
+        config.setSourceSelectedTables(List.of("orders", "items"));
+        config.setConfigMap(Map.of("orders", target("ods_orders"), "items", target("ods_items")));
+
+        var failure = assertThrows(ServiceException.class, () -> compiler.compile(9L, config));
+
+        assertEquals("数据源连接失败", failure.getMessage());
+        verify(databases, never()).getTableMeta(10L, "items");
+    }
+
+    private static DatabaseTableColumnRespVO column(String name, String type, boolean nullable) {
+        var column = new DatabaseTableColumnRespVO();
+        column.setFieldName(name);
+        column.setFieldTypeName(type);
+        column.setNullable(nullable);
+        return column;
     }
 
     @Test

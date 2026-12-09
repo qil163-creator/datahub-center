@@ -10,12 +10,15 @@ DS 实例在即作业在，停止 DS 实例时由本程序停止 Zeta 作业。
 import base64
 from datetime import date
 from decimal import Decimal
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,10 +32,16 @@ import uuid
 SEATUNNEL_HOME = Path("/opt/seatunnel")
 JAVA_HOME = Path("/opt/java17")
 BINDINGS_FILE = Path("/opt/datahub/seatunnel/conf/connections.json")
+# 带凭据的作业配置只放在内存文件系统里，不落盘。
+SECRET_DIR = "/dev/shm"
+# 并发名额放在内存文件系统里：每个名额是一个文件锁，持有它的进程一结束系统就放开，重启后也不留痕迹。
+SLOT_DIR = "/dev/shm"
+SLOT_POLL_SECONDS = 1
+MAX_CONCURRENCY = 100
 
 
 def product(scheme, driver, port, quotes, form="path", scope="schema", read=True, write=True, upsert=None,
-            options=None):
+            options=None, jvm="", target_parameter=""):
     """登记一种数据库产品。
 
     form    JDBC 地址形态，见 parse_address。
@@ -43,9 +52,12 @@ def product(scheme, driver, port, quotes, form="path", scope="schema", read=True
     upsert  周期任务按主键写入的方式：duplicate、conflict 由本程序写语句，dialect 交给 SeaTunnel 的
             方言生成（MERGE 等），None 表示只能追加。
     options 该产品必须附带的 SeaTunnel JDBC 选项。
+    jvm     该产品作为来源时，引擎进程须附带的 JVM 选项。
+    target_parameter  该产品作为目标时，附加到 JDBC 地址上的参数。
     """
     return {"scheme": scheme, "driver": driver, "port": port, "quotes": quotes, "form": form, "scope": scope,
-            "read": read, "write": write, "upsert": upsert, "options": options or {}}
+            "read": read, "write": write, "upsert": upsert, "options": options or {}, "jvm": jvm,
+            "target_parameter": target_parameter}
 
 
 # 批任务的引擎进程固定使用的时区：不带时区的时间按字面值原样读写，与 Worker 所在时区无关。
@@ -70,10 +82,22 @@ PRODUCTS = {
     # Doris 目标走 Stream Load（见 doris_sink），StarRocks 的明细表支持 JDBC 追加。
     "DORIS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database", write=False),
     "STARROCKS": product("mysql", MYSQL_DRIVER, 9030, BACKTICK, scope="database"),
-    # ClickHouse 只作为目标：Jdbc 来源在执行前要取结果集结构，clickhouse-jdbc 此时返回空（实测 0.5.0），
-    # 作业启动即失败。TDengine、InfluxDB 3 的驱动同样读不了，又不能写，因此没有登记。
+    # ClickHouse（实测 clickhouse-jdbc 0.11.3）：Jdbc 来源在执行前要取结果集结构，驱动的新版实现给得出，
+    # 来源走它。新版实现写入时把参数拼成文本语句，浮点极值和带时区的时间列会被改写；它的二进制写入选项
+    # 又不看插入语句的字段列表，值按表结构的位置错位。所以目标一侧用地址参数切到同一驱动包里的旧版实现
+    # （按字段列表以 RowBinary 写入）。
     "CLICKHOUSE": product("clickhouse", "com.clickhouse.jdbc.ClickHouseDriver", 8123, BACKTICK, scope="database",
-                          read=False),
+                          target_parameter="clickhouse.jdbc.v1=true"),
+    # TDengine、InfluxDB 3 没有适合逐行 INSERT 的写入方式，只作为来源。
+    # TDengine 的驱动在执行前给不出结果集结构（实测 taos-jdbcdriver 3.10.0），由适配驱动
+    # TdengineSourceDriver（源码与本程序同目录，编译后放进 SeaTunnel 的 lib）转交官方 WebSocket 驱动。
+    "TDENGINE": product("taos-ws", "cn.iocoder.yudao.datahub.seatunnel.TdengineSourceDriver", 6041, BACKTICK,
+                        scope="database", write=False),
+    # InfluxDB 3 走 Arrow Flight SQL 驱动（实测 20.0.0）：库名写在地址参数 database 里，令牌作为密码；
+    # 驱动要求引擎进程开放 java.nio，否则初始化失败。
+    "INFLUXDB3": product("arrow-flight-sql", "org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver", 8181,
+                         DOUBLE_QUOTE, form="flight", write=False,
+                         jvm="--add-opens=java.base/java.nio=ALL-UNNAMED"),
     "HIVE": product("hive2", "org.apache.hive.jdbc.HiveDriver", 10000, BACKTICK, scope="database", write=False),
     "POSTGRESQL": product("postgresql", POSTGRESQL_DRIVER, 5432, DOUBLE_QUOTE, upsert="conflict"),
     # Greenplum 的 ON CONFLICT 依赖版本和分布键，只追加。
@@ -90,7 +114,8 @@ PRODUCTS = {
     "SQLSERVER": product("sqlserver", SQLSERVER_DRIVER, 1433, BRACKETS, form="sqlserver", upsert="dialect"),
     # SQL Server 2000、2005 没有 MERGE，只追加。
     "SQLSERVER2000": product("sqlserver", SQLSERVER_DRIVER, 1433, BRACKETS, form="sqlserver"),
-    "SYBASE": product("sybase", "com.sybase.jdbc4.jdbc.SybDriver", 5000, BRACKETS, form="sybase"),
+    # Sybase 只作为来源：SeaTunnel 的通用方言用 setObject(列, null) 写空值，jConnect 直接拒绝（实测 16.0 SP02）。
+    "SYBASE": product("sybase", "com.sybase.jdbc4.jdbc.SybDriver", 5000, BRACKETS, form="sybase", write=False),
     "SQLITE3": product("sqlite", "org.sqlite.JDBC", 0, DOUBLE_QUOTE, form="sqlite", upsert="conflict"),
 }
 # Doris 目标：数据经 FE 的 HTTP 端口 Stream Load 导入，绑定里的 JDBC 地址只用来核对库名和查询端口。
@@ -106,6 +131,10 @@ CREDENTIAL_KEYS = {"user", "username", "password", "passwd", "token", "accesstok
 MYSQL_PROTOCOL = {"mysql", "mariadb", "oceanbase", "gbase"}
 SESSION_KEYS = {"servertimezone", "connectiontimezone", "forceconnectiontimezonetosession", "preserveinstants",
                 "timezone", "uselegacydatetimecode", "usetimezone", "jdbccomplianttruncation", "sessionvariables"}
+# ClickHouse、TDengine 的驱动按地址里的时区参数换算读出的时间（实测：指定东八区后 ClickHouse 读出的时间
+# 多 8 小时，TDengine 按本地时间取值时同样多 8 小时）；ClickHouse 驱动用哪一版实现由本程序按读写方向决定。
+# 地址的参数部分（参数名或参数值）含下列字样的一律拒绝。
+RESERVED_PARAMETER_TEXT = {"clickhouse": ("time_zone", "timezone", "clickhouse.jdbc.v"), "taos-ws": ("timezone",)}
 FE_NODE = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})")
 PLAN_FIELDS = {
     "sourceDatabaseId", "targetDatabaseId", "sourceProduct", "targetProduct", "sourceSchema",
@@ -218,8 +247,16 @@ def identifiers(value, minimum, maximum):
 
 
 def validate_plan(plan):
-    if not isinstance(plan, dict) or not PLAN_FIELDS <= plan.keys() <= PLAN_FIELDS | {"createTable", "dirtyDataStrategy"}:
+    optional = {"createTable", "dirtyDataStrategy", "concurrency"}
+    if not isinstance(plan, dict) or not PLAN_FIELDS <= plan.keys() <= PLAN_FIELDS | optional:
         raise InvalidPlan("同步计划字段无效")
+    # “错误继续”的任务各表并行，平台用它限制同一任务在一台 Worker 上同时同步的表数。
+    if "concurrency" in plan:
+        concurrency = plan["concurrency"]
+        if (not isinstance(concurrency, dict) or concurrency.keys() != {"taskId", "limit"}
+                or not isinstance(concurrency["taskId"], str) or not DATABASE_ID.fullmatch(concurrency["taskId"])
+                or type(concurrency["limit"]) is not int or not 1 <= concurrency["limit"] <= MAX_CONCURRENCY):
+            raise InvalidPlan("同步计划的并发设置无效")
     if "dirtyDataStrategy" in plan and (plan["targetProduct"] != DORIS or plan["dirtyDataStrategy"] != "IGNORE"):
         raise InvalidPlan("仅 Doris 批量 Stream Load 支持显式忽略其拒绝的行")
     for side in ("source", "target"):
@@ -647,6 +684,7 @@ def parse_address(name, spec, url, schema):
     """按产品的地址形态核对 JDBC 地址，返回 (主机, 端口, 库)。
 
     path       jdbc:<前缀>://主机[:端口]/<库>[?参数]
+    flight     jdbc:arrow-flight-sql://主机[:端口][/]?database=<库>[&参数]
     dm         jdbc:dm://主机[:端口][/<库>][?参数]
     oracle     jdbc:oracle:thin:@主机:端口:SID 或 jdbc:oracle:thin:@//主机:端口/服务名
     sqlserver  jdbc:sqlserver://主机[:端口];databaseName=<库>[;参数]
@@ -702,6 +740,14 @@ def parse_address(name, spec, url, schema):
         raise separate
     if spec["scheme"] in MYSQL_PROTOCOL and keys & SESSION_KEYS:
         raise InvalidPlan("Worker JDBC 地址不能设置时区、会话变量或关闭截断检查的参数")
+    parameters = unquote(address.query).lower()
+    if any(text in parameters for text in RESERVED_PARAMETER_TEXT.get(spec["scheme"], ())):
+        raise InvalidPlan("Worker JDBC 地址不能设置时区或驱动实现版本的参数")
+    if form == "flight":
+        named = [value for key, value in parse_qsl(address.query, keep_blank_values=True) if key.lower() == "database"]
+        if address.path not in ("", "/") or len(named) != 1 or not named[0]:
+            raise mismatch
+        return address.hostname.lower().rstrip("."), port or spec["port"], named[0]
     database = unquote(address.path, errors="strict")[1:]
     if form == "path" and (not address.path.startswith("/") or not database):
         raise mismatch
@@ -730,6 +776,8 @@ def connection(bindings, plan, side):
     endpoint = (spec["scheme"], host, port, "/" + database, schema)
     if name == DORIS and side == "target":
         return doris_sink(binding, plan, port, username, password), endpoint
+    if side == "target" and spec["target_parameter"]:
+        url += ("&" if "?" in url else "?") + spec["target_parameter"]
     settings = {"plugin_name": "Jdbc", "url": url, "driver": spec["driver"], "username": username,
                 "password": password}
     settings.update(spec["options"])
@@ -826,7 +874,150 @@ def make_job(plan, bindings):
             "source": [source], "transform": [], "sink": [sink]}
 
 
-def run_engine(config, work):
+class EngineOutput:
+    """引擎输出逐行看过即丢，只记下最后一条异常和读写行数。
+
+    引擎可能打印作业配置、连接地址或 JDBC 错误内容，所以原文既不落盘也不进 DS 日志；
+    留下的异常只有一行，并抹掉本次作业用到的账号和密码。
+    """
+
+    LINE_BYTES = 4096
+    PROBLEM = re.compile(r'(?:^Caused by: |Exception StackTrace:\s*|^Exception in thread "[^"]*" )(\S.*)')
+    # 引擎被停止或收尾时抛出的异常不是失败原因。
+    AFTERMATH = re.compile(r"InterruptedException|CancellationException|HazelcastInstanceNotActiveException")
+    COUNT = re.compile(r"Total (Read|Write|Failed) Count\s*:\s*(\d+)")
+
+    def __init__(self, accounts, passwords):
+        # 账号常与产品同名（postgres、mysql），只抹独立出现的，免得把异常类名抹花；密码出现在哪里都抹掉。
+        masks = [re.escape(value) for value in sorted(set(passwords), key=len, reverse=True) if value]
+        masks += [rf"(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])"
+                  for value in sorted(set(accounts), key=len, reverse=True) if value]
+        self.credentials = re.compile("|".join(masks)) if masks else None
+        self.problem = ""
+        self.counts = {}
+        self.rest = b""
+
+    def feed(self, chunk):
+        lines = (self.rest + chunk).split(b"\n")
+        # 没有换行的超长输出只留开头，内存占用不随输出增长。
+        self.rest = lines.pop()[:self.LINE_BYTES]
+        for line in lines:
+            self.read(line)
+
+    def end(self):
+        self.read(self.rest)
+        self.rest = b""
+
+    def read(self, raw):
+        line = raw[:self.LINE_BYTES].decode("utf-8", "replace").rstrip()
+        problem = self.PROBLEM.search(line)
+        if problem:
+            # 同一段异常里越靠后的原因越接近根因，所以后出现的覆盖先出现的。
+            if not self.AFTERMATH.search(problem.group(1)):
+                self.problem = problem.group(1)
+            return
+        count = self.COUNT.search(line)
+        if count:
+            self.counts[count.group(1)] = int(count.group(2))
+
+    def reason(self):
+        """脱敏后的失败原因；引擎输出里没有可识别的异常时为空。"""
+        return safe_text(self.credentials.sub("***", self.problem) if self.credentials else self.problem)
+
+    def rows(self):
+        """读写行数的说明；引擎没有给出统计时为空。"""
+        if "Read" not in self.counts or "Write" not in self.counts:
+            return ""
+        text = f"，读取 {self.counts['Read']} 行，写入 {self.counts['Write']} 行"
+        unwritten = self.counts.get("Failed", 0)
+        return text + (f"，未写入 {unwritten} 行" if unwritten else "")
+
+
+def take_slot(concurrency, cancelled):
+    """占用任务在本机的一个并发名额，返回持有它的文件描述符；cancelled 返回真时放弃，返回 None。
+
+    名额是任务目录下编号文件上的独占锁。描述符不会传给引擎进程，所以名额只跟着启动器走：
+    启动器正常结束、失败或被杀掉，系统都会立即放开这把锁。
+    """
+    directory = Path(SLOT_DIR) / f"datahub-full-sync-{os.getuid()}-{concurrency['taskId']}"
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        pass
+    # 目录建在所有用户都能写的位置：不是自己独占的真实目录就不用，免得被人引到别处或占住名额。
+    owner = os.lstat(directory)
+    if not stat.S_ISDIR(owner.st_mode) or owner.st_uid != os.getuid() or owner.st_mode & 0o022:
+        raise InvalidPlan("无法使用本机的并发名额目录，请检查 Worker 上该目录的归属和权限")
+    while not cancelled():
+        for number in range(concurrency["limit"]):
+            slot = os.open(directory / str(number), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return slot
+            except BlockingIOError:
+                os.close(slot)
+        time.sleep(SLOT_POLL_SECONDS)
+    return None
+
+
+def wait_for_slot(concurrency):
+    """等到本任务有空闲的并发名额；等待期间收到停止信号就放弃，返回 None。"""
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    flag = StopFlag()
+    rounds = 0
+
+    def cancelled():
+        nonlocal rounds
+        rounds += 1
+        # 每轮开始前问一次：问到第二次说明第一轮没拿到。直接拿到名额的任务不往日志里添内容。
+        if rounds == 2:
+            print(f"SeaTunnel 等待并发名额：本任务在这台 Worker 上最多同时同步 {concurrency['limit']} 张表", flush=True)
+        return flag.requested
+
+    try:
+        slot = take_slot(concurrency, cancelled)
+    finally:
+        for number, handler in previous.items():
+            # 不是由 Python 安装的处理方式读出来是 None，无法原样装回，恢复成系统默认。
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+    # 恢复信号处理之前到达的停止信号都记在 flag 里，拿到名额也要放弃。
+    if slot is not None and flag.requested:
+        os.close(slot)
+        return None
+    return slot
+
+
+def follow(child, output, cancelled, seconds=None):
+    """读走引擎的输出直到它退出，返回退出状态；被取消或超过 seconds 秒仍未退出时返回 None。
+
+    输出必须一直有人读：管道写满后引擎会卡在打印日志上，既不结束也不响应停止。
+    """
+    deadline = None if seconds is None else time.monotonic() + seconds
+    tail = 64
+    while not cancelled() and (deadline is None or time.monotonic() < deadline):
+        exited = child.poll() is not None
+        if not select.select([child.stdout], [], [], 0 if exited else 0.25)[0]:
+            if exited:
+                return child.returncode
+            continue
+        chunk = os.read(child.stdout.fileno(), 65536)
+        if chunk:
+            output.feed(chunk)
+            if exited:
+                # 引擎退出后只读完管道里已有的内容，不陪仍握着管道的后代进程读下去。
+                tail -= 1
+                if tail == 0:
+                    return child.returncode
+            continue
+        # 管道已关闭，引擎不会再有输出，只等它退出。
+        try:
+            return child.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+    return None
+
+
+def run_engine(config, work, output, jvm=""):
     stopped = False
 
     def request_stop(_signum, _frame):
@@ -842,32 +1033,29 @@ def run_engine(config, work):
     engine = work / "seatunnel.yaml"
     engine.write_text(ENGINE.format(checkpoint=work / "checkpoint"), encoding="utf-8")
     options = (f"-Dlog4j2.configurationFile={log_config} -Dseatunnel.logs.path={work} "
-               "-Xms128m -Xmx512m -XX:ActiveProcessorCount=4 -XX:-HeapDumpOnOutOfMemoryError")
+               f"-Xms128m -Xmx512m -XX:ActiveProcessorCount=4 -XX:-HeapDumpOnOutOfMemoryError {jvm}").rstrip()
     command = [str(SEATUNNEL_HOME / "bin/seatunnel.sh"), "--config", str(config), "-m", "local",
                f"-DJvmOption={options}"]
     environment = {"SEATUNNEL_HOME": str(SEATUNNEL_HOME), "JAVA_HOME": str(JAVA_HOME),
                    "HAZELCAST_CONFIG": str(hazelcast), "SEATUNNEL_CONFIG": str(engine),
                    "PATH": str(JAVA_HOME / "bin") + ":/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": ENGINE_TIME_ZONE}
-    # 引擎可能打印作业配置或 JDBC 错误内容，DS 只接收包装程序的状态日志。
-    with subprocess.Popen(command, cwd=work, env=environment, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) as child:
-        while not stopped:
-            try:
-                return child.wait(timeout=0.25)
-            except subprocess.TimeoutExpired:
-                pass
+    # 引擎可能打印作业配置或 JDBC 错误内容：输出只交给 EngineOutput 筛选，DS 只接收包装程序的状态日志。
+    with subprocess.Popen(command, cwd=work, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, bufsize=0, start_new_session=True) as child:
         try:
-            os.killpg(child.pid, signal.SIGTERM)
-            child.wait(timeout=10)
-        except ProcessLookupError:
-            pass
-        except subprocess.TimeoutExpired:
+            status = follow(child, output, lambda: stopped)
+            if status is not None:
+                return status
             try:
-                os.killpg(child.pid, signal.SIGKILL)
+                os.killpg(child.pid, signal.SIGTERM)
+                if follow(child, output, lambda: False, 10) is None:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
             except ProcessLookupError:
                 pass
-            child.wait()
-        return 143
+            return 143
+        finally:
+            output.end()
 
 
 class StreamFailure(Exception):
@@ -1274,14 +1462,26 @@ def main(args):
         validate_plan(plan)
         bindings = read_json(BINDINGS_FILE, 256 * 1024)
         job = make_job(plan, bindings)
-        if plan.get("createTable") is not None:
-            prepare_target(plan, bindings[plan["targetDatabaseId"]])
-        with (tempfile.TemporaryDirectory(prefix="datahub-seatunnel-", dir="/dev/shm") as secret,
-              tempfile.TemporaryDirectory(prefix="datahub-seatunnel-") as work):
-            config = Path(secret) / "job.json"
-            config.write_text(json.dumps(job, ensure_ascii=True), encoding="utf-8")
-            print("SeaTunnel 开始执行受管批同步", flush=True)
-            status = run_engine(config, Path(work))
+        # 建表辅助程序和引擎各起一个 JVM，名额要在它们之前拿到，并一直持有到本进程结束。
+        slot = wait_for_slot(plan["concurrency"]) if "concurrency" in plan else None
+        if "concurrency" in plan and slot is None:
+            print("SeaTunnel 已停止，尚未开始同步", file=sys.stderr)
+            return 143
+        try:
+            if plan.get("createTable") is not None:
+                prepare_target(plan, bindings[plan["targetDatabaseId"]])
+            with (tempfile.TemporaryDirectory(prefix="datahub-seatunnel-", dir=SECRET_DIR) as secret,
+                  tempfile.TemporaryDirectory(prefix="datahub-seatunnel-") as work):
+                config = Path(secret) / "job.json"
+                config.write_text(json.dumps(job, ensure_ascii=True), encoding="utf-8")
+                print("SeaTunnel 开始执行受管批同步", flush=True)
+                used = [bindings[plan[side]] for side in ("sourceDatabaseId", "targetDatabaseId")]
+                output = EngineOutput([binding["username"] for binding in used],
+                                      [binding["password"] for binding in used])
+                status = run_engine(config, Path(work), output, PRODUCTS[plan["sourceProduct"]]["jvm"])
+        finally:
+            if slot is not None:
+                os.close(slot)
     except InvalidPlan as failure:
         print(f"SeaTunnel {failure}", file=sys.stderr)
         return 2
@@ -1289,12 +1489,15 @@ def main(args):
         print("SeaTunnel 无法读取配置或启动 Zeta 批任务", file=sys.stderr)
         return 2
     if status == 0:
-        print("SeaTunnel 批同步成功", flush=True)
+        print("SeaTunnel 批同步成功" + output.rows(), flush=True)
         return 0
     if status == 143:
         print("SeaTunnel 已停止，请核对目标库中已提交的批次", file=sys.stderr)
         return 143
     print(f"SeaTunnel 批同步失败，进程退出状态={status}，请核对目标表已提交数据", file=sys.stderr)
+    reason = output.reason()
+    if reason:
+        print(f"SeaTunnel 批同步失败原因（引擎输出的最后一条异常）：{reason}", file=sys.stderr)
     return 1
 
 
